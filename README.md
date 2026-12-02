@@ -20,11 +20,12 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | Module | Purpose | Runtime dependency |
 | --- | --- | --- |
 | [responsive-viewport](responsive-viewport/Readme.md) | Viewport adaptation for phone portrait/landscape, desktop windows and Steam fullscreen: letterbox or fill, pixel-ratio cap, safe-area insets, suggested vertical field of view. | none |
+| [floating-joystick](floating-joystick/Readme.md) | Unified floating virtual joystick math and browser Pointer listener for mouse drag (PC) and single-finger drag (mobile). | none |
 
 ## Verify / 验证
 
 ```powershell
-node --test .\responsive-viewport\ViewportLayout.test.mjs
+node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs
 ```
 
 ## Consuming / 引用方式
