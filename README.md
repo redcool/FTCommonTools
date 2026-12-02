@@ -25,11 +25,12 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | [structured-logger](structured-logger/Readme.md) | Ring-buffered structured JSON logger for Node and browser runtimes, avoiding scattered console.log calls. | none |
 | [procedural-audio](procedural-audio/Readme.md) | Zero-asset WebAudio unlock, mute toggle, parameter normalization and tone envelope synthesizer. | none |
 | [csv-binary-table](csv-binary-table/Readme.md) | Excel-friendly UTF-8 BOM CSV parser/formatter and compact FTBT binary table compiler/decoder for game tuning data. | none |
+| [anim-texture](anim-texture/Readme.md) | Bone-matrix animation texture (VAT / BoneTexture) codec, FTAT v1 binary format, crossfade playback state machine and Three.js InstancedMesh adapter for rendering hundreds of animated 3D characters. | none (Three.js injected) |
 
 ## Verify / 验证
 
 ```powershell
-node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs
+node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs
 ```
 
 ## Consuming / 引用方式
