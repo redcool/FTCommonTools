@@ -1,0 +1,38 @@
+# FTCommonTools
+
+Reusable, framework-free modules shared by our game projects (mobile + Steam).
+
+通用模块库：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+
+---
+
+## Rules / 规则
+
+1. One directory per module; the directory name is the module name. 一个模块一个目录，目录名即模块名。
+2. Modules never import each other and never import a game project. 模块之间不互相引用，也不引用游戏工程。
+3. No dependency on a specific rendering engine. When an engine needs adapting, expose pure computation or an interface contract instead. 不依赖具体渲染引擎。
+4. Every module ships a `Readme.md` with its contract, inputs, outputs and how to verify it. 每个模块必须有 Readme，写清契约与验证方式。
+5. Code comments are in Chinese; identifiers are spelled out in full, no abbreviations. 代码注释中文，标识符不缩写。
+6. Pure computation lives in its own file so it can be tested in Node without a DOM. 纯计算单独成文件，便于在 Node 里测试。
+
+## Modules / 模块
+
+| Module | Purpose | Runtime dependency |
+| --- | --- | --- |
+| [responsive-viewport](responsive-viewport/Readme.md) | Viewport adaptation for phone portrait/landscape, desktop windows and Steam fullscreen: letterbox or fill, pixel-ratio cap, safe-area insets, suggested vertical field of view. | none |
+
+## Verify / 验证
+
+```powershell
+node --test .\responsive-viewport\ViewportLayout.test.mjs
+```
+
+## Consuming / 引用方式
+
+Copy or submodule this repository into a project's `vendor/FTCommonTools` directory. Games are served from their own folder, so modules must live inside the game folder at runtime; do not import across project boundaries.
+
+把这个库整目录复制或 submodule 到项目的 `vendor/FTCommonTools` 下使用。游戏在浏览器里只服务自己的目录，运行期不能跨项目引用。
+
+## License
+
+MIT. See [LICENSE](LICENSE).
