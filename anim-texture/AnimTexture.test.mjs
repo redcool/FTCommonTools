@@ -1,0 +1,243 @@
+// anim-texture 的单元测试：覆盖 Float16 编解码、矩阵行打包、FTAT v1 二进制往返、
+// 播放状态机与剪辑边界防串色、CrossFade 蒙皮数值等价性，以及实例属性打包。
+// 运行：node --test .\anim-texture\AnimTexture.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  FLOATS_PER_BONE,
+  createBoneTextureAtlas,
+  decodeBoneTextureAtlas,
+  encodeBoneTextureAtlas,
+  float16ToFloat32,
+  float32ToFloat16,
+  packFloat32ArrayToFloat16,
+  readColumnMajorMatrixFromAtlas,
+  unpackFloat16ArrayToFloat32,
+  writeColumnMajorMatrixToAtlas,
+} from './BoneTextureCodec.js';
+import {
+  advancePlaybackState,
+  createPlaybackState,
+  crossFadeToClip,
+  evaluateCpuSkinnedVertex,
+  playClip,
+  resolveFrameCursor,
+  samplePlaybackBoneMatrix,
+  writePlaybackInstanceAttributes,
+} from './AnimTexturePlayback.js';
+import { buildBoneTextureVertexDeclarations } from './ThreeBoneTextureAdapter.js';
+
+function makeTranslationRotationYMatrix(translationX, translationY, translationZ, angleRadians) {
+  const cosAngle = Math.cos(angleRadians);
+  const sinAngle = Math.sin(angleRadians);
+  // Three.js / OpenGL 列主序 4x4 矩阵
+  return new Float32Array([
+    cosAngle, 0, -sinAngle, 0,
+    0, 1, 0, 0,
+    sinAngle, 0, cosAngle, 0,
+    translationX, translationY, translationZ, 1,
+  ]);
+}
+
+function createSampleTwoBoneAtlas(precision = 'float32') {
+  const boneCount = 2;
+  // 剪辑 1: Idle（0..3 共 4 帧，循环，0.3s）
+  // 剪辑 2: Attack（4..7 共 4 帧，单次，0.3s）
+  const totalFrames = 8;
+  const floatData = new Float32Array(boneCount * totalFrames * FLOATS_PER_BONE);
+
+  for (let frame = 0; frame < 4; frame += 1) {
+    writeColumnMajorMatrixToAtlas(
+      floatData,
+      boneCount,
+      frame,
+      0,
+      makeTranslationRotationYMatrix(frame * 1.0, 0, 0, 0)
+    );
+    writeColumnMajorMatrixToAtlas(
+      floatData,
+      boneCount,
+      frame,
+      1,
+      makeTranslationRotationYMatrix(0, frame * 2.0, 0, 0)
+    );
+  }
+
+  for (let local = 0; local < 4; local += 1) {
+    const frame = 4 + local;
+    writeColumnMajorMatrixToAtlas(
+      floatData,
+      boneCount,
+      frame,
+      0,
+      makeTranslationRotationYMatrix(10 + local * 2.0, 0, 0, Math.PI * 0.5)
+    );
+    writeColumnMajorMatrixToAtlas(
+      floatData,
+      boneCount,
+      frame,
+      1,
+      makeTranslationRotationYMatrix(0, 0, 5 + local, 0)
+    );
+  }
+
+  return createBoneTextureAtlas({
+    boneCount,
+    totalFrames,
+    sampleFrameRate: 10,
+    precision,
+    boneNames: ['Root', 'RightHand'],
+    clips: [
+      { name: 'Idle', startFrame: 0, endFrame: 3, durationSeconds: 0.4, sampleFrameRate: 10, isLooping: true },
+      { name: 'Attack', startFrame: 4, endFrame: 7, durationSeconds: 0.3, sampleFrameRate: 10, isLooping: false },
+    ],
+    floatData,
+  });
+}
+
+test('Float32 与 Float16 编解码精度在预期误差内且处理边界值', () => {
+  const sampleValues = [0, -0, 1, -1, 0.5, -0.25, 0.70710678, 12.375, -45.5, 0.0001220703125];
+  for (const value of sampleValues) {
+    const half = float32ToFloat16(value);
+    const decoded = float16ToFloat32(half);
+    const tolerance = Math.max(0.001, Math.abs(value) * 0.002);
+    assert.ok(Math.abs(decoded - value) <= tolerance, `value=${value} decoded=${decoded}`);
+  }
+
+  // 溢出值钳制到有限最大半精度而非 Infinity
+  const hugeHalf = float32ToFloat16(1e9);
+  assert.ok(Number.isFinite(float16ToFloat32(hugeHalf)));
+
+  const packed = packFloat32ArrayToFloat16(new Float32Array([1, -2.5, 0.125]));
+  const unpacked = unpackFloat16ArrayToFloat32(packed);
+  assert.equal(unpacked.length, 3);
+  assert.ok(Math.abs(unpacked[1] - -2.5) < 1e-3);
+});
+
+test('列主序矩阵写入贴图与读回完全一致（含旋转与平移）', () => {
+  const boneCount = 2;
+  const totalFrames = 2;
+  const floatData = new Float32Array(boneCount * totalFrames * FLOATS_PER_BONE);
+  const expected = makeTranslationRotationYMatrix(3.5, -1.25, 7.75, 0.8);
+
+  writeColumnMajorMatrixToAtlas(floatData, boneCount, 1, 1, expected);
+  const actual = readColumnMajorMatrixFromAtlas(floatData, boneCount, 1, 1);
+
+  for (let index = 0; index < 16; index += 1) {
+    assert.ok(Math.abs(actual[index] - expected[index]) < 1e-6, `index=${index}`);
+  }
+});
+
+test('FTAT v1 二进制往返支持 float16 与 float32 且拦截损坏魔数', () => {
+  for (const precision of ['float16', 'float32']) {
+    const original = createSampleTwoBoneAtlas(precision);
+    const binary = encodeBoneTextureAtlas(original, { precision });
+    const decoded = decodeBoneTextureAtlas(binary);
+
+    assert.equal(decoded.boneCount, original.boneCount);
+    assert.equal(decoded.totalFrames, original.totalFrames);
+    assert.equal(decoded.textureWidth, original.boneCount * 3);
+    assert.equal(decoded.textureHeight, original.totalFrames);
+    assert.deepEqual(decoded.boneNames, original.boneNames);
+    assert.equal(decoded.clips.length, 2);
+    assert.equal(decoded.clipMap.get('Attack').isLooping, false);
+
+    const tolerance = precision === 'float16' ? 0.02 : 1e-6;
+    for (let index = 0; index < original.floatData.length; index += 1) {
+      assert.ok(
+        Math.abs(decoded.floatData[index] - original.floatData[index]) <= tolerance,
+        `precision=${precision} index=${index}`
+      );
+    }
+  }
+
+  // 魔数损坏必须抛错
+  const corrupted = new Uint8Array(32);
+  assert.throws(() => decodeBoneTextureAtlas(corrupted), /魔数/);
+});
+
+test('帧游标严格限制在剪辑范围内：循环回绕首帧，单次定格末帧，不串色', () => {
+  const atlas = createSampleTwoBoneAtlas('float32');
+  const idleClip = atlas.clipMap.get('Idle');
+  const attackClip = atlas.clipMap.get('Attack');
+
+  // 循环剪辑末尾区间：3.5 帧应在 frame 3 与 frame 0 之间插值，绝不能碰到 frame 4（Attack）
+  const wrapCursor = resolveFrameCursor(idleClip, 0.35);
+  assert.equal(wrapCursor.frameIndexA, 3);
+  assert.equal(wrapCursor.frameIndexB, 0);
+  assert.ok(Math.abs(wrapCursor.frameFraction - 0.5) < 1e-5);
+  assert.equal(wrapCursor.isFinished, false);
+
+  // 单次剪辑超过时长后定格在 endFrame = 7
+  const finishedCursor = resolveFrameCursor(attackClip, 1.2);
+  assert.equal(finishedCursor.frameIndexA, 7);
+  assert.equal(finishedCursor.frameIndexB, 7);
+  assert.equal(finishedCursor.frameFraction, 0);
+  assert.equal(finishedCursor.isFinished, true);
+});
+
+test('播放状态机支持 CrossFade、单次结束自动回队列、以及实例属性打包', () => {
+  const atlas = createSampleTwoBoneAtlas('float32');
+  const state = createPlaybackState(atlas, 'Idle');
+
+  // CrossFade 到 Attack（0.2s），并在播完后自动回 Idle
+  crossFadeToClip(state, atlas, 'Attack', 0.2, { queuedClipName: 'Idle', queuedCrossFadeSeconds: 0.1 });
+  advancePlaybackState(state, atlas, 0.1);
+  assert.equal(state.currentClipName, 'Idle');
+  assert.equal(state.nextClipName, 'Attack');
+  assert.ok(Math.abs(state.crossFadeWeight - 0.5) < 1e-5);
+
+  const currentAttr = new Float32Array(8);
+  const nextAttr = new Float32Array(8);
+  state.customEffectWeight = 0.75;
+  writePlaybackInstanceAttributes(state, atlas, 1, currentAttr, nextAttr);
+  assert.ok(Math.abs(currentAttr[7] - 0.5) < 1e-5); // instance 1 的 crossFadeWeight
+  assert.ok(Math.abs(nextAttr[7] - 0.75) < 1e-5);   // instance 1 的 customEffectWeight
+
+  // 同名剪辑传入 timeOffsetSeconds 必须生效（用于大群角色错开起步相位）
+  const phaseState = createPlaybackState(atlas, 'Idle');
+  playClip(phaseState, atlas, 'Idle', { timeOffsetSeconds: 0.25 });
+  assert.ok(Math.abs(phaseState.currentPlayTimeSeconds - 0.25) < 1e-6);
+
+  // 再推进 0.12s 完成过渡进入 Attack（此时 Attack 已播放 0.22s）
+  advancePlaybackState(state, atlas, 0.12);
+  assert.equal(state.currentClipName, 'Attack');
+  assert.equal(state.nextClipName, null);
+
+  // 再推进 0.15s，Attack 播完（>0.3s）并自动触发向 Idle 的 CrossFade
+  advancePlaybackState(state, atlas, 0.15);
+  assert.equal(state.nextClipName, 'Idle');
+});
+
+test('CPU 骨骼采样与四骨骼线性蒙皮数值与解析解一致', () => {
+  const atlas = createSampleTwoBoneAtlas('float32');
+  const state = createPlaybackState(atlas, 'Idle');
+  // Idle 0.15s => exactFrame = 1.5 => frame 1 与 frame 2 中点
+  // bone 0 平移 X=1.5，bone 1 平移 Y=3.0
+  playClip(state, atlas, 'Idle', { forceRestart: true, timeOffsetSeconds: 0.15 });
+
+  const bone0Matrix = samplePlaybackBoneMatrix(state, atlas, 0);
+  assert.ok(Math.abs(bone0Matrix[12] - 1.5) < 1e-5);
+
+  const skinned = evaluateCpuSkinnedVertex(
+    state,
+    atlas,
+    [1, 2, 0],
+    [0, 1, 0],
+    [0, 1, 0, 0],
+    [0.5, 0.5, 0, 0]
+  );
+  // 0.5 * (1+1.5, 2, 0) + 0.5 * (1, 2+3.0, 0) = (1.75, 3.5, 0)
+  assert.ok(Math.abs(skinned.position[0] - 1.75) < 1e-5);
+  assert.ok(Math.abs(skinned.position[1] - 3.5) < 1e-5);
+  assert.ok(Math.abs(skinned.normal[1] - 1.0) < 1e-5);
+});
+
+test('Three.js GLSL 顶点着色器片段包含核心采样与蒙皮函数', () => {
+  const glsl = buildBoneTextureVertexDeclarations();
+  assert.ok(glsl.includes('sampleBoneAffineRows'));
+  assert.ok(glsl.includes('sampleInterpolatedBoneRows'));
+  assert.ok(glsl.includes('evaluateClipSkinning'));
+  assert.ok(glsl.includes('aAnimationCurrent'));
+  assert.ok(glsl.includes('aAnimationNext'));
+});
