@@ -21,11 +21,15 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | --- | --- | --- |
 | [responsive-viewport](responsive-viewport/Readme.md) | Viewport adaptation for phone portrait/landscape, desktop windows and Steam fullscreen: letterbox or fill, pixel-ratio cap, safe-area insets, suggested vertical field of view. | none |
 | [floating-joystick](floating-joystick/Readme.md) | Unified floating virtual joystick math and browser Pointer listener for mouse drag (PC) and single-finger drag (mobile). | none |
+| [input-actions](input-actions/Readme.md) | Unifies keyboard, gamepad and injected analog sources (e.g. the floating joystick) into named actions with per-frame press/release edges. Does not import the joystick module; the game wires them together. | none |
+| [structured-logger](structured-logger/Readme.md) | Ring-buffered structured JSON logger for Node and browser runtimes, avoiding scattered console.log calls. | none |
+| [procedural-audio](procedural-audio/Readme.md) | Zero-asset WebAudio unlock, mute toggle, parameter normalization and tone envelope synthesizer. | none |
+| [csv-binary-table](csv-binary-table/Readme.md) | Excel-friendly UTF-8 BOM CSV parser/formatter and compact FTBT binary table compiler/decoder for game tuning data. | none |
 
 ## Verify / 验证
 
 ```powershell
-node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs
+node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs
 ```
 
 ## Consuming / 引用方式
