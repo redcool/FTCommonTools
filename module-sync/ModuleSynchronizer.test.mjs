@@ -17,7 +17,7 @@ test('过滤规则自动剔除离线构建工具目录、测试文件与 Readme'
   const modules = resolveRuntimeModuleNames([
     '.git',
     'tmp',
-    'synty-glb-pipeline',
+    'unitypackage-fbx-glb-pipeline',
     'module-sync',
     'anim-texture',
     'csv-binary-table',
@@ -40,7 +40,7 @@ test('syncCommonToolsToProject 将指定运行期模块完整同步到目标工�
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'LICENSE')), true);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'anim-texture', 'BoneTextureCodec.js')), true);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'anim-texture', 'AnimTexture.test.mjs')), false);
-    assert.equal(existsSync(path.join(result.targetVendorDirectory, 'synty-glb-pipeline')), false);
+    assert.equal(existsSync(path.join(result.targetVendorDirectory, 'unitypackage-fbx-glb-pipeline')), false);
   } finally {
     rmSync(temporaryProjectRoot, { recursive: true, force: true });
   }

@@ -24,15 +24,16 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | [input-actions](input-actions/Readme.md) | Unifies keyboard, gamepad and injected analog sources (e.g. the floating joystick) into named actions with per-frame press/release edges. Does not import the joystick module; the game wires them together. | none |
 | [structured-logger](structured-logger/Readme.md) | Ring-buffered structured JSON logger for Node and browser runtimes, avoiding scattered console.log calls. | none |
 | [procedural-audio](procedural-audio/Readme.md) | Zero-asset WebAudio unlock, mute toggle, parameter normalization and tone envelope synthesizer. | none |
+| [audio-mixer](audio-mixer/Readme.md) | 3-bus WebAudio mixer (master/music/effects + dynamics compressor), clip cache with cooldown throttling, pitch jitter, no-repeat variation picker, polyphony ducking, and layered noise+tone synth fallback. | none |
 | [csv-binary-table](csv-binary-table/Readme.md) | Excel-friendly UTF-8 BOM CSV parser/formatter, compact FTBT binary table compiler/decoder, and zero-async frozen ESM table compiler (with float32 precision sanitization). | none |
 | [anim-texture](anim-texture/Readme.md) | Bone-matrix animation texture (VAT / BoneTexture) codec, FTAT v1 binary format, crossfade playback state machine and Three.js InstancedMesh adapter for rendering hundreds of animated 3D characters. | none (Three.js injected) |
-| [synty-glb-pipeline](synty-glb-pipeline/Readme.md) | Offline build tool: Unity `.unitypackage` extractor + Blender headless FBX/Synty-to-GLB batch exporter (WORLD-space T-pose retargeting, giant Boss rotation-only retargeting, multi-part prop merging, shared external texture atlas). | Python 3 + Blender (offline only) |
+| [unitypackage-fbx-glb-pipeline](unitypackage-fbx-glb-pipeline/Readme.md) | Offline build tool: Unity `.unitypackage` extractor + Blender headless FBX/Synty-to-GLB batch exporter (WORLD-space T-pose retargeting, giant Boss rotation-only retargeting, multi-part prop merging, shared external texture atlas). | Python 3 + Blender (offline only) |
 | [module-sync](module-sync/Readme.md) | Offline build tool: one-way synchronizer copying runtime FTCommonTools modules into any game project's `vendor/FTCommonTools` while excluding offline tools, tests and readmes. | Node 18+ (offline only) |
 
 ## Verify / 验证
 
 ```powershell
-node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\synty-glb-pipeline\SyntyGlbPipeline.test.mjs .\module-sync\ModuleSynchronizer.test.mjs
+node --test .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\audio-mixer\AudioMixer.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\unitypackage-fbx-glb-pipeline\SyntyGlbPipeline.test.mjs .\module-sync\ModuleSynchronizer.test.mjs
 ```
 
 ## Consuming / 引用方式

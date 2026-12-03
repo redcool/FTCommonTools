@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
-  'synty-glb-pipeline',
+  'unitypackage-fbx-glb-pipeline',
   'module-sync',
   'Human_AI_Sync_Info',
   'tmp',

@@ -1,6 +1,6 @@
 # module-sync
 
-跨项目的 **FTCommonTools 运行期模块单向同步工具**（离线构建期工具）。解决每个游戏工程都要重写一遍 `sync-common-tools.mjs` 的重复劳动，自动过滤离线工具（`synty-glb-pipeline` / `module-sync`）、单测文件与 `Readme.md`。
+跨项目的 **FTCommonTools 运行期模块单向同步工具**（离线构建期工具）。解决每个游戏工程都要重写一遍 `sync-common-tools.mjs` 的重复劳动，自动过滤离线工具（`unitypackage-fbx-glb-pipeline` / `module-sync`）、单测文件与 `Readme.md`。
 
 ## 目录职责
 
