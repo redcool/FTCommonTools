@@ -64,8 +64,33 @@ def create_placeholder_material(material_name='Mat_SharedAtlas', roughness=0.78,
     return material
 
 
+def rebase_action_keyframes_to_zero(action, frame_offset):
+    """将烘焙动作的所有关键帧向左平移至从第 0 帧起始，消除 Synty FBX 从第 2 帧起跳导致的循环首段卡顿。"""
+    if frame_offset == 0:
+        return
+
+    def shift_fcurves(fcurves):
+        for fcurve in fcurves:
+            for keyframe in fcurve.keyframe_points:
+                keyframe.co.x -= frame_offset
+                keyframe.handle_left.x -= frame_offset
+                keyframe.handle_right.x -= frame_offset
+            fcurve.update()
+
+    # 兼容 Blender 4.x (action.fcurves) 与 Blender 5.x Layered Action (layers -> strips -> channelbags)
+    if hasattr(action, 'layers') and len(action.layers) > 0:
+        for layer in action.layers:
+            for strip in layer.strips:
+                for channelbag in getattr(strip, 'channelbags', []):
+                    shift_fcurves(channelbag.fcurves)
+    elif hasattr(action, 'fcurves'):
+        shift_fcurves(action.fcurves)
+
+
 def retarget_animation_clip(target_armature, clip_name, animation_fbx_path, retarget_hips_location=True):
-    """在 WORLD 空间将外部动作 FBX 重定向并视觉烘焙至目标骨架。"""
+    """在 WORLD 空间将外部动作 FBX 重定向并视觉烘焙至目标骨架（统一 30fps 并归零起始帧）。"""
+    bpy.context.scene.render.fps = 30
+    bpy.context.scene.render.fps_base = 1.0
     existing_objects = set(bpy.data.objects)
     existing_actions = set(bpy.data.actions)
 
@@ -117,6 +142,7 @@ def retarget_animation_clip(target_armature, clip_name, animation_fbx_path, reta
     baked_action = target_armature.animation_data.action
     baked_action.name = clip_name
     baked_action.use_fake_user = True
+    rebase_action_keyframes_to_zero(baked_action, frame_start)
 
     bpy.ops.object.mode_set(mode='OBJECT')
     target_armature.animation_data.action = None
@@ -128,7 +154,7 @@ def retarget_animation_clip(target_armature, clip_name, animation_fbx_path, reta
         if imported_action != baked_action and imported_action.users == 0:
             bpy.data.actions.remove(imported_action)
 
-    return baked_action, frame_start
+    return baked_action, 0
 
 
 def export_skinned_character(
@@ -144,6 +170,9 @@ def export_skinned_character(
     """导出蒙皮角色 GLB（可选筛选单网格并批量重定向烘焙动作至 NLA 轨道）。"""
     os.makedirs(os.path.dirname(os.path.abspath(output_glb_path)), exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.fps = 30
+    bpy.context.scene.render.fps_base = 1.0
+    bpy.context.scene.frame_start = 0
     bpy.ops.import_scene.fbx(filepath=source_fbx_path, automatic_bone_orientation=True)
 
     armature = next((obj for obj in bpy.data.objects if obj.type == 'ARMATURE'), None)

@@ -142,10 +142,14 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
   let totalFrames = 0;
   for (const clip of animationClips) {
     const durationSeconds = Math.max(0, Number(clip.duration || 0));
-    const frameCount = Math.max(1, Math.round(durationSeconds * sampleFrameRate) + 1);
     const isLooping = options.isLoopingPredicate
       ? Boolean(options.isLoopingPredicate(clip))
       : !loopingClipSet.has(clip.name);
+    // 循环剪辑仅采样 [0, duration) 内的 frameCount 帧（不重复烘焙与首帧同姿态的末帧），
+    // 消除末帧回绕到首帧时“原地停顿 1 帧”的步态卡顿；单次剪辑保留末帧用于精确静止定格。
+    const frameCount = isLooping
+      ? Math.max(1, Math.round(durationSeconds * sampleFrameRate))
+      : Math.max(1, Math.round(durationSeconds * sampleFrameRate) + 1);
 
     clipLayouts.push({
       clip,
@@ -178,7 +182,9 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
     action.reset();
     action.play();
 
-    const stepDivisor = layout.frameCount > 1 ? layout.frameCount - 1 : 1;
+    const stepDivisor = layout.isLooping
+      ? Math.max(1, layout.frameCount)
+      : Math.max(1, layout.frameCount - 1);
     for (let localFrame = 0; localFrame < layout.frameCount; localFrame += 1) {
       const sampleTimeSeconds =
         layout.frameCount > 1 ? (localFrame / stepDivisor) * layout.durationSeconds : 0;
@@ -453,6 +459,15 @@ export function createInstancedAnimCrowd(
 
     crossFadeInstanceClip(instanceIndex, clipName, durationSeconds, clipOptions) {
       crossFadeToClip(playbackStates[instanceIndex], atlas, clipName, durationSeconds, clipOptions);
+    },
+
+    setInstancePlaybackSpeed(instanceIndex, playbackSpeed) {
+      playbackStates[instanceIndex].playbackSpeed = Math.max(0.1, Number(playbackSpeed) || 1);
+    },
+
+    getInstanceClipName(instanceIndex) {
+      const state = playbackStates[instanceIndex];
+      return state.nextClipName || state.currentClipName;
     },
 
     setInstanceCustomEffect(instanceIndex, effectWeight) {

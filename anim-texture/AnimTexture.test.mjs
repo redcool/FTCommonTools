@@ -25,7 +25,10 @@ import {
   samplePlaybackBoneMatrix,
   writePlaybackInstanceAttributes,
 } from './AnimTexturePlayback.js';
-import { buildBoneTextureVertexDeclarations } from './ThreeBoneTextureAdapter.js';
+import {
+  bakeBoneTextureFromThreeSkinnedMesh,
+  buildBoneTextureVertexDeclarations,
+} from './ThreeBoneTextureAdapter.js';
 
 function makeTranslationRotationYMatrix(translationX, translationY, translationZ, angleRadians) {
   const cosAngle = Math.cos(angleRadians);
@@ -240,4 +243,76 @@ test('Three.js GLSL 顶点着色器片段包含核心采样与蒙皮函数', () 
   assert.ok(glsl.includes('evaluateClipSkinning'));
   assert.ok(glsl.includes('aAnimationCurrent'));
   assert.ok(glsl.includes('aAnimationNext'));
+});
+
+test('循环剪辑烘焙跳过重复末帧，保证末帧回绕首帧时无停顿卡拍；单次剪辑保留末帧', () => {
+  class MinimalMatrix4 {
+    constructor() {
+      this.elements = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    }
+    clone() {
+      const copy = new MinimalMatrix4();
+      copy.elements.set(this.elements);
+      return copy;
+    }
+    copy(other) {
+      this.elements.set(other.elements);
+      return this;
+    }
+    invert() {
+      return this;
+    }
+    multiplyMatrices(a, b) {
+      this.elements.set(a.elements);
+      this.elements[12] = a.elements[12] + b.elements[12];
+      return this;
+    }
+  }
+
+  const sampledTimes = [];
+  const bone = { name: 'Hips', matrixWorld: new MinimalMatrix4() };
+  const root = { matrixWorld: new MinimalMatrix4(), updateMatrixWorld() {} };
+  const skinnedMesh = {
+    parent: root,
+    bindMatrix: new MinimalMatrix4(),
+    skeleton: { bones: [bone], boneInverses: [new MinimalMatrix4()] },
+  };
+  const fakeThree = {
+    Matrix4: MinimalMatrix4,
+    AnimationMixer: class {
+      stopAllAction() {}
+      clipAction(clip) {
+        this.activeClip = clip;
+        return { reset() {}, play() {} };
+      }
+      setTime(timeSeconds) {
+        sampledTimes.push({ clipName: this.activeClip.name, timeSeconds });
+        // 周期为 duration 的循环曲线，验证末帧不会被重复采样到 t = duration
+        bone.matrixWorld.elements[12] = Math.sin((timeSeconds / this.activeClip.duration) * Math.PI * 2);
+      }
+    },
+  };
+
+  const atlas = bakeBoneTextureFromThreeSkinnedMesh(
+    fakeThree,
+    skinnedMesh,
+    [
+      { name: 'Run', duration: 0.7 },
+      { name: 'Die', duration: 0.5 },
+    ],
+    { sampleFrameRate: 30, nonLoopingClipNames: ['Die'], precision: 'float32' }
+  );
+
+  const runClip = atlas.clipMap.get('Run');
+  const dieClip = atlas.clipMap.get('Die');
+  // 0.7s * 30fps = 21 帧（循环剪辑 0..20，不重复 t=0.7）；0.5s * 30fps + 1 = 16 帧（单次剪辑保留末帧 t=0.5）
+  assert.equal(runClip.endFrame - runClip.startFrame + 1, 21);
+  assert.equal(dieClip.endFrame - dieClip.startFrame + 1, 16);
+
+  const runTimes = sampledTimes.filter((entry) => entry.clipName === 'Run').map((entry) => entry.timeSeconds);
+  assert.equal(runTimes[0], 0);
+  assert.ok(Math.abs(runTimes[runTimes.length - 1] - (20 / 21) * 0.7) < 1e-6);
+
+  const dieTimes = sampledTimes.filter((entry) => entry.clipName === 'Die').map((entry) => entry.timeSeconds);
+  assert.equal(dieTimes[dieTimes.length - 1], 0.5);
 });
