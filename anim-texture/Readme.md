@@ -10,8 +10,9 @@
 | --- | --- | --- |
 | `BoneTextureCodec.js` | 骨骼贴图数据布局、Float16/Float32 转换、`FTAT v1` 二进制编解码、CPU 骨骼矩阵采样与挂点矩阵计算 | 无 |
 | `AnimTexturePlayback.js` | 播放状态机（循环/单次定格/队列切换/平滑 CrossFade）、防跨剪辑采样串色的帧游标计算、实例属性打包 | 只依赖同目录 `BoneTextureCodec.js` |
+| `MultiClipBlendTree.js` | N 动作（默认 8、最高 16）GPU 混合树、上下半身骨骼遮罩、统一 vec4 缓冲打包与 WebGL2 GLSL / WebGPU WGSL 混合算子生成 | 只依赖同目录 `BoneTextureCodec.js`、`AnimTexturePlayback.js` |
 | `ThreeBoneTextureAdapter.js` | Three.js 适配层（依赖注入 `threeNamespace`）：运行期从 `SkinnedMesh` 现烘贴图、创建 `DataTexture`、注入 `MeshStandardMaterial` 与阴影材质、创建 `InstancedAnimCrowd` | 只依赖同目录文件（不直接 import Three.js） |
-| `AnimTexture.test.mjs` | Node 单元测试（纯计算、编解码、状态机与蒙皮数值验证） | 只依赖同目录文件 |
+| `AnimTexture.test.mjs` / `MultiClipBlendTree.test.mjs` | Node 单元测试（纯计算、编解码、状态机、多动作混合与骨骼遮罩验证） | 只依赖同目录文件 |
 
 ## 贴图与二进制布局（FTAT v1）
 
