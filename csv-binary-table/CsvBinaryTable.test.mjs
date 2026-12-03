@@ -8,6 +8,11 @@ import {
   encodeBytesToBase64,
 } from './BinaryTableCodec.js';
 import { COLUMN_TYPE, formatCsvTable, parseCsvTable } from './CsvParser.js';
+import {
+  compileCsvTableWithSchema,
+  formatCompiledTablesAsEsm,
+  sanitizeFloatPrecision,
+} from './CsvModuleCompiler.js';
 
 test('解析带 UTF-8 BOM、中文注释行与引号逗号的 Excel CSV 并无损编解码为二进制', () => {
   const sampleCsv = [
@@ -67,4 +72,28 @@ test('导出 Excel CSV 自动附加 UTF-8 BOM 并可二次无损回读', () => {
 
 test('损坏或魔数错误的二进制数据会被明确拦截并抛出异常', () => {
   assert.throws(() => decodeBinaryTable(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])), /魔数校验失败/);
+});
+
+test('CsvModuleCompiler 可清洗 float32 浮点尾数并按 schema 编译竖线数组、字典表与只读 ESM', () => {
+  assert.equal(sanitizeFloatPrecision(Math.fround(0.35)), 0.35);
+  assert.equal(sanitizeFloatPrecision(Math.fround(0.6)), 0.6);
+
+  const weaponCsv = 'id,cooldown,tags,isBasic,meta\nstring,float32,string,boolean,string\ndagger,0.35,melee|fast,true,"{""crit"":10}"\n';
+  const rows = compileCsvTableWithSchema(weaponCsv, {
+    pipeArrayColumns: ['tags'],
+    jsonColumns: ['meta'],
+    booleanColumns: ['isBasic'],
+  });
+  assert.equal(rows[0].cooldown, 0.35);
+  assert.deepEqual(rows[0].tags, ['melee', 'fast']);
+  assert.equal(rows[0].isBasic, true);
+  assert.deepEqual(rows[0].meta, { crit: 10 });
+
+  const systemCsv = 'key,value,valueType\nstring,string,string\ngain,0.35,number\nflag,true,boolean\n';
+  const dictionary = compileCsvTableWithSchema(systemCsv, { isKeyValueDictionary: true });
+  assert.equal(dictionary.gain, 0.35);
+  assert.equal(dictionary.flag, true);
+
+  const esmSource = formatCompiledTablesAsEsm({ weapons: rows, system: dictionary });
+  assert.ok(esmSource.includes('export const GAME_DATA_TABLES = Object.freeze('));
 });

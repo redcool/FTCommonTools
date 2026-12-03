@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | `CsvParser.js` | Excel 兼容 CSV 解析与导出（支持 UTF-8 BOM、引号转义、显式类型行、中文注释行） | 无 |
 | `BinaryTableCodec.js` | FTBT v1 二进制编解码器（字符串去重池 + 小端序强类型定长行数据 + Base64 工具） | 只依赖同目录 `CsvParser.js` |
+| `CsvModuleCompiler.js` | 通用 CSV → 零异步冻结 ESM 数据模块编译器（自动清洗 float32 尾数、支持竖线数组/JSON/键值字典 schema） | 只依赖同目录 `CsvParser.js` |
 | `CsvBinaryTable.test.mjs` | Node 单元测试 | 只依赖同目录文件 |
 
 ## CSV 表格约定（Excel 直接可编辑）
