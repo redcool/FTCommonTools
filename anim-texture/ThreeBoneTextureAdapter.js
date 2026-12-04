@@ -137,15 +137,32 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
   const animationRoot = options.animationRoot || skinnedMesh.parent || skinnedMesh;
   const mixer = new threeNamespace.AnimationMixer(animationRoot);
 
-  // 先计算每个剪辑的帧范围与总帧数
+  // 先计算每个剪辑的真实有效时间窗（兼容非 0 起始帧的外部 glTF，避免首段空等定格）与帧范围
   const clipLayouts = [];
   let totalFrames = 0;
   for (const clip of animationClips) {
-    const durationSeconds = Math.max(0, Number(clip.duration || 0));
+    let minTrackTime = Infinity;
+    let maxTrackTime = -Infinity;
+    if (Array.isArray(clip.tracks)) {
+      for (const track of clip.tracks) {
+        if (track?.times && track.times.length > 0) {
+          const firstTime = Number(track.times[0]);
+          const lastTime = Number(track.times[track.times.length - 1]);
+          if (firstTime < minTrackTime) minTrackTime = firstTime;
+          if (lastTime > maxTrackTime) maxTrackTime = lastTime;
+        }
+      }
+    }
+    const clipStartTimeSeconds = Number.isFinite(minTrackTime) && minTrackTime > 0 ? minTrackTime : 0;
+    const rawEndTimeSeconds = Number.isFinite(maxTrackTime) && maxTrackTime > clipStartTimeSeconds
+      ? maxTrackTime
+      : Math.max(clipStartTimeSeconds, Number(clip.duration || 0));
+    const durationSeconds = Math.max(0, rawEndTimeSeconds - clipStartTimeSeconds);
+
     const isLooping = options.isLoopingPredicate
       ? Boolean(options.isLoopingPredicate(clip))
       : !loopingClipSet.has(clip.name);
-    // 循环剪辑仅采样 [0, duration) 内的 frameCount 帧（不重复烘焙与首帧同姿态的末帧），
+    // 循环剪辑仅采样 [startTime, endTime) 内的 frameCount 帧（不重复烘焙与首帧同姿态的末帧），
     // 消除末帧回绕到首帧时“原地停顿 1 帧”的步态卡顿；单次剪辑保留末帧用于精确静止定格。
     const frameCount = isLooping
       ? Math.max(1, Math.round(durationSeconds * sampleFrameRate))
@@ -157,6 +174,7 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
       startFrame: totalFrames,
       endFrame: totalFrames + frameCount - 1,
       frameCount,
+      clipStartTimeSeconds,
       durationSeconds,
       sampleFrameRate,
       isLooping,
@@ -180,14 +198,23 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
     mixer.stopAllAction();
     const action = mixer.clipAction(layout.clip);
     action.reset();
+    // 单次剪辑强制 LoopOnce + clampWhenFinished，防止采样末帧（t = duration）时回绕跳回第 0 帧
+    if (!layout.isLooping && threeNamespace.LoopOnce !== undefined) {
+      action.setLoop(threeNamespace.LoopOnce, 1);
+      action.clampWhenFinished = true;
+    } else if (threeNamespace.LoopRepeat !== undefined) {
+      action.setLoop(threeNamespace.LoopRepeat, Infinity);
+      action.clampWhenFinished = false;
+    }
     action.play();
 
     const stepDivisor = layout.isLooping
       ? Math.max(1, layout.frameCount)
       : Math.max(1, layout.frameCount - 1);
     for (let localFrame = 0; localFrame < layout.frameCount; localFrame += 1) {
-      const sampleTimeSeconds =
+      const relativeSampleTime =
         layout.frameCount > 1 ? (localFrame / stepDivisor) * layout.durationSeconds : 0;
+      const sampleTimeSeconds = layout.clipStartTimeSeconds + relativeSampleTime;
       mixer.setTime(sampleTimeSeconds);
       animationRoot.updateMatrixWorld(true);
 

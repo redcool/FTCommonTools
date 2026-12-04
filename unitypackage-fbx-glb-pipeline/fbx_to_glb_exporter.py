@@ -157,12 +157,209 @@ def retarget_animation_clip(target_armature, clip_name, animation_fbx_path, reta
     return baked_action, 0
 
 
+def resolve_source_bone_name(target_bone_name, source_bone_names):
+    """兼容旧版 Synty 骨架与新版 Base Locomotion 骨架的重复手指骨命名差异（.001 <-> _1）。"""
+    if target_bone_name in source_bone_names:
+        return target_bone_name
+    alt_underscore = target_bone_name.replace('.001', '_1')
+    if alt_underscore in source_bone_names:
+        return alt_underscore
+    alt_dot = target_bone_name.replace('_1', '.001')
+    if alt_dot in source_bone_names:
+        return alt_dot
+    return None
+
+
+def compute_bone_hierarchy_depth(bone):
+    """计算骨骼层级深度，用于从根到叶按拓扑顺序求解 PoseBone 局部变换。"""
+    depth = 0
+    cursor = bone
+    while cursor.parent is not None:
+        depth += 1
+        cursor = cursor.parent
+    return depth
+
+
+def precompute_tpose_retarget_reference(target_armature, reference_tpose_fbx_path):
+    """加载源动画的 T-Pose 参考骨架，预计算每根骨骼的恒定世界空间轴向补偿矩阵。
+    公式：R_offset(B) = R_ref_T(B)^-1 @ R_target_T(B)
+    原因：Synty 旧角色包（FBX 7200）与 Base Locomotion 动作包（FBX 7500）各骨骼局部 Roll 轴向相差 90°~280°；
+    直接 COPY_ROTATION 会将胸腔和四肢拧成麻花，必须以双方 T-Pose 参考系做世界空间增量重定向。
+    """
+    existing_objects = set(bpy.data.objects)
+    existing_actions = set(bpy.data.actions)
+    bpy.ops.import_scene.fbx(filepath=reference_tpose_fbx_path, automatic_bone_orientation=False)
+    imported_objects = list(set(bpy.data.objects) - existing_objects)
+    imported_actions = list(set(bpy.data.actions) - existing_actions)
+    ref_armature = next((obj for obj in imported_objects if obj.type == 'ARMATURE'), None)
+    if ref_armature is None:
+        raise RuntimeError(f'T-Pose 参考 FBX 中未找到骨架：{reference_tpose_fbx_path}')
+
+    ref_bone_names = set(ref_armature.data.bones.keys())
+    bone_rotation_offsets = {}
+    for target_bone in target_armature.data.bones:
+        source_name = resolve_source_bone_name(target_bone.name, ref_bone_names)
+        if not source_name:
+            continue
+        target_world_rot = (target_armature.matrix_world @ target_bone.matrix_local).to_3x3().normalized()
+        ref_world_rot = (ref_armature.matrix_world @ ref_armature.data.bones[source_name].matrix_local).to_3x3().normalized()
+        bone_rotation_offsets[target_bone.name] = ref_world_rot.inverted() @ target_world_rot
+
+    target_hips_rest_pos = (
+        (target_armature.matrix_world @ target_armature.data.bones['Hips'].matrix_local).translation.copy()
+        if 'Hips' in target_armature.data.bones
+        else None
+    )
+    ref_hips_rest_pos = (
+        (ref_armature.matrix_world @ ref_armature.data.bones['Hips'].matrix_local).translation.copy()
+        if 'Hips' in ref_armature.data.bones
+        else None
+    )
+
+    for imported_object in imported_objects:
+        bpy.data.objects.remove(imported_object, do_unlink=True)
+    for imported_action in imported_actions:
+        if imported_action.users == 0:
+            bpy.data.actions.remove(imported_action)
+
+    return {
+        'bone_rotation_offsets': bone_rotation_offsets,
+        'target_hips_rest_pos': target_hips_rest_pos,
+        'ref_hips_rest_pos': ref_hips_rest_pos,
+    }
+
+
+def retarget_animation_clip_with_tpose_reference(
+    target_armature,
+    clip_name,
+    animation_fbx_path,
+    tpose_reference,
+    retarget_hips_location=True,
+):
+    """使用 T-Pose 世界空间增量公式逐帧精确重定向动作，并严格从第 0 帧写入关键帧（消除扭曲与首帧滞停）。"""
+    bpy.context.scene.render.fps = 30
+    bpy.context.scene.render.fps_base = 1.0
+    existing_objects = set(bpy.data.objects)
+    existing_actions = set(bpy.data.actions)
+
+    bpy.ops.import_scene.fbx(filepath=animation_fbx_path, automatic_bone_orientation=False)
+    imported_objects = list(set(bpy.data.objects) - existing_objects)
+    imported_actions = list(set(bpy.data.actions) - existing_actions)
+    source_armature = next((obj for obj in imported_objects if obj.type == 'ARMATURE'), None)
+    if source_armature is None or not imported_actions:
+        raise RuntimeError(f'无法从动作文件解析骨架与动作：{animation_fbx_path}')
+
+    source_action = imported_actions[0]
+    frame_start = int(round(source_action.frame_range[0]))
+    frame_end = int(round(source_action.frame_range[1]))
+    frame_count = max(1, frame_end - frame_start + 1)
+
+    baked_action = bpy.data.actions.new(name=clip_name)
+    baked_action.use_fake_user = True
+    if target_armature.animation_data is None:
+        target_armature.animation_data_create()
+    target_armature.animation_data.action = baked_action
+
+    # 显式使用四元数旋转模式，避免欧拉角万向节死锁
+    ordered_bones = sorted(target_armature.data.bones, key=compute_bone_hierarchy_depth)
+    for pose_bone in target_armature.pose.bones:
+        pose_bone.rotation_mode = 'QUATERNION'
+        pose_bone.location = (0.0, 0.0, 0.0)
+        pose_bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        pose_bone.scale = (1.0, 1.0, 1.0)
+
+    armature_world_inv = target_armature.matrix_world.inverted()
+    armature_rot_inv = armature_world_inv.to_3x3()
+    source_pose_names = set(source_armature.pose.bones.keys())
+    bone_rotation_offsets = tpose_reference['bone_rotation_offsets']
+    target_hips_rest_pos = tpose_reference['target_hips_rest_pos']
+    ref_hips_rest_pos = tpose_reference['ref_hips_rest_pos']
+    previous_quaternions = {}
+
+    # 预计算每根子骨在静息态相对父骨的局部矩阵，减少逐帧重复求逆
+    rest_local_matrices = {}
+    for bone in ordered_bones:
+        if bone.parent is not None:
+            rest_local_matrices[bone.name] = bone.parent.matrix_local.inverted() @ bone.matrix_local
+
+    for frame_offset in range(frame_count):
+        source_frame = frame_start + frame_offset
+        target_frame = frame_offset
+        bpy.context.scene.frame_set(source_frame)
+        bpy.context.view_layer.update()
+
+        # 按骨骼深度逐层计算目标姿态，先在内存中维护当前帧已求解的 armature 空间姿态矩阵
+        solved_armature_matrices = {}
+        for bone in ordered_bones:
+            pose_bone = target_armature.pose.bones[bone.name]
+            source_name = resolve_source_bone_name(bone.name, source_pose_names)
+            if not source_name or bone.name not in bone_rotation_offsets:
+                if bone.parent is not None and bone.parent.name in solved_armature_matrices:
+                    solved_armature_matrices[bone.name] = (
+                        solved_armature_matrices[bone.parent.name] @ rest_local_matrices[bone.name]
+                    )
+                else:
+                    solved_armature_matrices[bone.name] = bone.matrix_local.copy()
+                continue
+
+            source_pose_bone = source_armature.pose.bones[source_name]
+            source_world_rot = (source_armature.matrix_world @ source_pose_bone.matrix).to_3x3().normalized()
+            target_world_rot = source_world_rot @ bone_rotation_offsets[bone.name]
+            target_arm_rot = (armature_rot_inv @ target_world_rot).normalized()
+
+            if bone.parent is not None:
+                parent_pose_arm = solved_armature_matrices[bone.parent.name]
+                expected_in_arm = parent_pose_arm @ rest_local_matrices[bone.name]
+                desired_head_arm = expected_in_arm.translation.copy()
+            else:
+                expected_in_arm = bone.matrix_local.copy()
+                desired_head_arm = bone.matrix_local.translation.copy()
+
+            if retarget_hips_location and bone.name == 'Hips' and target_hips_rest_pos is not None and ref_hips_rest_pos is not None:
+                source_hips_world_pos = (source_armature.matrix_world @ source_pose_bone.matrix).translation
+                hips_delta_world = source_hips_world_pos - ref_hips_rest_pos
+                desired_head_arm = armature_world_inv @ (target_hips_rest_pos + hips_delta_world)
+
+            target_pose_arm = target_arm_rot.to_4x4()
+            target_pose_arm.translation = desired_head_arm
+            solved_armature_matrices[bone.name] = target_pose_arm
+
+            # 反解 PoseBone.matrix_basis：expected_in_arm @ matrix_basis = target_pose_arm
+            basis_matrix = expected_in_arm.inverted() @ target_pose_arm
+            quat = basis_matrix.to_quaternion().normalized()
+            prev_quat = previous_quaternions.get(bone.name)
+            if prev_quat is not None and prev_quat.dot(quat) < 0.0:
+                quat = -quat
+            previous_quaternions[bone.name] = quat.copy()
+
+            pose_bone.rotation_quaternion = quat
+            pose_bone.keyframe_insert(data_path='rotation_quaternion', frame=target_frame)
+            if retarget_hips_location and bone.name == 'Hips':
+                pose_bone.location = basis_matrix.to_translation()
+                pose_bone.keyframe_insert(data_path='location', frame=target_frame)
+
+    target_armature.animation_data.action = None
+    for pose_bone in target_armature.pose.bones:
+        pose_bone.location = (0.0, 0.0, 0.0)
+        pose_bone.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+
+    for imported_object in imported_objects:
+        bpy.data.objects.remove(imported_object, do_unlink=True)
+    for imported_action in imported_actions:
+        if imported_action != baked_action and imported_action.users == 0:
+            bpy.data.actions.remove(imported_action)
+
+    return baked_action, 0, frame_count - 1
+
+
 def export_skinned_character(
     source_fbx_path,
     output_glb_path,
     mesh_name='',
     animation_clips=None,
     retarget_hips_location=True,
+    reference_tpose_fbx_path='',
+    automatic_bone_orientation=None,
     material_name='Mat_SharedAtlas',
     roughness=0.78,
     metallic=0.08,
@@ -173,7 +370,10 @@ def export_skinned_character(
     bpy.context.scene.render.fps = 30
     bpy.context.scene.render.fps_base = 1.0
     bpy.context.scene.frame_start = 0
-    bpy.ops.import_scene.fbx(filepath=source_fbx_path, automatic_bone_orientation=True)
+
+    use_tpose_retarget = bool(reference_tpose_fbx_path)
+    use_auto_orient = (not use_tpose_retarget) if automatic_bone_orientation is None else bool(automatic_bone_orientation)
+    bpy.ops.import_scene.fbx(filepath=source_fbx_path, automatic_bone_orientation=use_auto_orient)
 
     armature = next((obj for obj in bpy.data.objects if obj.type == 'ARMATURE'), None)
     if armature is None:
@@ -193,6 +393,13 @@ def export_skinned_character(
         if obj not in keep_objects:
             bpy.data.objects.remove(obj, do_unlink=True)
 
+    # 清除源 FBX 自带的无用 Take 001 动作，避免污染导出 NLA
+    if armature.animation_data is not None:
+        armature.animation_data_clear()
+    for stale_action in list(bpy.data.actions):
+        if stale_action.users == 0:
+            bpy.data.actions.remove(stale_action)
+
     shared_material = create_placeholder_material(material_name, roughness, metallic)
     for mesh_object in selected_meshes:
         mesh_object.data.materials.clear()
@@ -201,22 +408,41 @@ def export_skinned_character(
     has_animations = bool(animation_clips)
     if has_animations:
         armature.animation_data_create()
+        tpose_reference = (
+            precompute_tpose_retarget_reference(armature, reference_tpose_fbx_path)
+            if use_tpose_retarget
+            else None
+        )
         baked_tracks = []
         for clip_entry in animation_clips:
-            baked_action, frame_start = retarget_animation_clip(
-                armature,
-                clip_entry['name'],
-                clip_entry['fbxPath'],
-                retarget_hips_location=retarget_hips_location,
-            )
-            baked_tracks.append((clip_entry['name'], baked_action, frame_start))
+            if tpose_reference is not None:
+                baked_action, frame_start, frame_end = retarget_animation_clip_with_tpose_reference(
+                    armature,
+                    clip_entry['name'],
+                    clip_entry['fbxPath'],
+                    tpose_reference,
+                    retarget_hips_location=retarget_hips_location,
+                )
+            else:
+                baked_action, frame_start = retarget_animation_clip(
+                    armature,
+                    clip_entry['name'],
+                    clip_entry['fbxPath'],
+                    retarget_hips_location=retarget_hips_location,
+                )
+                frame_end = int(round(baked_action.frame_range[1]))
+            baked_tracks.append((clip_entry['name'], baked_action, frame_start, frame_end))
 
         # 全部烘焙完毕后再挂载 NLA 轨道，避免前一条轨道污染后续视觉烘焙
-        for clip_name, baked_action, frame_start in baked_tracks:
+        for clip_name, baked_action, frame_start, frame_end in baked_tracks:
             track = armature.animation_data.nla_tracks.new()
             track.name = clip_name
             strip = track.strips.new(clip_name, frame_start, baked_action)
             strip.name = clip_name
+            strip.action_frame_start = frame_start
+            strip.action_frame_end = max(frame_start + 1, frame_end)
+            strip.frame_start = frame_start
+            strip.frame_end = max(frame_start + 1, frame_end)
             if hasattr(baked_action, 'slots') and len(baked_action.slots) > 0:
                 for slot in baked_action.slots:
                     if slot.target_id_type == 'OBJECT' and hasattr(strip, 'action_slot'):
@@ -322,12 +548,19 @@ def execute_manifest_export(manifest_path):
                 'name': clip_entry['name'],
                 'fbxPath': resolve_manifest_path(project_root, clip_entry['sourceFbx']),
             })
+        reference_tpose_fbx = (
+            resolve_manifest_path(project_root, character_entry['referenceTposeFbx'])
+            if character_entry.get('referenceTposeFbx')
+            else ''
+        )
         export_skinned_character(
             source_fbx_path=source_fbx,
             output_glb_path=output_glb,
             mesh_name=character_entry.get('meshName', ''),
             animation_clips=resolved_clips,
             retarget_hips_location=character_entry.get('retargetHipsLocation', True),
+            reference_tpose_fbx_path=reference_tpose_fbx,
+            automatic_bone_orientation=character_entry.get('automaticBoneOrientation'),
             material_name=character_entry.get('materialName', default_material_name),
             roughness=float(character_entry.get('roughness', default_roughness)),
             metallic=float(character_entry.get('metallic', default_metallic)),
