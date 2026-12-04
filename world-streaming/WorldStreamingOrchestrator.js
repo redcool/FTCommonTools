@@ -2,6 +2,7 @@
 // 业务层（Three.js / WebGPU / 服务端模拟器）仅需注入加载、卸载与漂移平移回调即可接入 100x100 大世界。
 
 import {
+  WORLD_STREAMING_GRID_MODES,
   createWorldStreamingConfig,
   evaluateOriginShift,
   formatChunkKey,
@@ -9,8 +10,11 @@ import {
   logicalToChunkCoordinate,
   logicalToRenderPosition,
   planChunkStreamingDelta,
+  planQuad2x2StreamingDelta,
   renderToLogicalPosition,
 } from './WorldStreamingMath.js';
+
+export { WORLD_STREAMING_GRID_MODES };
 
 /**
  * 创建大世界流式与原点漂移集中编排器实例。
@@ -29,6 +33,7 @@ export function createWorldStreamingOrchestrator(options = {}) {
   };
 
   let currentTrackedChunk = null;
+  let currentQuadDirection = null;
   let totalOriginShiftCount = 0;
   const loadedChunkMap = new Map();
 
@@ -86,7 +91,19 @@ export function createWorldStreamingOrchestrator(options = {}) {
       onTrackedChunkChanged(previousChunk, { ...currentTrackedChunk });
     }
 
-    const delta = planChunkStreamingDelta(currentTrackedChunk, loadedChunkMap, config);
+    let delta;
+    if (config.gridMode === WORLD_STREAMING_GRID_MODES.QUAD_2X2) {
+      delta = planQuad2x2StreamingDelta(
+        logicalPosition,
+        currentTrackedChunk,
+        loadedChunkMap,
+        currentQuadDirection,
+        config
+      );
+      currentQuadDirection = { ...delta.activeQuadDirection };
+    } else {
+      delta = planChunkStreamingDelta(currentTrackedChunk, loadedChunkMap, config);
+    }
 
     for (const chunkInfo of delta.chunksToUnload) {
       const unloadedEntry = loadedChunkMap.get(chunkInfo.key);
@@ -105,6 +122,8 @@ export function createWorldStreamingOrchestrator(options = {}) {
     }
 
     return {
+      gridMode: config.gridMode,
+      activeQuadDirection: currentQuadDirection ? { ...currentQuadDirection } : null,
       didShift: shiftResult.didShift,
       renderTranslationOffset: shiftResult.renderTranslationOffset,
       adjustedRenderPosition: workingRenderPosition,
@@ -144,6 +163,8 @@ export function createWorldStreamingOrchestrator(options = {}) {
   function getSnapshot() {
     return {
       config,
+      gridMode: config.gridMode,
+      activeQuadDirection: currentQuadDirection ? { ...currentQuadDirection } : null,
       originChunk: { ...originChunkCoordinate },
       trackedChunk: currentTrackedChunk ? { ...currentTrackedChunk } : null,
       totalOriginShiftCount,

@@ -13,7 +13,7 @@
 
 ```powershell
 # 同步全部运行期模块到指定游戏工程的 vendor/FTCommonTools
-node H:\aiworks\openGamePrj\FTCommonTools\module-sync\ModuleSynchronizer.js --target H:\Works\FeiTuTeamPrj
+node H:\aiworks\openGamePrj\FTCommonTools\module-sync\ModuleSynchronizer.js --target H:\aiworks\openGamePrj\FeiTuTeamPrj
 
 # 仅同步指定子集
 node H:\aiworks\openGamePrj\FTCommonTools\module-sync\ModuleSynchronizer.js --target H:\Works\MyGame --modules anim-texture,csv-binary-table

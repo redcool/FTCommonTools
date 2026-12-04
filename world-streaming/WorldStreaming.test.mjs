@@ -3,12 +3,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  WORLD_STREAMING_GRID_MODES,
   createWorldStreamingConfig,
   evaluateOriginShift,
+  evaluateQuadDirection,
   formatChunkKey,
   logicalToChunkCoordinate,
   logicalToRenderPosition,
   planChunkStreamingDelta,
+  planQuad2x2StreamingDelta,
   renderToLogicalPosition,
 } from './WorldStreamingMath.js';
 import { createWorldStreamingOrchestrator } from './WorldStreamingOrchestrator.js';
@@ -141,4 +144,106 @@ test('编排器在跨区块行走与跨漂移逻辑传送时保持零偏差同�
   assert.equal(shelterReturn.logicalPosition.z, 55.8);
   assert.equal(orchestrator.isChunkLoaded(0, 0), true);
   assert.ok(loadedHistory.length >= 12);
+});
+
+test('田字 2x2 模式按四象限动态维持最多 4 块加载，并具备中线滞回防抖', () => {
+  const config = createWorldStreamingConfig({
+    gridMode: WORLD_STREAMING_GRID_MODES.QUAD_2X2,
+    chunkSizeMeters: 100,
+    quadHysteresisMeters: 10,
+    minChunkX: -2,
+    maxChunkX: 2,
+    minChunkZ: -2,
+    maxChunkZ: 2,
+  });
+
+  // 位于 (0,0) 的东北象限 (70, 75) -> 应加载 (0,0), (1,0), (0,1), (1,1) 共 4 块
+  const initialPlan = planQuad2x2StreamingDelta(
+    { x: 70, y: 0, z: 75 },
+    { chunkX: 0, chunkZ: 0 },
+    new Set(),
+    null,
+    config
+  );
+  assert.deepEqual(initialPlan.activeQuadDirection, { directionX: 1, directionZ: 1 });
+  assert.equal(initialPlan.chunksToLoad.length, 4);
+  assert.deepEqual(initialPlan.chunksToLoad[0], { key: '0,0', chunkX: 0, chunkZ: 0 });
+  const loadedKeys = new Set(initialPlan.chunksToLoad.map((entry) => entry.key));
+  assert.deepEqual([...loadedKeys].sort(), ['0,0', '0,1', '1,0', '1,1']);
+
+  // 回到中线附近 (45, 55)，位于 [40, 60] 滞回死区内 -> 不应触发象限抖动切换
+  const insideDeadbandDirection = evaluateQuadDirection(
+    { x: 45, y: 0, z: 55 },
+    { chunkX: 0, chunkZ: 0 },
+    initialPlan.activeQuadDirection,
+    config
+  );
+  assert.deepEqual(insideDeadbandDirection, { directionX: 1, directionZ: 1 });
+
+  // 越过滞回带到达西半区 (38, 70) -> X 方向切换至 -1，加载 (-1,0), (-1,1)，卸载 (1,0), (1,1)
+  const westShiftPlan = planQuad2x2StreamingDelta(
+    { x: 38, y: 0, z: 70 },
+    { chunkX: 0, chunkZ: 0 },
+    loadedKeys,
+    initialPlan.activeQuadDirection,
+    config
+  );
+  assert.deepEqual(westShiftPlan.activeQuadDirection, { directionX: -1, directionZ: 1 });
+  assert.deepEqual(westShiftPlan.chunksToLoad.map((entry) => entry.key).sort(), ['-1,0', '-1,1']);
+  assert.deepEqual(westShiftPlan.chunksToUnload.map((entry) => entry.key).sort(), ['1,0', '1,1']);
+});
+
+test('田字 2x2 编排器在跨区块边界行走时保持 4 块零抖动连续，并正确裁剪世界边界角落', () => {
+  const loadedLog = [];
+  const unloadedLog = [];
+  const orchestrator = createWorldStreamingOrchestrator({
+    config: {
+      gridMode: 'quad2x2',
+      chunkSizeMeters: 100,
+      quadHysteresisMeters: 10,
+      originShiftThresholdMeters: 75,
+      minChunkX: -2,
+      maxChunkX: 2,
+      minChunkZ: -2,
+      maxChunkZ: 2,
+    },
+    onLoadChunk(chunkInfo) {
+      loadedLog.push(chunkInfo.key);
+      return chunkInfo.key;
+    },
+    onUnloadChunk(chunkInfo) {
+      unloadedLog.push(chunkInfo.key);
+    },
+  });
+
+  // 停留在区块 (0,0) 东半区 (95, 70) -> 活跃 4 块为 (0,0),(1,0),(0,1),(1,1)
+  const beforeBorder = orchestrator.teleportToLogicalPosition({ x: 95, y: 0, z: 70 });
+  assert.equal(beforeBorder.loadedChunkCount, 4);
+  assert.equal(beforeBorder.gridMode, 'quad2x2');
+  assert.deepEqual(beforeBorder.activeQuadDirection, { directionX: 1, directionZ: 1 });
+
+  // 跨过 x=100 边界进入区块 (1,0) 西侧 (105, 70) -> 象限自动转为 (-1,+1)，活跃 4 块完全不变，0 加载 / 0 卸载
+  const afterBorder = orchestrator.teleportToLogicalPosition({ x: 105, y: 0, z: 70 });
+  assert.deepEqual(afterBorder.trackedChunk, { chunkX: 1, chunkZ: 0 });
+  assert.deepEqual(afterBorder.activeQuadDirection, { directionX: -1, directionZ: 1 });
+  assert.equal(afterBorder.loadedThisTick.length, 0);
+  assert.equal(afterBorder.unloadedThisTick.length, 0);
+  assert.equal(afterBorder.loadedChunkCount, 4);
+
+  // 继续前进越过 (1,0) 中线滞回带到达 (165, 70) -> 平滑卸载 (0,0),(0,1)，预加载 (2,0),(2,1)
+  const pastCenter = orchestrator.teleportToLogicalPosition({ x: 165, y: 0, z: 70 });
+  assert.equal(pastCenter.loadedChunkCount, 4);
+  assert.deepEqual(pastCenter.loadedThisTick.map((entry) => entry.key).sort(), ['2,0', '2,1']);
+  assert.deepEqual(pastCenter.unloadedThisTick.map((entry) => entry.key).sort(), ['0,0', '0,1']);
+  assert.ok(loadedLog.length === 6 && unloadedLog.length === 2);
+
+  // 传送到东北世界边界外角 (280, 280) -> 仅 1 块 (2,2) 落在边界内，自动裁剪不越界
+  const cornerResult = orchestrator.teleportToLogicalPosition({ x: 280, y: 0, z: 280 });
+  assert.equal(cornerResult.loadedChunkCount, 1);
+  assert.equal(orchestrator.isChunkLoaded(2, 2), true);
+
+  assert.throws(
+    () => createWorldStreamingConfig({ gridMode: 'invalid_mode' }),
+    /gridMode 必须为/
+  );
 });

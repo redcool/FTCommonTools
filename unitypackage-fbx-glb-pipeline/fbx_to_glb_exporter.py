@@ -157,8 +157,70 @@ def retarget_animation_clip(target_armature, clip_name, animation_fbx_path, reta
     return baked_action, 0
 
 
-def resolve_source_bone_name(target_bone_name, source_bone_names):
-    """兼容旧版 Synty 骨架与新版 Base Locomotion 骨架的重复手指骨命名差异（.001 <-> _1）。"""
+# 常见跨骨架骨骼名映射预设（目标骨骼名 -> 源骨架节点名，兼容 Explosive RPG Character Biped 空对象骨架）
+BONE_MAP_PRESETS = {
+    'synty_from_rpg_biped': {
+        'Hips': 'B_Pelvis',
+        'Spine_01': 'B_Spine',
+        'Spine_02': 'B_Spine1',
+        'Spine_03': 'B_Spine2',
+        'Neck': 'B_Neck',
+        'Head': 'B_Head',
+        'Clavicle_L': 'B_L_Clavicle',
+        'Shoulder_L': 'B_L_UpperArm',
+        'Elbow_L': 'B_L_Forearm',
+        'Hand_L': 'B_L_Hand',
+        'Thumb_01': 'B_L_Finger0',
+        'Thumb_02': 'B_L_Finger01',
+        'Thumb_03': 'B_L_Finger02',
+        'IndexFinger_01': 'B_L_Finger1',
+        'IndexFinger_02': 'B_L_Finger11',
+        'IndexFinger_03': 'B_L_Finger12',
+        'Finger_01': 'B_L_Finger2',
+        'Finger_02': 'B_L_Finger21',
+        'Finger_03': 'B_L_Finger22',
+        'Clavicle_R': 'B_R_Clavicle',
+        'Shoulder_R': 'B_R_UpperArm',
+        'Elbow_R': 'B_R_Forearm',
+        'Hand_R': 'B_R_Hand',
+        'Thumb_01.001': 'B_R_Finger0',
+        'Thumb_02.001': 'B_R_Finger01',
+        'Thumb_03.001': 'B_R_Finger02',
+        'IndexFinger_01.001': 'B_R_Finger1',
+        'IndexFinger_02.001': 'B_R_Finger11',
+        'IndexFinger_03.001': 'B_R_Finger12',
+        'Finger_01.001': 'B_R_Finger2',
+        'Finger_02.001': 'B_R_Finger21',
+        'Finger_03.001': 'B_R_Finger22',
+        'UpperLeg_R': 'B_R_Thigh',
+        'LowerLeg_R': 'B_R_Calf',
+        'Ankle_R': 'B_R_Foot',
+        'Ball_R': 'B_R_Toe0',
+        'UpperLeg_L': 'B_L_Thigh',
+        'LowerLeg_L': 'B_L_Calf',
+        'Ankle_L': 'B_L_Foot',
+        'Ball_L': 'B_L_Toe0',
+    },
+}
+
+
+def resolve_bone_name_map(bone_map_spec):
+    """解析骨骼映射表（支持预设名称字符串或自定义字典）。"""
+    if not bone_map_spec:
+        return None
+    if isinstance(bone_map_spec, str):
+        return BONE_MAP_PRESETS.get(bone_map_spec)
+    if isinstance(bone_map_spec, dict):
+        return bone_map_spec
+    return None
+
+
+def resolve_source_bone_name(target_bone_name, source_bone_names, bone_name_map=None):
+    """兼容同名骨架、Synty 重复手指骨命名差异（.001 <-> _1）与显式跨骨架映射表。"""
+    if bone_name_map and target_bone_name in bone_name_map:
+        mapped_name = bone_name_map[target_bone_name]
+        if mapped_name in source_bone_names:
+            return mapped_name
     if target_bone_name in source_bone_names:
         return target_bone_name
     alt_underscore = target_bone_name.replace('.001', '_1')
@@ -180,29 +242,52 @@ def compute_bone_hierarchy_depth(bone):
     return depth
 
 
-def precompute_tpose_retarget_reference(target_armature, reference_tpose_fbx_path):
+def collect_source_rig_world_matrices(imported_objects, use_pose_matrices=False):
+    """统一抽取源动画的世界空间骨骼矩阵字典：同时兼容标准 ARMATURE 与空对象（EMPTY）Biped 层级。"""
+    armature = next((obj for obj in imported_objects if obj.type == 'ARMATURE'), None)
+    if armature is not None:
+        matrices = {}
+        if use_pose_matrices:
+            for pose_bone in armature.pose.bones:
+                matrices[pose_bone.name] = armature.matrix_world @ pose_bone.matrix
+        else:
+            for bone in armature.data.bones:
+                matrices[bone.name] = armature.matrix_world @ bone.matrix_local
+        return matrices
+
+    # 回退：部分 3ds Max Biped 导出包（如 Explosive RPG Character）将全部骨骼导出为 EMPTY 节点树
+    matrices = {}
+    for obj in imported_objects:
+        if obj.type == 'EMPTY':
+            matrices[obj.name] = obj.matrix_world.copy()
+    return matrices
+
+
+def precompute_tpose_retarget_reference(target_armature, reference_tpose_fbx_path, bone_name_map=None):
     """加载源动画的 T-Pose 参考骨架，预计算每根骨骼的恒定世界空间轴向补偿矩阵。
     公式：R_offset(B) = R_ref_T(B)^-1 @ R_target_T(B)
-    原因：Synty 旧角色包（FBX 7200）与 Base Locomotion 动作包（FBX 7500）各骨骼局部 Roll 轴向相差 90°~280°；
+    原因：不同动作包骨骼局部 Roll 轴向常相差 90°~280°（甚至使用不同命名与身高）；
     直接 COPY_ROTATION 会将胸腔和四肢拧成麻花，必须以双方 T-Pose 参考系做世界空间增量重定向。
     """
     existing_objects = set(bpy.data.objects)
     existing_actions = set(bpy.data.actions)
     bpy.ops.import_scene.fbx(filepath=reference_tpose_fbx_path, automatic_bone_orientation=False)
+    bpy.context.view_layer.update()
     imported_objects = list(set(bpy.data.objects) - existing_objects)
     imported_actions = list(set(bpy.data.actions) - existing_actions)
-    ref_armature = next((obj for obj in imported_objects if obj.type == 'ARMATURE'), None)
-    if ref_armature is None:
-        raise RuntimeError(f'T-Pose 参考 FBX 中未找到骨架：{reference_tpose_fbx_path}')
 
-    ref_bone_names = set(ref_armature.data.bones.keys())
+    ref_world_matrices = collect_source_rig_world_matrices(imported_objects, use_pose_matrices=False)
+    if not ref_world_matrices:
+        raise RuntimeError(f'T-Pose 参考 FBX 中未找到骨架或节点层级：{reference_tpose_fbx_path}')
+
+    ref_bone_names = set(ref_world_matrices.keys())
     bone_rotation_offsets = {}
     for target_bone in target_armature.data.bones:
-        source_name = resolve_source_bone_name(target_bone.name, ref_bone_names)
+        source_name = resolve_source_bone_name(target_bone.name, ref_bone_names, bone_name_map)
         if not source_name:
             continue
         target_world_rot = (target_armature.matrix_world @ target_bone.matrix_local).to_3x3().normalized()
-        ref_world_rot = (ref_armature.matrix_world @ ref_armature.data.bones[source_name].matrix_local).to_3x3().normalized()
+        ref_world_rot = ref_world_matrices[source_name].to_3x3().normalized()
         bone_rotation_offsets[target_bone.name] = ref_world_rot.inverted() @ target_world_rot
 
     target_hips_rest_pos = (
@@ -210,11 +295,19 @@ def precompute_tpose_retarget_reference(target_armature, reference_tpose_fbx_pat
         if 'Hips' in target_armature.data.bones
         else None
     )
+    source_hips_name = resolve_source_bone_name('Hips', ref_bone_names, bone_name_map)
     ref_hips_rest_pos = (
-        (ref_armature.matrix_world @ ref_armature.data.bones['Hips'].matrix_local).translation.copy()
-        if 'Hips' in ref_armature.data.bones
+        ref_world_matrices[source_hips_name].translation.copy()
+        if source_hips_name and source_hips_name in ref_world_matrices
         else None
     )
+    hips_height_scale = 1.0
+    if (
+        target_hips_rest_pos is not None
+        and ref_hips_rest_pos is not None
+        and abs(ref_hips_rest_pos.z) > 1e-4
+    ):
+        hips_height_scale = target_hips_rest_pos.z / ref_hips_rest_pos.z
 
     for imported_object in imported_objects:
         bpy.data.objects.remove(imported_object, do_unlink=True)
@@ -224,8 +317,10 @@ def precompute_tpose_retarget_reference(target_armature, reference_tpose_fbx_pat
 
     return {
         'bone_rotation_offsets': bone_rotation_offsets,
+        'bone_name_map': bone_name_map,
         'target_hips_rest_pos': target_hips_rest_pos,
         'ref_hips_rest_pos': ref_hips_rest_pos,
+        'hips_height_scale': hips_height_scale,
     }
 
 
@@ -235,23 +330,24 @@ def retarget_animation_clip_with_tpose_reference(
     animation_fbx_path,
     tpose_reference,
     retarget_hips_location=True,
+    strip_horizontal_root_motion=False,
 ):
-    """使用 T-Pose 世界空间增量公式逐帧精确重定向动作，并严格从第 0 帧写入关键帧（消除扭曲与首帧滞停）。"""
+    """使用 T-Pose 世界空间增量公式逐帧精确重定向动作，并严格从第 0 帧写入关键帧（消除扭曲、支持空对象骨架与原地根运动剥离）。"""
     bpy.context.scene.render.fps = 30
     bpy.context.scene.render.fps_base = 1.0
     existing_objects = set(bpy.data.objects)
     existing_actions = set(bpy.data.actions)
 
     bpy.ops.import_scene.fbx(filepath=animation_fbx_path, automatic_bone_orientation=False)
+    bpy.context.view_layer.update()
     imported_objects = list(set(bpy.data.objects) - existing_objects)
     imported_actions = list(set(bpy.data.actions) - existing_actions)
-    source_armature = next((obj for obj in imported_objects if obj.type == 'ARMATURE'), None)
-    if source_armature is None or not imported_actions:
+    initial_rig_matrices = collect_source_rig_world_matrices(imported_objects, use_pose_matrices=True)
+    if not initial_rig_matrices or not imported_actions:
         raise RuntimeError(f'无法从动作文件解析骨架与动作：{animation_fbx_path}')
 
-    source_action = imported_actions[0]
-    frame_start = int(round(source_action.frame_range[0]))
-    frame_end = int(round(source_action.frame_range[1]))
+    frame_start = int(round(min(action.frame_range[0] for action in imported_actions)))
+    frame_end = int(round(max(action.frame_range[1] for action in imported_actions)))
     frame_count = max(1, frame_end - frame_start + 1)
 
     baked_action = bpy.data.actions.new(name=clip_name)
@@ -270,10 +366,12 @@ def retarget_animation_clip_with_tpose_reference(
 
     armature_world_inv = target_armature.matrix_world.inverted()
     armature_rot_inv = armature_world_inv.to_3x3()
-    source_pose_names = set(source_armature.pose.bones.keys())
+    source_pose_names = set(initial_rig_matrices.keys())
     bone_rotation_offsets = tpose_reference['bone_rotation_offsets']
+    bone_name_map = tpose_reference.get('bone_name_map')
     target_hips_rest_pos = tpose_reference['target_hips_rest_pos']
     ref_hips_rest_pos = tpose_reference['ref_hips_rest_pos']
+    hips_height_scale = float(tpose_reference.get('hips_height_scale', 1.0))
     previous_quaternions = {}
 
     # 预计算每根子骨在静息态相对父骨的局部矩阵，减少逐帧重复求逆
@@ -282,18 +380,30 @@ def retarget_animation_clip_with_tpose_reference(
         if bone.parent is not None:
             rest_local_matrices[bone.name] = bone.parent.matrix_local.inverted() @ bone.matrix_local
 
+    # 若剥离水平根运动（如前滚翻/突进斩击），记录第 0 帧 Hips 水平坐标作为锚点，保持角色严格原地表演
+    source_hips_name = resolve_source_bone_name('Hips', source_pose_names, bone_name_map)
+    anchor_hips_xy = None
+    if strip_horizontal_root_motion and source_hips_name:
+        bpy.context.scene.frame_set(frame_start)
+        bpy.context.view_layer.update()
+        first_frame_matrices = collect_source_rig_world_matrices(imported_objects, use_pose_matrices=True)
+        if source_hips_name in first_frame_matrices:
+            anchor_hips_xy = first_frame_matrices[source_hips_name].translation.copy()
+
     for frame_offset in range(frame_count):
         source_frame = frame_start + frame_offset
         target_frame = frame_offset
         bpy.context.scene.frame_set(source_frame)
         bpy.context.view_layer.update()
 
+        frame_source_matrices = collect_source_rig_world_matrices(imported_objects, use_pose_matrices=True)
+
         # 按骨骼深度逐层计算目标姿态，先在内存中维护当前帧已求解的 armature 空间姿态矩阵
         solved_armature_matrices = {}
         for bone in ordered_bones:
             pose_bone = target_armature.pose.bones[bone.name]
-            source_name = resolve_source_bone_name(bone.name, source_pose_names)
-            if not source_name or bone.name not in bone_rotation_offsets:
+            source_name = resolve_source_bone_name(bone.name, source_pose_names, bone_name_map)
+            if not source_name or bone.name not in bone_rotation_offsets or source_name not in frame_source_matrices:
                 if bone.parent is not None and bone.parent.name in solved_armature_matrices:
                     solved_armature_matrices[bone.name] = (
                         solved_armature_matrices[bone.parent.name] @ rest_local_matrices[bone.name]
@@ -302,8 +412,8 @@ def retarget_animation_clip_with_tpose_reference(
                     solved_armature_matrices[bone.name] = bone.matrix_local.copy()
                 continue
 
-            source_pose_bone = source_armature.pose.bones[source_name]
-            source_world_rot = (source_armature.matrix_world @ source_pose_bone.matrix).to_3x3().normalized()
+            source_world_matrix = frame_source_matrices[source_name]
+            source_world_rot = source_world_matrix.to_3x3().normalized()
             target_world_rot = source_world_rot @ bone_rotation_offsets[bone.name]
             target_arm_rot = (armature_rot_inv @ target_world_rot).normalized()
 
@@ -316,8 +426,11 @@ def retarget_animation_clip_with_tpose_reference(
                 desired_head_arm = bone.matrix_local.translation.copy()
 
             if retarget_hips_location and bone.name == 'Hips' and target_hips_rest_pos is not None and ref_hips_rest_pos is not None:
-                source_hips_world_pos = (source_armature.matrix_world @ source_pose_bone.matrix).translation
-                hips_delta_world = source_hips_world_pos - ref_hips_rest_pos
+                source_hips_world_pos = source_world_matrix.translation.copy()
+                if strip_horizontal_root_motion and anchor_hips_xy is not None:
+                    source_hips_world_pos.x = anchor_hips_xy.x
+                    source_hips_world_pos.y = anchor_hips_xy.y
+                hips_delta_world = (source_hips_world_pos - ref_hips_rest_pos) * hips_height_scale
                 desired_head_arm = armature_world_inv @ (target_hips_rest_pos + hips_delta_world)
 
             target_pose_arm = target_arm_rot.to_4x4()
@@ -408,27 +521,42 @@ def export_skinned_character(
     has_animations = bool(animation_clips)
     if has_animations:
         armature.animation_data_create()
-        tpose_reference = (
-            precompute_tpose_retarget_reference(armature, reference_tpose_fbx_path)
-            if use_tpose_retarget
-            else None
-        )
+        tpose_reference_cache = {}
+
+        def get_or_build_tpose_reference(ref_path, bone_map_spec):
+            if not ref_path:
+                return None
+            cache_key = (ref_path, str(bone_map_spec or ''))
+            if cache_key not in tpose_reference_cache:
+                tpose_reference_cache[cache_key] = precompute_tpose_retarget_reference(
+                    armature,
+                    ref_path,
+                    bone_name_map=resolve_bone_name_map(bone_map_spec),
+                )
+            return tpose_reference_cache[cache_key]
+
         baked_tracks = []
         for clip_entry in animation_clips:
-            if tpose_reference is not None:
+            clip_ref_tpose = clip_entry.get('referenceTposeFbx') or reference_tpose_fbx_path
+            clip_bone_map = clip_entry.get('boneNameMap')
+            clip_retarget_hips = clip_entry.get('retargetHipsLocation', retarget_hips_location)
+            clip_strip_horizontal = bool(clip_entry.get('stripHorizontalRootMotion', False))
+            clip_tpose_reference = get_or_build_tpose_reference(clip_ref_tpose, clip_bone_map)
+            if clip_tpose_reference is not None:
                 baked_action, frame_start, frame_end = retarget_animation_clip_with_tpose_reference(
                     armature,
                     clip_entry['name'],
                     clip_entry['fbxPath'],
-                    tpose_reference,
-                    retarget_hips_location=retarget_hips_location,
+                    clip_tpose_reference,
+                    retarget_hips_location=clip_retarget_hips,
+                    strip_horizontal_root_motion=clip_strip_horizontal,
                 )
             else:
                 baked_action, frame_start = retarget_animation_clip(
                     armature,
                     clip_entry['name'],
                     clip_entry['fbxPath'],
-                    retarget_hips_location=retarget_hips_location,
+                    retarget_hips_location=clip_retarget_hips,
                 )
                 frame_end = int(round(baked_action.frame_range[1]))
             baked_tracks.append((clip_entry['name'], baked_action, frame_start, frame_end))
@@ -544,10 +672,21 @@ def execute_manifest_export(manifest_path):
         output_glb = resolve_manifest_path(project_root, character_entry['outputGlb'])
         resolved_clips = []
         for clip_entry in character_entry.get('animations', []):
-            resolved_clips.append({
+            resolved_clip = {
                 'name': clip_entry['name'],
                 'fbxPath': resolve_manifest_path(project_root, clip_entry['sourceFbx']),
-            })
+            }
+            if clip_entry.get('referenceTposeFbx'):
+                resolved_clip['referenceTposeFbx'] = resolve_manifest_path(
+                    project_root, clip_entry['referenceTposeFbx']
+                )
+            if clip_entry.get('boneNameMap') is not None:
+                resolved_clip['boneNameMap'] = clip_entry['boneNameMap']
+            if 'retargetHipsLocation' in clip_entry:
+                resolved_clip['retargetHipsLocation'] = bool(clip_entry['retargetHipsLocation'])
+            if 'stripHorizontalRootMotion' in clip_entry:
+                resolved_clip['stripHorizontalRootMotion'] = bool(clip_entry['stripHorizontalRootMotion'])
+            resolved_clips.append(resolved_clip)
         reference_tpose_fbx = (
             resolve_manifest_path(project_root, character_entry['referenceTposeFbx'])
             if character_entry.get('referenceTposeFbx')

@@ -17,12 +17,14 @@ test('过滤规则自动剔除离线构建工具目录、测试文件与 Readme'
   const modules = resolveRuntimeModuleNames([
     '.git',
     'tmp',
+    'examples',
     'unitypackage-fbx-glb-pipeline',
     'module-sync',
+    'core-math',
     'anim-texture',
     'csv-binary-table',
   ]);
-  assert.deepEqual(modules, ['anim-texture', 'csv-binary-table']);
+  assert.deepEqual(modules, ['anim-texture', 'core-math', 'csv-binary-table']);
   assert.equal(shouldCopyRuntimeFile('anim-texture/BoneTextureCodec.js'), true);
   assert.equal(shouldCopyRuntimeFile('anim-texture/AnimTexture.test.mjs'), false);
   assert.equal(shouldCopyRuntimeFile('anim-texture/Readme.md'), false);

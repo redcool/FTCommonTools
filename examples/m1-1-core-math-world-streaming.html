@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FTCommonTools M1.1 验证页 — core-math + world-streaming (田字 2×2 / 井字 3×3)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f141c;
+      --panel: rgba(18, 26, 37, 0.92);
+      --border: #2a3a52;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    #viewportCanvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud-panel {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: 340px;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .hud-panel h1 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      color: var(--accent);
+    }
+    .subtitle {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    button {
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1d2a3d;
+      color: var(--text);
+      font-size: 12px;
+    }
+    button.active {
+      border-color: var(--accent);
+      background: #164e63;
+      color: #ecfeff;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+    }
+    .metrics span.label { color: var(--muted); }
+    .metrics span.value { color: var(--ok); text-align: right; }
+    .legend {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewportCanvas"></canvas>
+  <aside class="hud-panel">
+    <h1>M1.1 验证页：core-math + world-streaming</h1>
+    <p class="subtitle">零构建原生 WebGL2 渲染（WASD / 方向键移动，或启用自动巡航）</p>
+    <div class="controls">
+      <button id="modeQuadButton" class="active">田字 2×2（最多 4 块）</button>
+      <button id="modeGridButton">井字 3×3（9+ 块）</button>
+      <button id="autoCruiseButton" class="active">自动巡航：开</button>
+      <button id="teleportFarButton">传送 (250, 150)</button>
+      <button id="teleportOriginButton">回原点 (50, 50)</button>
+    </div>
+    <div class="metrics" id="metricsGrid">
+      <span class="label">渲染后端</span><span class="value" id="metricBackend">-</span>
+      <span class="label">WebGPU 探测</span><span class="value" id="metricWebGpu">-</span>
+      <span class="label">切块模式</span><span class="value" id="metricMode">quad2x2</span>
+      <span class="label">已加载区块数</span><span class="value" id="metricLoadedCount">0</span>
+      <span class="label">所在区块</span><span class="value" id="metricTrackedChunk">0,0</span>
+      <span class="label">原点区块</span><span class="value" id="metricOriginChunk">0,0</span>
+      <span class="label">原点漂移次数</span><span class="value" id="metricShiftCount">0</span>
+      <span class="label">田字象限</span><span class="value" id="metricQuadDir">-</span>
+      <span class="label">逻辑坐标</span><span class="value" id="metricLogicalPos">0, 0</span>
+      <span class="label">空间哈希命中</span><span class="value" id="metricSpatialHits">0 / 0</span>
+    </div>
+    <div class="legend">
+      青色平板 = 已加载区块 ｜ 亮蓝方体 = 玩家位置 ｜ 橙色方体 = 二阶阻尼弹簧探针 ｜ 绿/灰立柱 = 空间哈希半径 35m 命中/未命中目标
+    </div>
+  </aside>
+
+  <script type="module">
+    import {
+      composeTranslationRotationScaleMatrix4,
+      createDeterministicRandomGenerator,
+      createSpatialHashGrid2D,
+      multiplyMatrix4Arrays,
+      stepDampedSpringVector3,
+    } from '../core-math/index.js';
+    import {
+      WORLD_STREAMING_GRID_MODES,
+      createWorldStreamingOrchestrator,
+    } from '../world-streaming/WorldStreamingOrchestrator.js';
+
+    const CHUNK_SIZE_METERS = 100;
+    const SPATIAL_QUERY_RADIUS_METERS = 35;
+
+    const canvas = document.getElementById('viewportCanvas');
+    const webgl = canvas.getContext('webgl2', { antialias: true });
+    if (!webgl) {
+      throw new Error('当前环境不支持 WebGL2，无法运行验证页');
+    }
+
+    // 探测 WebGPU 可用性并记录双轨状态
+    const requestedRenderer = new URLSearchParams(window.location.search).get('renderer') || 'webgl2';
+    document.getElementById('metricBackend').textContent = `WebGL2 (${requestedRenderer})`;
+    document.getElementById('metricWebGpu').textContent =
+      typeof navigator !== 'undefined' && navigator.gpu ? '支持 navigator.gpu' : '未启用（WebGL2 保底）';
+
+    const vertexShaderSource = `#version 300 es
+      layout(location = 0) in vec3 aPosition;
+      uniform mat4 uViewProjectionMatrix;
+      uniform mat4 uModelMatrix;
+      void main() {
+        gl_Position = uViewProjectionMatrix * uModelMatrix * vec4(aPosition, 1.0);
+      }
+    `;
+
+    const fragmentShaderSource = `#version 300 es
+      precision mediump float;
+      uniform vec4 uColor;
+      out vec4 outColor;
+      void main() {
+        outColor = uColor;
+      }
+    `;
+
+    function compileShader(shaderType, sourceText) {
+      const shader = webgl.createShader(shaderType);
+      webgl.shaderSource(shader, sourceText);
+      webgl.compileShader(shader);
+      if (!webgl.getShaderParameter(shader, webgl.COMPILE_STATUS)) {
+        throw new Error(`着色器编译失败: ${webgl.getShaderInfoLog(shader)}`);
+      }
+      return shader;
+    }
+
+    const shaderProgram = webgl.createProgram();
+    webgl.attachShader(shaderProgram, compileShader(webgl.VERTEX_SHADER, vertexShaderSource));
+    webgl.attachShader(shaderProgram, compileShader(webgl.FRAGMENT_SHADER, fragmentShaderSource));
+    webgl.linkProgram(shaderProgram);
+    if (!webgl.getProgramParameter(shaderProgram, webgl.LINK_STATUS)) {
+      throw new Error(`着色器程序链接失败: ${webgl.getProgramInfoLog(shaderProgram)}`);
+    }
+
+    const viewProjectionLocation = webgl.getUniformLocation(shaderProgram, 'uViewProjectionMatrix');
+    const modelMatrixLocation = webgl.getUniformLocation(shaderProgram, 'uModelMatrix');
+    const colorLocation = webgl.getUniformLocation(shaderProgram, 'uColor');
+
+    // 单位立方体（中心在原点，边长 1，用于区块平板、玩家、弹簧探针与空间哈希立柱）
+    const cubeVertices = new Float32Array([
+      -0.5, -0.5,  0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5,  0.5,
+      -0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5,  0.5, -0.5, -0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5, -0.5, -0.5,
+      -0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5,  0.5, -0.5,
+      -0.5, -0.5, -0.5,  0.5, -0.5, -0.5,  0.5, -0.5,  0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5, -0.5, -0.5,  0.5,
+       0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5,
+      -0.5, -0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5,  0.5, -0.5, -0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5, -0.5,
+    ]);
+
+    const vertexArray = webgl.createVertexArray();
+    webgl.bindVertexArray(vertexArray);
+    const vertexBuffer = webgl.createBuffer();
+    webgl.bindBuffer(webgl.ARRAY_BUFFER, vertexBuffer);
+    webgl.bufferData(webgl.ARRAY_BUFFER, cubeVertices, webgl.STATIC_DRAW);
+    webgl.enableVertexAttribArray(0);
+    webgl.vertexAttribPointer(0, 3, webgl.FLOAT, false, 0, 0);
+
+    function createPerspectiveMatrix(fieldOfViewRadians, aspectRatio, nearPlane, farPlane) {
+      const focalLength = 1 / Math.tan(fieldOfViewRadians * 0.5);
+      const rangeInverse = 1 / (nearPlane - farPlane);
+      return new Float32Array([
+        focalLength / aspectRatio, 0, 0, 0,
+        0, focalLength, 0, 0,
+        0, 0, (nearPlane + farPlane) * rangeInverse, -1,
+        0, 0, nearPlane * farPlane * rangeInverse * 2, 0,
+      ]);
+    }
+
+    function createLookAtMatrix(eyePosition, targetPosition, upVector) {
+      let forwardX = eyePosition.x - targetPosition.x;
+      let forwardY = eyePosition.y - targetPosition.y;
+      let forwardZ = eyePosition.z - targetPosition.z;
+      const forwardLength = Math.hypot(forwardX, forwardY, forwardZ) || 1;
+      forwardX /= forwardLength;
+      forwardY /= forwardLength;
+      forwardZ /= forwardLength;
+
+      let rightX = upVector.y * forwardZ - upVector.z * forwardY;
+      let rightY = upVector.z * forwardX - upVector.x * forwardZ;
+      let rightZ = upVector.x * forwardY - upVector.y * forwardX;
+      const rightLength = Math.hypot(rightX, rightY, rightZ) || 1;
+      rightX /= rightLength;
+      rightY /= rightLength;
+      rightZ /= rightLength;
+
+      const cameraUpX = forwardY * rightZ - forwardZ * rightY;
+      const cameraUpY = forwardZ * rightX - forwardX * rightZ;
+      const cameraUpZ = forwardX * rightY - forwardY * rightX;
+
+      return new Float32Array([
+        rightX, cameraUpX, forwardX, 0,
+        rightY, cameraUpY, forwardY, 0,
+        rightZ, cameraUpZ, forwardZ, 0,
+        -(rightX * eyePosition.x + rightY * eyePosition.y + rightZ * eyePosition.z),
+        -(cameraUpX * eyePosition.x + cameraUpY * eyePosition.y + cameraUpZ * eyePosition.z),
+        -(forwardX * eyePosition.x + forwardY * eyePosition.y + forwardZ * eyePosition.z),
+        1,
+      ]);
+    }
+
+    const identityQuaternion = { x: 0, y: 0, z: 0, w: 1 };
+    const reusableModelMatrix = new Float32Array(16);
+
+    function drawBox(centerPosition, scaleVector, colorRgba) {
+      composeTranslationRotationScaleMatrix4(
+        centerPosition,
+        identityQuaternion,
+        scaleVector,
+        reusableModelMatrix
+      );
+      webgl.uniformMatrix4fv(modelMatrixLocation, false, reusableModelMatrix);
+      webgl.uniform4fv(colorLocation, colorRgba);
+      webgl.drawArrays(webgl.TRIANGLES, 0, 36);
+    }
+
+    // 业务模拟状态：世界流式编排器 + 空间哈希网格 + 二阶弹簧探针
+    const spatialHashGrid = createSpatialHashGrid2D({ cellSize: 20 });
+    const propLookupById = new Map();
+    const activeChunksMap = new Map();
+
+    let activeGridMode = WORLD_STREAMING_GRID_MODES.QUAD_2X2;
+    let orchestrator = null;
+    let playerRenderPosition = { x: 65, y: 2, z: 65 };
+    let springProbePosition = { x: 65, y: 2, z: 65 };
+    let springProbeVelocity = { x: 0, y: 0, z: 0 };
+    let autoCruiseEnabled = true;
+    let cruiseAngleRadians = 0;
+    const pressedKeys = new Set();
+
+    function rebuildStreamingOrchestrator(gridMode, preserveLogicalPosition = null) {
+      spatialHashGrid.clear();
+      propLookupById.clear();
+      activeChunksMap.clear();
+      activeGridMode = gridMode;
+
+      orchestrator = createWorldStreamingOrchestrator({
+        config: {
+          gridMode,
+          chunkSizeMeters: CHUNK_SIZE_METERS,
+          quadHysteresisMeters: 10,
+          loadRadiusChunks: 1,
+          unloadRadiusChunks: 2,
+          originShiftThresholdMeters: 75,
+          minChunkX: -2,
+          maxChunkX: 2,
+          minChunkZ: -2,
+          maxChunkZ: 2,
+        },
+        onLoadChunk(chunkInfo) {
+          // 每个区块利用确定性 PRNG 生成 6 根废土路标立柱并注册入 2D 空间哈希
+          const chunkRandom = createDeterministicRandomGenerator(`chunk:${chunkInfo.key}`);
+          const propIds = [];
+          for (let propIndex = 0; propIndex < 6; propIndex += 1) {
+            const propId = `${chunkInfo.key}#${propIndex}`;
+            const logicalX = chunkInfo.chunkX * CHUNK_SIZE_METERS + chunkRandom.nextRange(8, 92);
+            const logicalZ = chunkInfo.chunkZ * CHUNK_SIZE_METERS + chunkRandom.nextRange(8, 92);
+            const heightMeters = chunkRandom.nextRange(4, 12);
+            const propRecord = { propId, logicalX, logicalZ, heightMeters };
+            propLookupById.set(propId, propRecord);
+            spatialHashGrid.upsertEntity(propId, { x: logicalX, z: logicalZ }, 2.5);
+            propIds.push(propId);
+          }
+          const chunkEntry = { ...chunkInfo, propIds };
+          activeChunksMap.set(chunkInfo.key, chunkEntry);
+          return chunkEntry;
+        },
+        onUnloadChunk(chunkInfo, chunkEntry) {
+          if (chunkEntry && Array.isArray(chunkEntry.propIds)) {
+            for (const propId of chunkEntry.propIds) {
+              spatialHashGrid.removeEntity(propId);
+              propLookupById.delete(propId);
+            }
+          }
+          activeChunksMap.delete(chunkInfo.key);
+        },
+        onOriginShifted(shiftEvent) {
+          springProbePosition.x += shiftEvent.renderTranslationOffset.x;
+          springProbePosition.z += shiftEvent.renderTranslationOffset.z;
+        },
+      });
+
+      const targetLogical = preserveLogicalPosition || { x: 65, y: 2, z: 65 };
+      const initialResult = orchestrator.teleportToLogicalPosition(targetLogical);
+      playerRenderPosition = { ...initialResult.adjustedRenderPosition };
+      springProbePosition = { ...initialResult.adjustedRenderPosition };
+      springProbeVelocity = { x: 0, y: 0, z: 0 };
+      syncModeButtons();
+    }
+
+    function syncModeButtons() {
+      document.getElementById('modeQuadButton').classList.toggle(
+        'active',
+        activeGridMode === WORLD_STREAMING_GRID_MODES.QUAD_2X2
+      );
+      document.getElementById('modeGridButton').classList.toggle(
+        'active',
+        activeGridMode === WORLD_STREAMING_GRID_MODES.GRID_3X3
+      );
+    }
+
+    document.getElementById('modeQuadButton').addEventListener('click', () => {
+      const currentLogical = orchestrator.renderToLogicalPosition(playerRenderPosition);
+      rebuildStreamingOrchestrator(WORLD_STREAMING_GRID_MODES.QUAD_2X2, currentLogical);
+    });
+    document.getElementById('modeGridButton').addEventListener('click', () => {
+      const currentLogical = orchestrator.renderToLogicalPosition(playerRenderPosition);
+      rebuildStreamingOrchestrator(WORLD_STREAMING_GRID_MODES.GRID_3X3, currentLogical);
+    });
+    document.getElementById('autoCruiseButton').addEventListener('click', (event) => {
+      autoCruiseEnabled = !autoCruiseEnabled;
+      event.currentTarget.classList.toggle('active', autoCruiseEnabled);
+      event.currentTarget.textContent = autoCruiseEnabled ? '自动巡航：开' : '自动巡航：关';
+    });
+    document.getElementById('teleportFarButton').addEventListener('click', () => {
+      const result = orchestrator.teleportToLogicalPosition({ x: 250, y: 2, z: 150 });
+      playerRenderPosition = { ...result.adjustedRenderPosition };
+      springProbePosition = { ...result.adjustedRenderPosition };
+    });
+    document.getElementById('teleportOriginButton').addEventListener('click', () => {
+      const result = orchestrator.teleportToLogicalPosition({ x: 50, y: 2, z: 50 });
+      playerRenderPosition = { ...result.adjustedRenderPosition };
+      springProbePosition = { ...result.adjustedRenderPosition };
+    });
+
+    window.addEventListener('keydown', (event) => pressedKeys.add(event.code));
+    window.addEventListener('keyup', (event) => pressedKeys.delete(event.code));
+
+    function resizeCanvasIfNeeded() {
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const targetWidth = Math.max(1, Math.floor(window.innerWidth * pixelRatio));
+      const targetHeight = Math.max(1, Math.floor(window.innerHeight * pixelRatio));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      webgl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    rebuildStreamingOrchestrator(WORLD_STREAMING_GRID_MODES.QUAD_2X2);
+    let previousTimestampMs = performance.now();
+
+    function renderFrame(currentTimestampMs) {
+      const deltaSeconds = Math.min(0.05, Math.max(0.001, (currentTimestampMs - previousTimestampMs) * 0.001));
+      previousTimestampMs = currentTimestampMs;
+
+      resizeCanvasIfNeeded();
+
+      const moveSpeedMetersPerSecond = 48;
+      let moveInputX = 0;
+      let moveInputZ = 0;
+      if (pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp')) moveInputZ -= 1;
+      if (pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown')) moveInputZ += 1;
+      if (pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft')) moveInputX -= 1;
+      if (pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight')) moveInputX += 1;
+
+      if (moveInputX !== 0 || moveInputZ !== 0) {
+        const inputLength = Math.hypot(moveInputX, moveInputZ);
+        playerRenderPosition.x += (moveInputX / inputLength) * moveSpeedMetersPerSecond * deltaSeconds;
+        playerRenderPosition.z += (moveInputZ / inputLength) * moveSpeedMetersPerSecond * deltaSeconds;
+      } else if (autoCruiseEnabled) {
+        cruiseAngleRadians += deltaSeconds * 0.42;
+        playerRenderPosition.x += Math.cos(cruiseAngleRadians) * moveSpeedMetersPerSecond * 0.85 * deltaSeconds;
+        playerRenderPosition.z += Math.sin(cruiseAngleRadians * 0.7) * moveSpeedMetersPerSecond * 0.85 * deltaSeconds;
+      }
+
+      const streamResult = orchestrator.updateTrackedRenderPosition(playerRenderPosition);
+      playerRenderPosition = { ...streamResult.adjustedRenderPosition };
+
+      // 利用 core-math 二阶阻尼弹簧更新橙色随动探针
+      const springStep = stepDampedSpringVector3(
+        springProbePosition,
+        springProbeVelocity,
+        { x: playerRenderPosition.x - 10, y: 3, z: playerRenderPosition.z - 10 },
+        85,
+        0.55,
+        deltaSeconds
+      );
+      springProbePosition = springStep.position;
+      springProbeVelocity = springStep.velocity;
+
+      // 利用 core-math 2D 空间哈希在双精度逻辑坐标系中执行近邻检索
+      const nearbyPropIds = new Set(
+        spatialHashGrid.queryRadius(streamResult.logicalPosition, SPATIAL_QUERY_RADIUS_METERS)
+      );
+
+      // WebGL2 绘制
+      webgl.enable(webgl.DEPTH_TEST);
+      webgl.clearColor(0.059, 0.078, 0.11, 1.0);
+      webgl.clear(webgl.COLOR_BUFFER_BIT | webgl.DEPTH_BUFFER_BIT);
+      webgl.useProgram(shaderProgram);
+      webgl.bindVertexArray(vertexArray);
+
+      const projectionMatrix = createPerspectiveMatrix(
+        (52 * Math.PI) / 180,
+        canvas.width / canvas.height,
+        1,
+        1500
+      );
+      const cameraEye = {
+        x: playerRenderPosition.x,
+        y: 165,
+        z: playerRenderPosition.z + 150,
+      };
+      const viewMatrix = createLookAtMatrix(cameraEye, playerRenderPosition, { x: 0, y: 1, z: 0 });
+      const viewProjectionMatrix = multiplyMatrix4Arrays(projectionMatrix, viewMatrix);
+      webgl.uniformMatrix4fv(viewProjectionLocation, false, viewProjectionMatrix);
+
+      // 绘制全部活跃流式区块地面
+      for (const chunkEntry of activeChunksMap.values()) {
+        const chunkOriginX = (chunkEntry.chunkX - streamResult.originChunk.chunkX) * CHUNK_SIZE_METERS;
+        const chunkOriginZ = (chunkEntry.chunkZ - streamResult.originChunk.chunkZ) * CHUNK_SIZE_METERS;
+        const isCurrentChunk =
+          chunkEntry.chunkX === streamResult.trackedChunk.chunkX &&
+          chunkEntry.chunkZ === streamResult.trackedChunk.chunkZ;
+        const chunkColor = isCurrentChunk
+          ? [0.11, 0.36, 0.49, 1.0]
+          : [0.1, 0.22, 0.31, 1.0];
+        drawBox(
+          { x: chunkOriginX + CHUNK_SIZE_METERS * 0.5, y: -0.5, z: chunkOriginZ + CHUNK_SIZE_METERS * 0.5 },
+          { x: CHUNK_SIZE_METERS - 2.5, y: 1, z: CHUNK_SIZE_METERS - 2.5 },
+          chunkColor
+        );
+      }
+
+      // 绘制区块内确定性立柱（半径命中高亮绿色，未命中冷灰色）
+      for (const propRecord of propLookupById.values()) {
+        const renderPos = orchestrator.logicalToRenderPosition({
+          x: propRecord.logicalX,
+          y: propRecord.heightMeters * 0.5,
+          z: propRecord.logicalZ,
+        });
+        const isHit = nearbyPropIds.has(propRecord.propId);
+        drawBox(
+          renderPos,
+          { x: 3.4, y: propRecord.heightMeters, z: 3.4 },
+          isHit ? [0.2, 0.83, 0.6, 1.0] : [0.35, 0.42, 0.52, 1.0]
+        );
+      }
+
+      // 绘制玩家方体与二阶弹簧随动探针
+      drawBox(playerRenderPosition, { x: 6, y: 6, z: 6 }, [0.22, 0.74, 0.97, 1.0]);
+      drawBox(springProbePosition, { x: 4.2, y: 4.2, z: 4.2 }, [0.98, 0.62, 0.16, 1.0]);
+
+      // 更新监控面板与测试探针快照
+      const snapshot = orchestrator.getSnapshot();
+      document.getElementById('metricMode').textContent = streamResult.gridMode;
+      document.getElementById('metricLoadedCount').textContent = String(streamResult.loadedChunkCount);
+      document.getElementById('metricTrackedChunk').textContent =
+        `${streamResult.trackedChunk.chunkX},${streamResult.trackedChunk.chunkZ}`;
+      document.getElementById('metricOriginChunk').textContent =
+        `${streamResult.originChunk.chunkX},${streamResult.originChunk.chunkZ}`;
+      document.getElementById('metricShiftCount').textContent = String(snapshot.totalOriginShiftCount);
+      document.getElementById('metricQuadDir').textContent = streamResult.activeQuadDirection
+        ? `${streamResult.activeQuadDirection.directionX > 0 ? '+X' : '-X'}, ${streamResult.activeQuadDirection.directionZ > 0 ? '+Z' : '-Z'}`
+        : 'N/A (3x3)';
+      document.getElementById('metricLogicalPos').textContent =
+        `${streamResult.logicalPosition.x.toFixed(1)}, ${streamResult.logicalPosition.z.toFixed(1)}`;
+      document.getElementById('metricSpatialHits').textContent =
+        `${nearbyPropIds.size} / ${spatialHashGrid.getStatistics().entityCount}`;
+
+      window.__M1_1_VERIFICATION_STATE__ = {
+        gridMode: streamResult.gridMode,
+        loadedChunkCount: streamResult.loadedChunkCount,
+        trackedChunk: streamResult.trackedChunk,
+        originChunk: streamResult.originChunk,
+        totalOriginShiftCount: snapshot.totalOriginShiftCount,
+        activeQuadDirection: streamResult.activeQuadDirection,
+        spatialHitCount: nearbyPropIds.size,
+        totalPropCount: spatialHashGrid.getStatistics().entityCount,
+      };
+
+      requestAnimationFrame(renderFrame);
+    }
+
+    requestAnimationFrame(renderFrame);
+  </script>
+</body>
+</html>

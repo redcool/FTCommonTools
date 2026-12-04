@@ -1,11 +1,17 @@
-// WorldStreamingMath.js — 零引擎耦合的 100x100 大世界九宫格流式与整格原点漂移纯数学计算模块。
+// WorldStreamingMath.js — 零引擎耦合的 100x100 大世界流式切块（3x3 井字 / 2x2 田字）与整格原点漂移纯数学计算模块。
 // 所有逻辑坐标均采用 JavaScript 双精度浮点（IEEE-754 float64），确保在 10km+ 大世界边界不产生浮点抖动。
+
+export const WORLD_STREAMING_GRID_MODES = Object.freeze({
+  GRID_3X3: 'grid3x3',
+  QUAD_2X2: 'quad2x2',
+});
 
 /**
  * 构建并校验大世界流式加载配置对象。
  */
 export function createWorldStreamingConfig(options = {}) {
   const chunkSizeMeters = Number(options.chunkSizeMeters ?? 100);
+  const gridMode = options.gridMode ?? WORLD_STREAMING_GRID_MODES.GRID_3X3;
   const loadRadiusChunks = Math.max(0, Math.floor(Number(options.loadRadiusChunks ?? 1)));
   const unloadRadiusChunks = Math.max(
     loadRadiusChunks,
@@ -15,6 +21,7 @@ export function createWorldStreamingConfig(options = {}) {
     chunkSizeMeters * 0.5,
     Number(options.originShiftThresholdMeters ?? chunkSizeMeters * 0.75)
   );
+  const quadHysteresisMeters = Number(options.quadHysteresisMeters ?? chunkSizeMeters * 0.1);
 
   const minChunkX = Number.isFinite(options.minChunkX) ? Math.floor(options.minChunkX) : -50;
   const maxChunkX = Number.isFinite(options.maxChunkX) ? Math.floor(options.maxChunkX) : 49;
@@ -24,15 +31,32 @@ export function createWorldStreamingConfig(options = {}) {
   if (!Number.isFinite(chunkSizeMeters) || chunkSizeMeters <= 0) {
     throw new Error(`chunkSizeMeters 必须为正数，收到: ${chunkSizeMeters}`);
   }
+  if (
+    gridMode !== WORLD_STREAMING_GRID_MODES.GRID_3X3 &&
+    gridMode !== WORLD_STREAMING_GRID_MODES.QUAD_2X2
+  ) {
+    throw new Error(`gridMode 必须为 "grid3x3" 或 "quad2x2"，收到: ${String(gridMode)}`);
+  }
+  if (
+    !Number.isFinite(quadHysteresisMeters) ||
+    quadHysteresisMeters < 0 ||
+    quadHysteresisMeters > chunkSizeMeters * 0.45
+  ) {
+    throw new Error(
+      `quadHysteresisMeters 必须落在 [0, ${chunkSizeMeters * 0.45}] 区间，收到: ${quadHysteresisMeters}`
+    );
+  }
   if (minChunkX > maxChunkX || minChunkZ > maxChunkZ) {
     throw new Error('区块边界配置无效：最小值不得大于最大值');
   }
 
   return Object.freeze({
     chunkSizeMeters,
+    gridMode,
     loadRadiusChunks,
     unloadRadiusChunks,
     originShiftThresholdMeters,
+    quadHysteresisMeters,
     minChunkX,
     maxChunkX,
     minChunkZ,
@@ -239,6 +263,134 @@ export function planChunkStreamingDelta(centerChunk, loadedChunkKeys, config) {
   }
 
   return {
+    chunksToLoad: chunksToLoad.map(({ key, chunkX, chunkZ }) => ({ key, chunkX, chunkZ })),
+    chunksToUnload,
+  };
+}
+
+/**
+ * 依据玩家在当前区块内的局部偏移与历史象限方向，计算带滞回防抖的田字 2x2 象限方向（-1 或 +1）。
+ * 当玩家跨过区块边界进入相邻区块时，局部坐标跳变到靠近旧区块的一侧，象限方向会自动反转指向旧区块，
+ * 从而保持 2x2 活跃集合完全连续、零瞬时卸载/重载抖动。
+ */
+export function evaluateQuadDirection(logicalPosition, centerChunk, previousQuadDirection, config) {
+  const chunkSizeMeters = config.chunkSizeMeters;
+  const halfChunkSize = chunkSizeMeters * 0.5;
+  const hysteresis = config.quadHysteresisMeters;
+
+  const localOffsetX = logicalPosition.x - centerChunk.chunkX * chunkSizeMeters;
+  const localOffsetZ = logicalPosition.z - centerChunk.chunkZ * chunkSizeMeters;
+
+  let directionX;
+  if (previousQuadDirection && previousQuadDirection.directionX === -1) {
+    directionX = localOffsetX >= halfChunkSize + hysteresis ? 1 : -1;
+  } else if (previousQuadDirection && previousQuadDirection.directionX === 1) {
+    directionX = localOffsetX <= halfChunkSize - hysteresis ? -1 : 1;
+  } else {
+    directionX = localOffsetX >= halfChunkSize ? 1 : -1;
+  }
+
+  let directionZ;
+  if (previousQuadDirection && previousQuadDirection.directionZ === -1) {
+    directionZ = localOffsetZ >= halfChunkSize + hysteresis ? 1 : -1;
+  } else if (previousQuadDirection && previousQuadDirection.directionZ === 1) {
+    directionZ = localOffsetZ <= halfChunkSize - hysteresis ? -1 : 1;
+  } else {
+    directionZ = localOffsetZ >= halfChunkSize ? 1 : -1;
+  }
+
+  return { directionX, directionZ };
+}
+
+/**
+ * 田字 2x2 流式规划器：按玩家所在四象限动态维持最多 4 个相邻区块常驻，显著降低大世界显存与几何负载。
+ */
+export function planQuad2x2StreamingDelta(
+  logicalPosition,
+  centerChunk,
+  loadedChunkKeys,
+  previousQuadDirection,
+  config
+) {
+  const loadedSet =
+    loadedChunkKeys instanceof Set
+      ? loadedChunkKeys
+      : loadedChunkKeys instanceof Map
+        ? new Set(loadedChunkKeys.keys())
+        : new Set(loadedChunkKeys);
+
+  const activeQuadDirection = evaluateQuadDirection(
+    logicalPosition,
+    centerChunk,
+    previousQuadDirection,
+    config
+  );
+
+  const candidateOffsets = [
+    { offsetX: 0, offsetZ: 0 },
+    { offsetX: activeQuadDirection.directionX, offsetZ: 0 },
+    { offsetX: 0, offsetZ: activeQuadDirection.directionZ },
+    { offsetX: activeQuadDirection.directionX, offsetZ: activeQuadDirection.directionZ },
+  ];
+
+  const desiredKeys = new Set();
+  const chunksToLoad = [];
+  const halfChunkSize = config.chunkSizeMeters * 0.5;
+
+  for (const offset of candidateOffsets) {
+    const targetChunkX = centerChunk.chunkX + offset.offsetX;
+    const targetChunkZ = centerChunk.chunkZ + offset.offsetZ;
+
+    if (!isChunkWithinWorldBounds(targetChunkX, targetChunkZ, config)) {
+      continue;
+    }
+
+    const key = formatChunkKey(targetChunkX, targetChunkZ);
+    desiredKeys.add(key);
+
+    if (!loadedSet.has(key)) {
+      // 以区块中心到玩家逻辑坐标的平方距离排序，确保玩家脚下区块与最近前方区块优先加载
+      const chunkCenterX = targetChunkX * config.chunkSizeMeters + halfChunkSize;
+      const chunkCenterZ = targetChunkZ * config.chunkSizeMeters + halfChunkSize;
+      const deltaX = chunkCenterX - logicalPosition.x;
+      const deltaZ = chunkCenterZ - logicalPosition.z;
+      chunksToLoad.push({
+        key,
+        chunkX: targetChunkX,
+        chunkZ: targetChunkZ,
+        isCurrentChunk: offset.offsetX === 0 && offset.offsetZ === 0,
+        squaredDistanceMeters: deltaX * deltaX + deltaZ * deltaZ,
+      });
+    }
+  }
+
+  chunksToLoad.sort((first, second) => {
+    if (first.isCurrentChunk !== second.isCurrentChunk) {
+      return first.isCurrentChunk ? -1 : 1;
+    }
+    if (first.squaredDistanceMeters !== second.squaredDistanceMeters) {
+      return first.squaredDistanceMeters - second.squaredDistanceMeters;
+    }
+    if (first.chunkZ !== second.chunkZ) {
+      return first.chunkZ - second.chunkZ;
+    }
+    return first.chunkX - second.chunkX;
+  });
+
+  const chunksToUnload = [];
+  for (const loadedKey of loadedSet) {
+    if (!desiredKeys.has(loadedKey)) {
+      const parsed = parseChunkKey(loadedKey);
+      chunksToUnload.push({
+        key: loadedKey,
+        chunkX: parsed.chunkX,
+        chunkZ: parsed.chunkZ,
+      });
+    }
+  }
+
+  return {
+    activeQuadDirection,
     chunksToLoad: chunksToLoad.map(({ key, chunkX, chunkZ }) => ({ key, chunkX, chunkZ })),
     chunksToUnload,
   };

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'unitypackage-fbx-glb-pipeline',
   'module-sync',
+  'examples',
   'Human_AI_Sync_Info',
   'tmp',
 ]);
