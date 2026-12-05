@@ -36,6 +36,10 @@ def parse_script_arguments():
 
     parser = argparse.ArgumentParser(description='Blender 通用 FBX / Synty -> GLB 导出器')
     parser.add_argument('--manifest', help='批量导出 JSON 清单路径')
+    parser.add_argument('--shared-root', default='', help='工作区 SharedAssets 公共资源库根目录（支持查库跳过与默认输出布局）')
+    parser.add_argument('--skip-existing', action='store_true', help='跳过已存在于目标路径的非空产物')
+    parser.add_argument('--force', action='store_true', help='忽略已有缓存强制重新导出')
+    parser.add_argument('--report-json', default='', help='输出导出统计报告 JSON 路径（面数/顶点数/体积/跳过记录）')
     parser.add_argument('--input', help='单文件模式：输入 FBX 路径')
     parser.add_argument('--output', help='单文件模式：输出 GLB 路径')
     parser.add_argument('--mesh-name', default='', help='单文件模式：仅保留指定网格名（适合多角色合一 FBX）')
@@ -43,6 +47,24 @@ def parse_script_arguments():
     parser.add_argument('--roughness', type=float, default=0.78, help='占位材质默认粗糙度')
     parser.add_argument('--metallic', type=float, default=0.08, help='占位材质默认金属度')
     return parser.parse_args(script_argv)
+
+
+def collect_mesh_geometry_metrics(mesh_objects):
+    """统计导出网格集合的总三角面数、总顶点数、网格数与包围盒尺寸。"""
+    triangle_count = 0
+    vertex_count = 0
+    for mesh_object in mesh_objects:
+        mesh_data = mesh_object.data
+        mesh_data.calc_loop_triangles()
+        triangle_count += len(mesh_data.loop_triangles)
+        vertex_count += len(mesh_data.vertices)
+    dimensions = [round(axis, 3) for axis in mesh_objects[0].dimensions] if mesh_objects else [0.0, 0.0, 0.0]
+    return {
+        'triangleCount': int(triangle_count),
+        'vertexCount': int(vertex_count),
+        'meshCount': len(mesh_objects),
+        'dimensions': dimensions,
+    }
 
 
 def resolve_manifest_path(base_directory, raw_path):
@@ -584,6 +606,7 @@ def export_skinned_character(
         mesh_object.select_set(True)
     bpy.context.view_layer.objects.active = armature
 
+    geometry_metrics = collect_mesh_geometry_metrics(selected_meshes)
     bpy.ops.export_scene.gltf(
         filepath=output_glb_path,
         export_format='GLB',
@@ -595,8 +618,16 @@ def export_skinned_character(
         export_materials='EXPORT',
         export_yup=True,
     )
-    dimensions = tuple(round(axis, 2) for axis in selected_meshes[0].dimensions)
-    print(f'CHAR  {os.path.basename(output_glb_path):28s} {os.path.getsize(output_glb_path):8d} bytes  dims={dimensions}')
+    byte_size = os.path.getsize(output_glb_path)
+    dimensions = tuple(round(axis, 2) for axis in geometry_metrics['dimensions'])
+    print(
+        f'CHAR  {os.path.basename(output_glb_path):28s} {byte_size:8d} bytes  '
+        f'tris={geometry_metrics["triangleCount"]}  dims={dimensions}'
+    )
+    return {
+        **geometry_metrics,
+        'byteSize': byte_size,
+    }
 
 
 def export_static_mesh_asset(
@@ -633,21 +664,74 @@ def export_static_mesh_asset(
         bpy.context.view_layer.objects.active = mesh_objects[0]
         bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
 
-    dimensions = tuple(round(axis, 2) for axis in mesh_objects[0].dimensions) if mesh_objects else (0.0, 0.0, 0.0)
+    geometry_metrics = collect_mesh_geometry_metrics(mesh_objects)
     bpy.ops.export_scene.gltf(
         filepath=output_glb_path,
         export_format='GLB',
         export_materials='EXPORT',
         export_yup=True,
     )
+    byte_size = os.path.getsize(output_glb_path)
+    dimensions = tuple(round(axis, 2) for axis in geometry_metrics['dimensions'])
     print(
-        f'PROP  {os.path.basename(output_glb_path):28s} {os.path.getsize(output_glb_path):8d} bytes  '
-        f'meshes={len(mesh_objects)}  dims={dimensions}'
+        f'PROP  {os.path.basename(output_glb_path):28s} {byte_size:8d} bytes  '
+        f'meshes={geometry_metrics["meshCount"]}  tris={geometry_metrics["triangleCount"]}  dims={dimensions}'
     )
+    return {
+        **geometry_metrics,
+        'byteSize': byte_size,
+    }
 
 
-def execute_manifest_export(manifest_path):
-    """按 JSON 清单执行贴图拷贝、蒙皮角色导出与静态道具/武器导出。"""
+def resolve_shared_entry_source_path(project_root, shared_root, raw_source_path, pack_name=''):
+    """解析源文件路径：公共库模式下优先查 <sharedRoot>/raw/<pack>/<basename>，回退至 projectRoot 相对路径。"""
+    if os.path.isabs(raw_source_path):
+        return raw_source_path
+    if shared_root and pack_name:
+        shared_candidate = os.path.normpath(os.path.join(shared_root, 'raw', pack_name, raw_source_path))
+        if os.path.isfile(shared_candidate):
+            return shared_candidate
+        shared_basename_candidate = os.path.normpath(
+            os.path.join(shared_root, 'raw', pack_name, os.path.basename(raw_source_path))
+        )
+        if os.path.isfile(shared_basename_candidate):
+            return shared_basename_candidate
+    if shared_root:
+        direct_shared_candidate = os.path.normpath(os.path.join(shared_root, raw_source_path))
+        if os.path.isfile(direct_shared_candidate):
+            return direct_shared_candidate
+    return resolve_manifest_path(project_root, raw_source_path)
+
+
+def resolve_shared_entry_output_path(project_root, shared_root, entry, kind):
+    """解析目标输出路径：公共库模式下缺省输出路径按规范写入 textures/<pack>/ 或 glb/<pack>/。"""
+    explicit_key = 'output' if kind == 'texture' else 'outputGlb'
+    if entry.get(explicit_key):
+        base_directory = shared_root if (shared_root and not os.path.isabs(entry[explicit_key]) and not entry[explicit_key].startswith('..')) else project_root
+        return resolve_manifest_path(base_directory, entry[explicit_key])
+
+    if not shared_root:
+        raise RuntimeError(f'{kind} 条目缺少 {explicit_key}')
+
+    pack_name = entry.get('pack', 'general')
+    if kind == 'texture':
+        source_basename = os.path.basename(entry['source'])
+        return os.path.normpath(os.path.join(shared_root, 'textures', pack_name, source_basename))
+    if kind == 'character':
+        character_name = entry.get('name') or os.path.splitext(os.path.basename(entry['sourceFbx']))[0]
+        return os.path.normpath(os.path.join(shared_root, 'glb', 'characters', f'{character_name}.glb'))
+    asset_stem = entry.get('name') or os.path.splitext(os.path.basename(entry['sourceFbx']))[0]
+    return os.path.normpath(os.path.join(shared_root, 'glb', pack_name, f'{asset_stem}.glb'))
+
+
+def execute_manifest_export(
+    manifest_path,
+    shared_root_override='',
+    skip_existing=False,
+    force=False,
+    report_json_path='',
+):
+    """按 JSON 清单执行贴图拷贝、蒙皮角色导出与静态道具/武器导出，并可选产出统计报告。"""
     absolute_manifest_path = os.path.abspath(manifest_path)
     with open(absolute_manifest_path, 'r', encoding='utf-8') as manifest_file:
         manifest = json.load(manifest_file)
@@ -656,29 +740,80 @@ def execute_manifest_export(manifest_path):
         os.path.dirname(absolute_manifest_path),
         manifest.get('projectRoot', '..'),
     )
+    resolved_shared_root = ''
+    if shared_root_override:
+        resolved_shared_root = os.path.abspath(shared_root_override)
+    elif manifest.get('sharedRoot'):
+        resolved_shared_root = resolve_manifest_path(project_root, manifest['sharedRoot'])
+
+    effective_skip_existing = (skip_existing or bool(resolved_shared_root)) and (not force)
     default_material_name = manifest.get('materialName', 'Mat_SharedAtlas')
     default_roughness = float(manifest.get('roughness', 0.78))
     default_metallic = float(manifest.get('metallic', 0.08))
 
+    export_report = {
+        'textures': [],
+        'characters': [],
+        'staticAssets': [],
+    }
+
     for texture_entry in manifest.get('textures', []):
-        source_path = resolve_manifest_path(project_root, texture_entry['source'])
-        output_path = resolve_manifest_path(project_root, texture_entry['output'])
+        pack_name = texture_entry.get('pack', '')
+        source_path = resolve_shared_entry_source_path(project_root, resolved_shared_root, texture_entry['source'], pack_name)
+        output_path = resolve_shared_entry_output_path(project_root, resolved_shared_root, texture_entry, 'texture')
+        if effective_skip_existing and os.path.isfile(output_path) and os.path.getsize(output_path) > 0:
+            byte_size = os.path.getsize(output_path)
+            print(f'SKIP  {os.path.basename(output_path):28s} {byte_size:8d} bytes  (cached)')
+            export_report['textures'].append({
+                'id': texture_entry.get('id', ''),
+                'pack': pack_name,
+                'sourcePath': source_path,
+                'outputPath': output_path,
+                'byteSize': byte_size,
+                'skipped': True,
+            })
+            continue
+
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         shutil.copy2(source_path, output_path)
-        print(f'TEX   {os.path.basename(output_path):28s} {os.path.getsize(output_path):8d} bytes')
+        byte_size = os.path.getsize(output_path)
+        print(f'TEX   {os.path.basename(output_path):28s} {byte_size:8d} bytes')
+        export_report['textures'].append({
+            'id': texture_entry.get('id', ''),
+            'pack': pack_name,
+            'sourcePath': source_path,
+            'outputPath': output_path,
+            'byteSize': byte_size,
+            'skipped': False,
+        })
 
     for character_entry in manifest.get('characters', []):
-        source_fbx = resolve_manifest_path(project_root, character_entry['sourceFbx'])
-        output_glb = resolve_manifest_path(project_root, character_entry['outputGlb'])
+        pack_name = character_entry.get('pack', '')
+        source_fbx = resolve_shared_entry_source_path(project_root, resolved_shared_root, character_entry['sourceFbx'], pack_name)
+        output_glb = resolve_shared_entry_output_path(project_root, resolved_shared_root, character_entry, 'character')
+        if effective_skip_existing and os.path.isfile(output_glb) and os.path.getsize(output_glb) > 0:
+            byte_size = os.path.getsize(output_glb)
+            print(f'SKIP  {os.path.basename(output_glb):28s} {byte_size:8d} bytes  (cached)')
+            export_report['characters'].append({
+                'id': character_entry.get('id', ''),
+                'pack': pack_name,
+                'sourcePath': source_fbx,
+                'outputPath': output_glb,
+                'byteSize': byte_size,
+                'skipped': True,
+            })
+            continue
+
         resolved_clips = []
         for clip_entry in character_entry.get('animations', []):
+            clip_pack = clip_entry.get('pack', pack_name)
             resolved_clip = {
                 'name': clip_entry['name'],
-                'fbxPath': resolve_manifest_path(project_root, clip_entry['sourceFbx']),
+                'fbxPath': resolve_shared_entry_source_path(project_root, resolved_shared_root, clip_entry['sourceFbx'], clip_pack),
             }
             if clip_entry.get('referenceTposeFbx'):
-                resolved_clip['referenceTposeFbx'] = resolve_manifest_path(
-                    project_root, clip_entry['referenceTposeFbx']
+                resolved_clip['referenceTposeFbx'] = resolve_shared_entry_source_path(
+                    project_root, resolved_shared_root, clip_entry['referenceTposeFbx'], clip_pack
                 )
             if clip_entry.get('boneNameMap') is not None:
                 resolved_clip['boneNameMap'] = clip_entry['boneNameMap']
@@ -688,11 +823,11 @@ def execute_manifest_export(manifest_path):
                 resolved_clip['stripHorizontalRootMotion'] = bool(clip_entry['stripHorizontalRootMotion'])
             resolved_clips.append(resolved_clip)
         reference_tpose_fbx = (
-            resolve_manifest_path(project_root, character_entry['referenceTposeFbx'])
+            resolve_shared_entry_source_path(project_root, resolved_shared_root, character_entry['referenceTposeFbx'], pack_name)
             if character_entry.get('referenceTposeFbx')
             else ''
         )
-        export_skinned_character(
+        metrics = export_skinned_character(
             source_fbx_path=source_fbx,
             output_glb_path=output_glb,
             mesh_name=character_entry.get('meshName', ''),
@@ -704,11 +839,34 @@ def execute_manifest_export(manifest_path):
             roughness=float(character_entry.get('roughness', default_roughness)),
             metallic=float(character_entry.get('metallic', default_metallic)),
         )
+        export_report['characters'].append({
+            'id': character_entry.get('id', ''),
+            'pack': pack_name,
+            'sourcePath': source_fbx,
+            'outputPath': output_glb,
+            'animations': [clip['name'] for clip in resolved_clips],
+            'skipped': False,
+            **metrics,
+        })
 
     for static_entry in manifest.get('staticAssets', []):
-        source_fbx = resolve_manifest_path(project_root, static_entry['sourceFbx'])
-        output_glb = resolve_manifest_path(project_root, static_entry['outputGlb'])
-        export_static_mesh_asset(
+        pack_name = static_entry.get('pack', '')
+        source_fbx = resolve_shared_entry_source_path(project_root, resolved_shared_root, static_entry['sourceFbx'], pack_name)
+        output_glb = resolve_shared_entry_output_path(project_root, resolved_shared_root, static_entry, 'static')
+        if effective_skip_existing and os.path.isfile(output_glb) and os.path.getsize(output_glb) > 0:
+            byte_size = os.path.getsize(output_glb)
+            print(f'SKIP  {os.path.basename(output_glb):28s} {byte_size:8d} bytes  (cached)')
+            export_report['staticAssets'].append({
+                'id': static_entry.get('id', ''),
+                'pack': pack_name,
+                'sourcePath': source_fbx,
+                'outputPath': output_glb,
+                'byteSize': byte_size,
+                'skipped': True,
+            })
+            continue
+
+        metrics = export_static_mesh_asset(
             source_fbx_path=source_fbx,
             output_glb_path=output_glb,
             merge_parts=bool(static_entry.get('mergeParts', False)),
@@ -716,12 +874,35 @@ def execute_manifest_export(manifest_path):
             roughness=float(static_entry.get('roughness', default_roughness)),
             metallic=float(static_entry.get('metallic', default_metallic)),
         )
+        export_report['staticAssets'].append({
+            'id': static_entry.get('id', ''),
+            'pack': pack_name,
+            'sourcePath': source_fbx,
+            'outputPath': output_glb,
+            'mergeParts': bool(static_entry.get('mergeParts', False)),
+            'skipped': False,
+            **metrics,
+        })
+
+    if report_json_path:
+        absolute_report_path = os.path.abspath(report_json_path)
+        os.makedirs(os.path.dirname(absolute_report_path), exist_ok=True)
+        with open(absolute_report_path, 'w', encoding='utf-8') as report_file:
+            json.dump(export_report, report_file, ensure_ascii=False, indent=2)
+
+    return export_report
 
 
 def main():
     arguments = parse_script_arguments()
     if arguments.manifest:
-        execute_manifest_export(arguments.manifest)
+        execute_manifest_export(
+            arguments.manifest,
+            shared_root_override=arguments.shared_root,
+            skip_existing=arguments.skip_existing,
+            force=arguments.force,
+            report_json_path=arguments.report_json,
+        )
         return
 
     if not arguments.input or not arguments.output:
