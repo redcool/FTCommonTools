@@ -20,6 +20,7 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | Module | Purpose | Runtime dependency |
 | --- | --- | --- |
 | [core-math](core-math/Readme.md) | L1 foundational deterministic math: Mulberry32 + FNV-1a PRNG, framerate-independent damping, 1D/3D second-order damped springs, 2D/3D vectors & column-major mat4 helpers, AABB/sphere/circle/capsule/ray intersections, and 2D/3D spatial hash grids. | none |
+| [data-memory](data-memory/Readme.md) | 16-byte GPU-aligned struct layout/buffer (`AlignedStructLayout` + `AlignedStructBuffer` with CPU SoA mirror, dirty-range zero-copy views for WebGL2 UBO & WebGPU StorageBuffer, GLSL/WGSL struct generator) and reference-counted `ResourceRegistry` (async deduplication, tag release, LRU auto-dispose). | none |
 | [responsive-viewport](responsive-viewport/Readme.md) | Viewport adaptation for phone portrait/landscape, desktop windows and Steam fullscreen: letterbox or fill, pixel-ratio cap, safe-area insets, suggested vertical field of view. | none |
 | [floating-joystick](floating-joystick/Readme.md) | Unified floating virtual joystick math and browser Pointer listener for mouse drag (PC) and single-finger drag (mobile). | none |
 | [input-actions](input-actions/Readme.md) | Unifies keyboard, gamepad and injected analog sources (e.g. the floating joystick) into named actions with per-frame press/release edges. Does not import the joystick module; the game wires them together. | none |
@@ -35,7 +36,7 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 ## Verify / 验证
 
 ```powershell
-node --test .\core-math\CoreMath.test.mjs .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\audio-mixer\AudioMixer.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\anim-texture\MultiClipBlendTree.test.mjs .\world-streaming\WorldStreaming.test.mjs .\unitypackage-fbx-glb-pipeline\SyntyGlbPipeline.test.mjs .\module-sync\ModuleSynchronizer.test.mjs
+node --test .\core-math\CoreMath.test.mjs .\data-memory\DataMemory.test.mjs .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\audio-mixer\AudioMixer.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\anim-texture\MultiClipBlendTree.test.mjs .\world-streaming\WorldStreaming.test.mjs .\unitypackage-fbx-glb-pipeline\SyntyGlbPipeline.test.mjs .\module-sync\ModuleSynchronizer.test.mjs
 ```
 
 ## Consuming / 引用方式

@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>FTCommonTools M1.2 验证页 — data-memory (16B 对齐 UBO + ResourceRegistry LRU)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1118;
+      --panel: rgba(16, 23, 34, 0.93);
+      --border: #2a3a52;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    #viewportCanvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud-panel {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      width: 390px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .hud-panel h1 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      color: var(--accent);
+    }
+    .subtitle {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    button {
+      cursor: pointer;
+      padding: 6px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1d2a3d;
+      color: var(--text);
+      font-size: 11px;
+    }
+    button:hover {
+      border-color: var(--accent);
+    }
+    button.active {
+      border-color: var(--accent);
+      background: #164e63;
+      color: #ecfeff;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 4px 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+    }
+    .metrics span.label { color: var(--muted); }
+    .metrics span.value { color: var(--ok); text-align: right; }
+    .code-box {
+      margin-top: 10px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(8, 12, 18, 0.85);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 10px;
+      white-space: pre-wrap;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewportCanvas"></canvas>
+  <aside class="hud-panel">
+    <h1>M1.2 验证页：data-memory 双轨对齐与显存回收</h1>
+    <p class="subtitle">CPU SoA → 16B 对齐 Float32Array 直传 WebGL2 std140 UBO（1 DrawCall 实例化渲染）+ ResourceRegistry 引用计数 / LRU 自动 dispose</p>
+
+    <div class="controls">
+      <button id="loadChunkAButton">加载区块 A（含并发去重）</button>
+      <button id="loadChunkBButton">加载区块 B（共享图集）</button>
+      <button id="unloadChunkAButton">卸载区块 A (releaseByTag)</button>
+      <button id="unloadChunkBButton">卸载区块 B (releaseByTag)</button>
+      <button id="evictLruButton">手动清空 LRU</button>
+      <button id="resizeBufferButton">扩容 UBO 缓冲 (32 → 64)</button>
+    </div>
+
+    <div class="metrics">
+      <span class="label">渲染后端</span><span class="value" id="metricBackend">-</span>
+      <span class="label">WebGPU 探测</span><span class="value" id="metricWebGpu">-</span>
+      <span class="label">16B 对齐自检</span><span class="value" id="metricAlignment">-</span>
+      <span class="label">单实例步长 / 实例数</span><span class="value" id="metricStrideCount">-</span>
+      <span class="label">本帧 UBO 脏上传</span><span class="value" id="metricDirtyBytes">0 B</span>
+      <span class="label">活跃 / 零引用资源</span><span class="value" id="metricResourceCounts">0 / 0</span>
+      <span class="label">异步去重命中次数</span><span class="value" id="metricDedupHits">0</span>
+      <span class="label">累计 dispose() 回收</span><span class="value" id="metricDisposeCount">0</span>
+      <span class="label">估算显存 / 预算</span><span class="value" id="metricMemoryBytes">0 / 6144 B</span>
+      <span class="label">LRU 队首待淘汰</span><span class="value" id="metricLruQueue">空</span>
+    </div>
+
+    <div class="code-box" id="shaderSnippetBox"></div>
+  </aside>
+
+  <script type="module">
+    import {
+      GPU_ALIGNMENT_RULES,
+      createAlignedStructBuffer,
+      createAlignedStructLayout,
+      createResourceRegistry,
+      generateShaderStructSnippets,
+    } from '../data-memory/index.js';
+
+    const MAX_UBO_INSTANCES = 64;
+    const canvas = document.getElementById('viewportCanvas');
+    const webgl = canvas.getContext('webgl2', { antialias: true });
+    if (!webgl) {
+      throw new Error('当前环境不支持 WebGL2，无法运行 M1.2 验证页');
+    }
+
+    const requestedRenderer = new URLSearchParams(window.location.search).get('renderer') || 'webgl2';
+    document.getElementById('metricBackend').textContent = `WebGL2 UBO (${requestedRenderer})`;
+    document.getElementById('metricWebGpu').textContent =
+      typeof navigator !== 'undefined' && navigator.gpu ? '支持 navigator.gpu' : '未启用（WebGL2 保底）';
+
+    // 1. 定义 16 字节对齐的实例结构体布局（同时兼容 WebGL2 std140 UBO 与 WebGPU StorageBuffer）
+    const instanceLayout = createAlignedStructLayout(
+      [
+        { name: 'position', type: 'vec3' },
+        { name: 'scale', type: 'f32' },
+        { name: 'tintColor', type: 'vec4' },
+      ],
+      { alignmentRule: GPU_ALIGNMENT_RULES.STD140 }
+    );
+
+    const instanceBuffer = createAlignedStructBuffer({
+      layout: instanceLayout,
+      capacity: 32,
+      enableSoaMirror: true,
+    });
+    instanceBuffer.setActiveCount(32);
+
+    const alignmentReport = instanceBuffer.getAlignmentReport();
+    document.getElementById('metricAlignment').textContent =
+      alignmentReport.valid ? 'PASS (std140 + WGSL)' : 'FAIL';
+
+    const shaderSnippets = generateShaderStructSnippets('InstanceData', instanceLayout);
+    document.getElementById('shaderSnippetBox').textContent =
+      `// 自动生成的双轨字节级一致结构\n${shaderSnippets.glslStruct}\n\n${shaderSnippets.wgslStruct}`;
+
+    // 2. 构建 WebGL2 std140 UBO 实例化着色器（每帧零拷贝上传 AlignedStructBuffer）
+    const vertexShaderSource = `#version 300 es
+      layout(location = 0) in vec3 aPosition;
+      struct InstanceData {
+        vec3 position;
+        float scale;
+        vec4 tintColor;
+      };
+      layout(std140) uniform InstanceBlock {
+        InstanceData uInstances[${MAX_UBO_INSTANCES}];
+      };
+      uniform mat4 uViewProjectionMatrix;
+      out vec4 vColor;
+      void main() {
+        InstanceData item = uInstances[gl_InstanceID];
+        vec3 worldPos = aPosition * item.scale + item.position;
+        vColor = item.tintColor;
+        gl_Position = uViewProjectionMatrix * vec4(worldPos, 1.0);
+      }
+    `;
+
+    const fragmentShaderSource = `#version 300 es
+      precision mediump float;
+      in vec4 vColor;
+      out vec4 outColor;
+      void main() {
+        outColor = vColor;
+      }
+    `;
+
+    function compileShader(shaderType, sourceText) {
+      const shader = webgl.createShader(shaderType);
+      webgl.shaderSource(shader, sourceText);
+      webgl.compileShader(shader);
+      if (!webgl.getShaderParameter(shader, webgl.COMPILE_STATUS)) {
+        throw new Error(`着色器编译失败: ${webgl.getShaderInfoLog(shader)}`);
+      }
+      return shader;
+    }
+
+    const shaderProgram = webgl.createProgram();
+    webgl.attachShader(shaderProgram, compileShader(webgl.VERTEX_SHADER, vertexShaderSource));
+    webgl.attachShader(shaderProgram, compileShader(webgl.FRAGMENT_SHADER, fragmentShaderSource));
+    webgl.linkProgram(shaderProgram);
+    if (!webgl.getProgramParameter(shaderProgram, webgl.LINK_STATUS)) {
+      throw new Error(`着色器链接失败: ${webgl.getProgramInfoLog(shaderProgram)}`);
+    }
+
+    const viewProjectionLocation = webgl.getUniformLocation(shaderProgram, 'uViewProjectionMatrix');
+    const instanceBlockIndex = webgl.getUniformBlockIndex(shaderProgram, 'InstanceBlock');
+    webgl.uniformBlockBinding(shaderProgram, instanceBlockIndex, 0);
+
+    const uboHandle = webgl.createBuffer();
+    webgl.bindBuffer(webgl.UNIFORM_BUFFER, uboHandle);
+    webgl.bufferData(
+      webgl.UNIFORM_BUFFER,
+      MAX_UBO_INSTANCES * instanceLayout.strideBytes,
+      webgl.DYNAMIC_DRAW
+    );
+    webgl.bindBufferBase(webgl.UNIFORM_BUFFER, 0, uboHandle);
+
+    const cubeVertices = new Float32Array([
+      -0.5, -0.5,  0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5,  0.5,
+      -0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5,  0.5, -0.5, -0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5, -0.5, -0.5,
+      -0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5,  0.5, -0.5,
+      -0.5, -0.5, -0.5,  0.5, -0.5, -0.5,  0.5, -0.5,  0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5, -0.5, -0.5,  0.5,
+       0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5, -0.5,  0.5,  0.5,  0.5,  0.5, -0.5,  0.5,
+      -0.5, -0.5, -0.5, -0.5, -0.5,  0.5, -0.5,  0.5,  0.5, -0.5, -0.5, -0.5, -0.5,  0.5,  0.5, -0.5,  0.5, -0.5,
+    ]);
+
+    const vertexArray = webgl.createVertexArray();
+    webgl.bindVertexArray(vertexArray);
+    const vertexBuffer = webgl.createBuffer();
+    webgl.bindBuffer(webgl.ARRAY_BUFFER, vertexBuffer);
+    webgl.bufferData(webgl.ARRAY_BUFFER, cubeVertices, webgl.STATIC_DRAW);
+    webgl.enableVertexAttribArray(0);
+    webgl.vertexAttribPointer(0, 3, webgl.FLOAT, false, 0, 0);
+
+    function createPerspectiveMatrix(fovRadians, aspect, nearPlane, farPlane) {
+      const focal = 1 / Math.tan(fovRadians * 0.5);
+      const invRange = 1 / (nearPlane - farPlane);
+      return new Float32Array([
+        focal / aspect, 0, 0, 0,
+        0, focal, 0, 0,
+        0, 0, (nearPlane + farPlane) * invRange, -1,
+        0, 0, nearPlane * farPlane * invRange * 2, 0,
+      ]);
+    }
+
+    function createLookAtMatrix(eye, target, up) {
+      let fx = eye.x - target.x;
+      let fy = eye.y - target.y;
+      let fz = eye.z - target.z;
+      const flen = Math.hypot(fx, fy, fz) || 1;
+      fx /= flen; fy /= flen; fz /= flen;
+
+      let rx = up.y * fz - up.z * fy;
+      let ry = up.z * fx - up.x * fz;
+      let rz = up.x * fy - up.y * fx;
+      const rlen = Math.hypot(rx, ry, rz) || 1;
+      rx /= rlen; ry /= rlen; rz /= rlen;
+
+      const ux = fy * rz - fz * ry;
+      const uy = fz * rx - fx * rz;
+      const uz = fx * ry - fy * rx;
+
+      return new Float32Array([
+        rx, ux, fx, 0,
+        ry, uy, fy, 0,
+        rz, uz, fz, 0,
+        -(rx * eye.x + ry * eye.y + rz * eye.z),
+        -(ux * eye.x + uy * eye.y + uz * eye.z),
+        -(fx * eye.x + fy * eye.y + fz * eye.z),
+        1,
+      ]);
+    }
+
+    function multiplyMat4(left, right) {
+      const out = new Float32Array(16);
+      for (let col = 0; col < 4; col += 1) {
+        const base = col * 4;
+        const r0 = right[base];
+        const r1 = right[base + 1];
+        const r2 = right[base + 2];
+        const r3 = right[base + 3];
+        out[base] = left[0] * r0 + left[4] * r1 + left[8] * r2 + left[12] * r3;
+        out[base + 1] = left[1] * r0 + left[5] * r1 + left[9] * r2 + left[13] * r3;
+        out[base + 2] = left[2] * r0 + left[6] * r1 + left[10] * r2 + left[14] * r3;
+        out[base + 3] = left[3] * r0 + left[7] * r1 + left[11] * r2 + left[15] * r3;
+      }
+      return out;
+    }
+
+    // 3. 建立绑定真实 WebGLBuffer / WebGLTexture 销毁回调的 ResourceRegistry
+    const resourceRegistry = createResourceRegistry({
+      maxCachedBytes: 6144,
+      maxUnreferencedEntries: 1,
+    });
+
+    function createManagedWebGlTexture(label) {
+      const textureHandle = webgl.createTexture();
+      webgl.bindTexture(webgl.TEXTURE_2D, textureHandle);
+      webgl.texImage2D(
+        webgl.TEXTURE_2D,
+        0,
+        webgl.RGBA,
+        2,
+        2,
+        0,
+        webgl.RGBA,
+        webgl.UNSIGNED_BYTE,
+        new Uint8Array(16).fill(200)
+      );
+      return {
+        label,
+        dispose() {
+          webgl.deleteTexture(textureHandle);
+        },
+      };
+    }
+
+    function createManagedWebGlMeshBuffer(label) {
+      const bufferHandle = webgl.createBuffer();
+      webgl.bindBuffer(webgl.ARRAY_BUFFER, bufferHandle);
+      webgl.bufferData(webgl.ARRAY_BUFFER, new Float32Array(64), webgl.STATIC_DRAW);
+      return {
+        label,
+        dispose() {
+          webgl.deleteBuffer(bufferHandle);
+        },
+      };
+    }
+
+    let isChunkALoaded = false;
+    let isChunkBLoaded = false;
+
+    async function loadChunkA() {
+      if (isChunkALoaded) return;
+      isChunkALoaded = true;
+      // 同时发起两次并发请求测试异步去重加载
+      const sharedAtlasLoader = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return createManagedWebGlTexture('atlas:wasteland_shared');
+      };
+      await Promise.all([
+        resourceRegistry.acquireAsync('atlas:wasteland_shared', sharedAtlasLoader, {
+          byteSize: 4096,
+          tags: ['chunk:A'],
+        }),
+        resourceRegistry.acquireAsync('atlas:wasteland_shared', sharedAtlasLoader, {
+          byteSize: 4096,
+          tags: ['chunk:A_extra'],
+        }),
+        resourceRegistry.acquireAsync(
+          'mesh:chunkA_ruins',
+          async () => createManagedWebGlMeshBuffer('mesh:chunkA_ruins'),
+          { byteSize: 2048, tags: ['chunk:A'] }
+        ),
+      ]);
+      // 立即释放测试并发去重多拿的那 1 次引用，保持 chunk:A 对应引用 1 次
+      resourceRegistry.release('atlas:wasteland_shared', 1);
+      syncRegistryMetrics();
+    }
+
+    async function loadChunkB() {
+      if (isChunkBLoaded) return;
+      isChunkBLoaded = true;
+      await Promise.all([
+        resourceRegistry.acquireAsync(
+          'atlas:wasteland_shared',
+          async () => createManagedWebGlTexture('atlas:wasteland_shared'),
+          { byteSize: 4096, tags: ['chunk:B'] }
+        ),
+        resourceRegistry.acquireAsync(
+          'mesh:chunkB_bridge',
+          async () => createManagedWebGlMeshBuffer('mesh:chunkB_bridge'),
+          { byteSize: 2048, tags: ['chunk:B'] }
+        ),
+      ]);
+      syncRegistryMetrics();
+    }
+
+    function unloadChunkA() {
+      if (!isChunkALoaded) return;
+      isChunkALoaded = false;
+      resourceRegistry.releaseByTag('chunk:A');
+      syncRegistryMetrics();
+    }
+
+    function unloadChunkB() {
+      if (!isChunkBLoaded) return;
+      isChunkBLoaded = false;
+      resourceRegistry.releaseByTag('chunk:B');
+      syncRegistryMetrics();
+    }
+
+    function syncRegistryMetrics() {
+      const stats = resourceRegistry.getStatistics();
+      document.getElementById('metricResourceCounts').textContent =
+        `${stats.activeEntryCount} 活跃 / ${stats.unusedCachedCount} 零引用`;
+      document.getElementById('metricDedupHits').textContent = String(stats.totalDeduplicatedHitCount);
+      document.getElementById('metricDisposeCount').textContent = String(stats.totalDisposeCount);
+      document.getElementById('metricMemoryBytes').textContent =
+        `${stats.totalCachedBytes} / ${stats.maxCachedBytes} B`;
+      document.getElementById('metricLruQueue').textContent =
+        stats.unusedLruKeys.length > 0 ? stats.unusedLruKeys.join(', ') : '空';
+    }
+
+    document.getElementById('loadChunkAButton').addEventListener('click', () => {
+      loadChunkA();
+    });
+    document.getElementById('loadChunkBButton').addEventListener('click', () => {
+      loadChunkB();
+    });
+    document.getElementById('unloadChunkAButton').addEventListener('click', () => {
+      unloadChunkA();
+    });
+    document.getElementById('unloadChunkBButton').addEventListener('click', () => {
+      unloadChunkB();
+    });
+    document.getElementById('evictLruButton').addEventListener('click', () => {
+      resourceRegistry.evictAllUnused();
+      syncRegistryMetrics();
+    });
+    document.getElementById('resizeBufferButton').addEventListener('click', (event) => {
+      if (instanceBuffer.getCapacity() < MAX_UBO_INSTANCES) {
+        instanceBuffer.resize(MAX_UBO_INSTANCES);
+        instanceBuffer.setActiveCount(MAX_UBO_INSTANCES);
+        event.currentTarget.classList.add('active');
+        event.currentTarget.textContent = '已扩容至 64 实例';
+      }
+    });
+
+    // 首屏默认加载区块 A，方便启动即验证异步去重与活跃引用
+    loadChunkA();
+
+    function resizeCanvasIfNeeded() {
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const targetWidth = Math.max(1, Math.floor(window.innerWidth * pixelRatio));
+      const targetHeight = Math.max(1, Math.floor(window.innerHeight * pixelRatio));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      webgl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    function renderFrame(timestampMs) {
+      resizeCanvasIfNeeded();
+      const elapsedSeconds = timestampMs * 0.001;
+      const activeInstances = instanceBuffer.getActiveCount();
+      const columns = 8;
+
+      // 通过 CPU SoA 通道批量更新全部实例的位置、缩放与色彩
+      const positionSoa = instanceBuffer.getSoaChannel('position');
+      const scaleSoa = instanceBuffer.getSoaChannel('scale');
+      const colorSoa = instanceBuffer.getSoaChannel('tintColor');
+
+      for (let index = 0; index < activeInstances; index += 1) {
+        const column = index % columns;
+        const row = Math.floor(index / columns);
+        const worldX = (column - (columns - 1) * 0.5) * 2.2;
+        const worldZ = (row - Math.floor(activeInstances / columns) * 0.5) * 2.2;
+        const wave = Math.sin(elapsedSeconds * 2.4 + column * 0.55 + row * 0.65);
+
+        positionSoa[index * 3] = worldX;
+        positionSoa[index * 3 + 1] = wave * 1.1;
+        positionSoa[index * 3 + 2] = worldZ;
+        scaleSoa[index] = 0.72 + (wave * 0.5 + 0.5) * 0.58;
+
+        colorSoa[index * 4] = 0.18 + (column / columns) * 0.7;
+        colorSoa[index * 4 + 1] = 0.42 + (wave * 0.5 + 0.5) * 0.5;
+        colorSoa[index * 4 + 2] = 0.92 - (row / 8) * 0.45;
+        colorSoa[index * 4 + 3] = 1.0;
+      }
+
+      // 将 CPU SoA 打包进 16B 对齐 GPU 缓冲，并按最小脏区段零拷贝上传 WebGL2 UBO
+      instanceBuffer.syncSoaToGpuBuffer(0, activeInstances);
+      const uploadDescriptor = instanceBuffer.getUploadDescriptor();
+      if (uploadDescriptor.hasDirtyRange) {
+        webgl.bindBuffer(webgl.UNIFORM_BUFFER, uboHandle);
+        webgl.bufferSubData(
+          webgl.UNIFORM_BUFFER,
+          uploadDescriptor.byteOffset,
+          uploadDescriptor.dirtyFloat32Slice
+        );
+        instanceBuffer.clearDirtyRange();
+      }
+
+      webgl.enable(webgl.DEPTH_TEST);
+      webgl.clearColor(0.047, 0.067, 0.094, 1.0);
+      webgl.clear(webgl.COLOR_BUFFER_BIT | webgl.DEPTH_BUFFER_BIT);
+      webgl.useProgram(shaderProgram);
+      webgl.bindVertexArray(vertexArray);
+
+      const projection = createPerspectiveMatrix((48 * Math.PI) / 180, canvas.width / canvas.height, 0.5, 200);
+      const view = createLookAtMatrix(
+        { x: Math.sin(elapsedSeconds * 0.25) * 18, y: 14, z: Math.cos(elapsedSeconds * 0.25) * 18 + 6 },
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 1, z: 0 }
+      );
+      webgl.uniformMatrix4fv(viewProjectionLocation, false, multiplyMat4(projection, view));
+      webgl.drawArraysInstanced(webgl.TRIANGLES, 0, 36, activeInstances);
+
+      document.getElementById('metricStrideCount').textContent =
+        `${instanceLayout.strideBytes} B / ${activeInstances} 实例`;
+      document.getElementById('metricDirtyBytes').textContent = `${uploadDescriptor.byteLength} B`;
+
+      requestAnimationFrame(renderFrame);
+    }
+
+    syncRegistryMetrics();
+    requestAnimationFrame(renderFrame);
+  </script>
+</body>
+</html>
