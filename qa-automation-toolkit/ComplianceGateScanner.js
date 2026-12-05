@@ -1,0 +1,407 @@
+// ComplianceGateScanner.js — 商业资产零泄漏、GPL-3.0 运行期隔离、外部 CDN 拦截与 .gitignore 门禁扫描器。
+// 零第三方依赖，纯 Node.js ESM，可作为 QA 常驻门禁与 PM 统提前置守门使用。
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const BLOCKED_COMMERCIAL_EXTENSIONS = Object.freeze([
+  '.glb',
+  '.gltf',
+  '.fbx',
+  '.unitypackage',
+  '.mp4',
+  '.mov',
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.blend',
+  '.psd',
+]);
+
+export const RUNTIME_SOURCE_EXTENSIONS = Object.freeze([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.html',
+  '.htm',
+  '.css',
+]);
+
+export const REQUIRED_GITIGNORE_PATTERNS = Object.freeze([
+  { id: 'trash-dir', label: '.trash 目录忽略', matcher: /(^|\n)\s*\.trash\/?(\s|$)/i },
+  { id: 'tmp-dir', label: 'tmp 临时目录忽略', matcher: /(^|\n)\s*\/?tmp\/?(\s|$)/i },
+  {
+    id: 'commercial-models',
+    label: '商业模型目录忽略（assets/models 或 synty）',
+    matcher: /(assets\/models|models\/synty|\*\.unitypackage)/i,
+  },
+]);
+
+const EXTERNAL_CDN_SOURCE_PATTERNS = Object.freeze([
+  {
+    rule: 'external-html-script-or-link',
+    pattern: /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["']https?:\/\/[^"']+["']/gi,
+  },
+  {
+    rule: 'external-esm-import',
+    pattern: /\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?["']https?:\/\/[^"']+["']/gi,
+  },
+  {
+    rule: 'external-css-import',
+    pattern: /@import\s+(?:url\()?["']https?:\/\/[^"']+["']\)?/gi,
+  },
+]);
+
+const FORMA_RUNTIME_CONTAMINATION_PATTERN =
+  /(?:from\s+["'][^"']*forma[^"']*["']|require\(\s*["'][^"']*forma[^"']*["']\s*\)|\/forma\/[^"'\s)]+\.(?:js|mjs|wasm))/gi;
+
+const SHARED_ASSETS_HARDCODE_PATTERN =
+  /(?:["'`][^"'`]*[A-Za-z]:[\\/]+(?:Assets|aiworks[\\/]+openGamePrj[\\/]+SharedAssets)[^"'`]*["'`])/gi;
+
+const PASTE_ARTIFACT_PATH_PATTERN = /(^|\/)\.dsh-vision-toolkit\//i;
+
+/**
+ * 归一化相对路径为 POSIX 斜杠格式。
+ * @param {string} rawPath - 原始路径。
+ * @returns {string} 归一化路径。
+ */
+export function normalizeRelativePath(rawPath) {
+  return String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+}
+
+/**
+ * 判断追踪文件是否处于合法 CC0 / 原创白名单中。
+ * @param {string} normalizedPath - POSIX 相对路径。
+ * @param {string[]} trackedFiles - 全量追踪文件列表。
+ * @param {string[]} explicitWhitelist - 用户显式白名单前缀。
+ * @returns {boolean} 若合法白名单返回 true。
+ */
+export function isWhitelistedMediaPath(normalizedPath, trackedFiles, explicitWhitelist = []) {
+  const lowerPath = normalizedPath.toLowerCase();
+  for (const prefix of explicitWhitelist) {
+    const normalizedPrefix = normalizeRelativePath(prefix).toLowerCase();
+    if (normalizedPrefix && lowerPath.startsWith(normalizedPrefix)) {
+      return true;
+    }
+  }
+  // 若同级或上级目录附带开源 CC0 许可证文件（如 FeiTuCart 的 LICENSE-kenney-car-kit.txt），且路径不含 synty/commercial，允许放行
+  if (!lowerPath.includes('synty') && !lowerPath.includes('commercial')) {
+    const directoryPath = path.posix.dirname(normalizedPath);
+    const hasAdjacentLicense = trackedFiles.some((candidate) => {
+      const candidateLower = candidate.toLowerCase();
+      if (!candidateLower.includes('license') && !candidateLower.includes('cc0')) return false;
+      const candidateDir = path.posix.dirname(candidate);
+      return (
+        directoryPath === candidateDir ||
+        directoryPath.startsWith(`${candidateDir}/`) ||
+        candidateDir === '.'
+      );
+    });
+    if (hasAdjacentLicense && (lowerPath.endsWith('.glb') || lowerPath.endsWith('.png'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断某文件路径是否属于需要严格执行运行期隔离（GPL/CDN/绝对路径）的源码目录。
+ * @param {string} normalizedPath - POSIX 相对路径。
+ * @returns {boolean} 属于运行期源码返回 true。
+ */
+export function isRuntimeCodeFile(normalizedPath) {
+  const lowerPath = normalizedPath.toLowerCase();
+  const extension = path.posix.extname(lowerPath);
+  if (!RUNTIME_SOURCE_EXTENSIONS.includes(extension)) return false;
+  if (lowerPath.startsWith('tools/') || lowerPath.startsWith('tests/') || lowerPath.startsWith('docs/')) {
+    return false;
+  }
+  if (lowerPath.includes('/tools/') || lowerPath.includes('/tests/') || lowerPath.endsWith('.test.mjs')) {
+    return false;
+  }
+  if (lowerPath.startsWith('tmp/') || lowerPath.startsWith('.trash/')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 收集目标仓库中的 Git 追踪文件与暂存区新增文件（支持指定历史 commit ref 用于回溯验证）。
+ * @param {string} repositoryRoot - 仓库根目录。
+ * @param {string} [gitRef] - 可选历史提交引用（如 `6e231d9`）。
+ * @returns {{ trackedFiles: string[], stagedFiles: string[], isGitRepository: boolean }} 文件清单。
+ */
+export function collectRepositoryTrackedFiles(repositoryRoot, gitRef = '') {
+  const resolvedRoot = path.resolve(repositoryRoot);
+  if (!fs.existsSync(path.join(resolvedRoot, '.git'))) {
+    return { trackedFiles: [], stagedFiles: [], isGitRepository: false };
+  }
+
+  if (gitRef) {
+    const treeOutput = execFileSync(
+      'git',
+      ['-C', resolvedRoot, 'ls-tree', '-r', '--name-only', gitRef],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
+    );
+    const trackedFiles = treeOutput
+      .split(/\r?\n/)
+      .map((line) => normalizeRelativePath(line.trim()))
+      .filter(Boolean);
+    return { trackedFiles, stagedFiles: [], isGitRepository: true };
+  }
+
+  const trackedOutput = execFileSync('git', ['-C', resolvedRoot, 'ls-files'], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const stagedOutput = execFileSync(
+    'git',
+    ['-C', resolvedRoot, 'diff', '--cached', '--name-only', '--diff-filter=ACMR'],
+    { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }
+  );
+
+  const trackedFiles = trackedOutput
+    .split(/\r?\n/)
+    .map((line) => normalizeRelativePath(line.trim()))
+    .filter(Boolean);
+  const stagedFiles = stagedOutput
+    .split(/\r?\n/)
+    .map((line) => normalizeRelativePath(line.trim()))
+    .filter(Boolean);
+
+  return { trackedFiles, stagedFiles, isGitRepository: true };
+}
+
+/**
+ * 扫描纯文本内容中的运行期红线违规（外部 CDN、Forma GPL 污染、硬编码本机资产绝对路径）。
+ * @param {string} relativePath - 文件相对路径。
+ * @param {string} fileContent - 文件文本内容。
+ * @returns {Array<{ severity: string, category: string, file: string, detail: string }>} 违规条目列表。
+ */
+export function scanRuntimeSourceText(relativePath, fileContent) {
+  const violations = [];
+  const text = String(fileContent || '');
+
+  for (const descriptor of EXTERNAL_CDN_SOURCE_PATTERNS) {
+    descriptor.pattern.lastIndex = 0;
+    const match = descriptor.pattern.exec(text);
+    if (match) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'external-cdn',
+        file: relativePath,
+        detail: `运行期文件引入外部 CDN 链接（${descriptor.rule}）：${match[0].slice(0, 120)}`,
+      });
+    }
+  }
+
+  FORMA_RUNTIME_CONTAMINATION_PATTERN.lastIndex = 0;
+  const formaMatch = FORMA_RUNTIME_CONTAMINATION_PATTERN.exec(text);
+  if (formaMatch) {
+    violations.push({
+      severity: 'ERROR',
+      category: 'gpl-forma-contamination',
+      file: relativePath,
+      detail: `严禁 GPL-3.0 的 Forma 进入运行期代码：${formaMatch[0]}`,
+    });
+  }
+
+  SHARED_ASSETS_HARDCODE_PATTERN.lastIndex = 0;
+  const absoluteAssetMatch = SHARED_ASSETS_HARDCODE_PATTERN.exec(text);
+  if (absoluteAssetMatch) {
+    violations.push({
+      severity: 'ERROR',
+      category: 'hardcoded-commercial-path',
+      file: relativePath,
+      detail: `运行期源码硬编码本机商业资产绝对路径：${absoluteAssetMatch[0]}`,
+    });
+  }
+
+  return violations;
+}
+
+/**
+ * 核对仓库 .gitignore 是否具备商业资产与临时目录屏蔽规则。
+ * @param {string} gitignoreText - .gitignore 原文（缺失时为空字符串）。
+ * @param {boolean} isGameRepository - 是否为游戏工程仓（非游戏仓跳过商业模型目录强制要求）。
+ * @returns {Array<{ severity: string, category: string, file: string, detail: string }>} 缺失规则列表。
+ */
+export function auditGitignoreRules(gitignoreText, isGameRepository = true) {
+  const findings = [];
+  const text = String(gitignoreText || '');
+  if (!text.trim()) {
+    findings.push({
+      severity: 'ERROR',
+      category: 'missing-gitignore',
+      file: '.gitignore',
+      detail: '仓库缺少 .gitignore 文件',
+    });
+    return findings;
+  }
+  for (const rule of REQUIRED_GITIGNORE_PATTERNS) {
+    if (rule.id === 'commercial-models' && !isGameRepository) continue;
+    if (!rule.matcher.test(text)) {
+      findings.push({
+        severity: rule.id === 'commercial-models' ? 'ERROR' : 'WARN',
+        category: 'gitignore-rule-missing',
+        file: '.gitignore',
+        detail: `缺少必备屏蔽规则：${rule.label}`,
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * 对单个仓库执行完整的商业资产零泄漏、GPL-3.0 隔离、CDN 拦截与 .gitignore 门禁扫描。
+ * @param {object} options - 扫描配置。
+ * @param {string} options.repositoryRoot - 目标仓库根目录。
+ * @param {string} [options.gitRef] - 可选历史 commit 引用。
+ * @param {string[]} [options.whitelist] - 可选媒体白名单路径前缀。
+ * @param {boolean} [options.isGameRepository] - 是否按游戏仓库执行商业目录规则（默认自动判断）。
+ * @returns {{
+ *   repositoryName: string,
+ *   repositoryRoot: string,
+ *   gitRef: string,
+ *   passed: boolean,
+ *   trackedFileCount: number,
+ *   stagedFileCount: number,
+ *   errorCount: number,
+ *   warningCount: number,
+ *   violations: Array<{ severity: string, category: string, file: string, detail: string }>
+ * }} 扫描报告。
+ */
+export function runComplianceGateScan(options) {
+  const repositoryRoot = path.resolve(options.repositoryRoot);
+  const repositoryName = path.basename(repositoryRoot);
+  const gitRef = String(options.gitRef || '').trim();
+  const whitelist = Array.isArray(options.whitelist) ? options.whitelist : [];
+  const { trackedFiles, stagedFiles, isGitRepository } = collectRepositoryTrackedFiles(repositoryRoot, gitRef);
+
+  const uniqueFiles = Array.from(new Set([...trackedFiles, ...stagedFiles]));
+  const isGameRepository =
+    typeof options.isGameRepository === 'boolean'
+      ? options.isGameRepository
+      : fs.existsSync(path.join(repositoryRoot, 'index.html')) ||
+        fs.existsSync(path.join(repositoryRoot, 'engine', 'index.html'));
+
+  const violations = [];
+
+  if (!isGitRepository) {
+    violations.push({
+      severity: 'WARN',
+      category: 'not-git-repo',
+      file: '.',
+      detail: '目标目录不是 Git 仓库，已跳过 git ls-files 检查',
+    });
+  }
+
+  // 1. 核对 .gitignore 必备隔离规则
+  let gitignoreText = '';
+  if (gitRef && isGitRepository) {
+    try {
+      gitignoreText = execFileSync('git', ['-C', repositoryRoot, 'show', `${gitRef}:.gitignore`], {
+        encoding: 'utf8',
+      });
+    } catch {
+      gitignoreText = '';
+    }
+  } else {
+    const gitignorePath = path.join(repositoryRoot, '.gitignore');
+    if (fs.existsSync(gitignorePath)) {
+      gitignoreText = fs.readFileSync(gitignorePath, 'utf8');
+    }
+  }
+  violations.push(...auditGitignoreRules(gitignoreText, isGameRepository));
+
+  // 2. 扫描追踪文件与暂存区：商业二进制媒体、SharedAssets 混入、粘贴截图残留
+  for (const relativePath of uniqueFiles) {
+    const lowerPath = relativePath.toLowerCase();
+    const extension = path.posix.extname(lowerPath);
+
+    if (PASTE_ARTIFACT_PATH_PATTERN.test(relativePath)) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'debug-artifact-leak',
+        file: relativePath,
+        detail: '检测到工具调试截图/粘贴残留目录入库（.dsh-vision-toolkit）',
+      });
+      continue;
+    }
+
+    if (lowerPath.startsWith('sharedassets/') || lowerPath.includes('/sharedassets/')) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'shared-assets-tracked',
+        file: relativePath,
+        detail: 'SharedAssets 商业公共库严禁提交至公开 Git 仓库',
+      });
+      continue;
+    }
+
+    // 特别检查商业贴图目录（assets/textures/synty 或 assets/textures/*.png）
+    const isCommercialTexture =
+      (lowerPath.includes('assets/textures/') || lowerPath.includes('synty/')) &&
+      (extension === '.png' || extension === '.jpg' || extension === '.jpeg' || extension === '.webp');
+
+    if (
+      (BLOCKED_COMMERCIAL_EXTENSIONS.includes(extension) || isCommercialTexture) &&
+      !isWhitelistedMediaPath(relativePath, uniqueFiles, whitelist)
+    ) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'commercial-asset-leak',
+        file: relativePath,
+        detail: `检测到非白名单商业/大型媒体文件入库（${extension || 'media'}）`,
+      });
+      continue;
+    }
+
+    // 3. 仅在工作区模式（非历史 tree）或通过 git show 扫描运行期源码的 CDN / GPL / 硬编码路径
+    if (isRuntimeCodeFile(relativePath)) {
+      let fileContent = '';
+      if (gitRef && isGitRepository) {
+        try {
+          fileContent = execFileSync('git', ['-C', repositoryRoot, 'show', `${gitRef}:${relativePath}`], {
+            encoding: 'utf8',
+            maxBuffer: 4 * 1024 * 1024,
+          });
+        } catch {
+          fileContent = '';
+        }
+      } else {
+        const absolutePath = path.join(repositoryRoot, relativePath);
+        if (fs.existsSync(absolutePath)) {
+          try {
+            const fileStat = fs.statSync(absolutePath);
+            if (fileStat.isFile() && fileStat.size <= 2 * 1024 * 1024) {
+              fileContent = fs.readFileSync(absolutePath, 'utf8');
+            }
+          } catch {
+            fileContent = '';
+          }
+        }
+      }
+      if (fileContent) {
+        violations.push(...scanRuntimeSourceText(relativePath, fileContent));
+      }
+    }
+  }
+
+  const errorCount = violations.filter((item) => item.severity === 'ERROR').length;
+  const warningCount = violations.filter((item) => item.severity === 'WARN').length;
+
+  return {
+    repositoryName,
+    repositoryRoot,
+    gitRef,
+    passed: errorCount === 0,
+    trackedFileCount: trackedFiles.length,
+    stagedFileCount: stagedFiles.length,
+    errorCount,
+    warningCount,
+    violations,
+  };
+}

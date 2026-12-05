@@ -1,0 +1,209 @@
+// QaAutomationToolkit.test.mjs — qa-automation-toolkit 全量单元测试（覆盖商业资产零泄漏门禁、
+// 语法/单测执行器、统一 QA 探针协议与显存单调增长算法、以及跨端发行包离线体检器）。
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  auditGitignoreRules,
+  runComplianceGateScan,
+  scanRuntimeSourceText,
+} from './ComplianceGateScanner.js';
+import {
+  analyzeMemoryGrowthSeries,
+  buildBrowserProbeInjectionScript,
+  createStandardQaProbe,
+  normalizeProbeMetrics,
+} from './QaProbeProtocol.js';
+import { auditReleaseBundle } from './ReleaseBundleAuditor.js';
+import { formatQaReportMarkdown } from './QaSuiteOrchestrator.js';
+import { runRepositorySyntaxAndTests } from './WorkspaceTestRunner.js';
+
+function createTemporaryGitRepo(prefix) {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'qa@test.local'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.name', 'QA Bot'], { cwd: repoDir, stdio: 'ignore' });
+  return repoDir;
+}
+
+test('ComplianceGateScanner catches commercial GLB/MP3/debug-screenshot leaks, CDN, GPL Forma, and missing .gitignore rules', () => {
+  const repoDir = createTemporaryGitRepo('ft-qa-gate-');
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'assets', 'models'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'assets', 'audio'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, '.dsh-vision-toolkit', 'pasted'), { recursive: true });
+
+    fs.writeFileSync(path.join(repoDir, '.gitignore'), 'tmp/\n', 'utf8');
+    fs.writeFileSync(
+      path.join(repoDir, 'index.html'),
+      '<!doctype html><script src="https://unpkg.com/three@0.170.0/build/three.min.js"></script>',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'bad.js'),
+      'import { buildMesh } from "../../Forma/runtime.js";\nexport const p = "F:\\\\Assets\\\\synty.glb";\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repoDir, 'assets', 'models', 'synty_soldier.glb'), Buffer.from('glTF'));
+    fs.writeFileSync(path.join(repoDir, 'assets', 'audio', 'bgm.mp3'), Buffer.from('ID3'));
+    fs.writeFileSync(path.join(repoDir, '.dsh-vision-toolkit', 'pasted', 'shot.png'), Buffer.from('PNG'));
+
+    execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+
+    const report = runComplianceGateScan({ repositoryRoot: repoDir });
+    assert.equal(report.passed, false);
+    const categories = new Set(report.violations.map((v) => v.category));
+    assert.equal(categories.has('commercial-asset-leak'), true);
+    assert.equal(categories.has('debug-artifact-leak'), true);
+    assert.equal(categories.has('external-cdn'), true);
+    assert.equal(categories.has('gpl-forma-contamination'), true);
+    assert.equal(categories.has('hardcoded-commercial-path'), true);
+    assert.equal(categories.has('gitignore-rule-missing'), true);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('ComplianceGateScanner passes clean repo with CC0 licensed GLB and complete .gitignore', () => {
+  const repoDir = createTemporaryGitRepo('ft-qa-clean-');
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'assets', 'models'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, '.gitignore'),
+      '.trash/\ntmp/\nassets/models/synty/\n*.unitypackage\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repoDir, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'assets', 'models', 'LICENSE-kenney-car-kit.txt'), 'CC0 1.0', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'assets', 'models', 'sedan.glb'), Buffer.from('glTF'));
+
+    execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+    const report = runComplianceGateScan({ repositoryRoot: repoDir });
+    assert.equal(report.passed, true);
+    assert.equal(report.errorCount, 0);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('scanRuntimeSourceText & auditGitignoreRules handle pure text checks cleanly', () => {
+  const clean = scanRuntimeSourceText('src/app.js', 'import { vec3 } from "../vendor/FTCommonTools/core-math/index.js";');
+  assert.equal(clean.length, 0);
+  const missing = auditGitignoreRules('', true);
+  assert.equal(missing[0].category, 'missing-gitignore');
+});
+
+test('QaProbeProtocol normalizes metrics, detects monotonic GPU memory leak, and produces valid browser injection JS', () => {
+  const probe = createStandardQaProbe({
+    getRenderer: () => ({ info: { render: { calls: 42, triangles: 12345 }, memory: { geometries: 18, textures: 7 } } }),
+    getFps: () => 59.84,
+    getAssetMode: () => 'procedural-fallback',
+    getErrorCount: () => 0,
+    getHeldKeyCount: () => 0,
+  });
+  const metrics = probe.getMetrics();
+  assert.equal(metrics.fps, 59.8);
+  assert.equal(metrics.drawCalls, 42);
+  assert.equal(metrics.triangles, 12345);
+  assert.equal(metrics.renderer.info.memory.geometries, 18);
+  assert.equal(metrics.renderer.info.memory.textures, 7);
+  assert.equal(metrics.assetMode, 'procedural-fallback');
+
+  const normalizedEmpty = normalizeProbeMetrics(null);
+  assert.equal(normalizedEmpty.renderer.info.memory.geometries, 0);
+
+  // 稳定显存序列不误报
+  const stable = analyzeMemoryGrowthSeries([
+    { round: 1, geometries: 20, textures: 5 },
+    { round: 2, geometries: 21, textures: 5 },
+    { round: 3, geometries: 20, textures: 5 },
+    { round: 4, geometries: 20, textures: 5 },
+    { round: 5, geometries: 21, textures: 5 },
+  ]);
+  assert.equal(stable.leaked, false);
+
+  // 连续单调增长显存序列准确告警
+  const leaking = analyzeMemoryGrowthSeries([
+    { round: 1, geometries: 20, textures: 5 },
+    { round: 2, geometries: 25, textures: 5 },
+    { round: 3, geometries: 30, textures: 5 },
+    { round: 4, geometries: 35, textures: 5 },
+    { round: 5, geometries: 40, textures: 5 },
+    { round: 6, geometries: 45, textures: 5 },
+  ]);
+  assert.equal(leaking.leaked, true);
+  assert.equal(leaking.geometriesDelta, 25);
+
+  // 校验注入浏览器脚本语法完全合法
+  const scriptSource = buildBrowserProbeInjectionScript();
+  assert.doesNotThrow(() => new Function(scriptSource));
+});
+
+test('WorkspaceTestRunner runs node --check and node --test and aggregates pass/fail cleanly', () => {
+  const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-runner-'));
+  try {
+    fs.mkdirSync(path.join(tempRepo, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tempRepo, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(tempRepo, 'src', 'math.js'), 'export const add = (a, b) => a + b;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(tempRepo, 'tests', 'math.test.mjs'),
+      "import test from 'node:test'; import assert from 'node:assert/strict'; import { add } from '../src/math.js'; test('adds', () => assert.equal(add(1, 2), 3));\n",
+      'utf8'
+    );
+    const result = runRepositorySyntaxAndTests({ repositoryRoot: tempRepo });
+    assert.equal(result.passed, true);
+    assert.equal(result.checkedScriptCount, 2);
+    assert.equal(result.testSummary.passed, 1);
+  } finally {
+    fs.rmSync(tempRepo, { recursive: true, force: true });
+  }
+});
+
+test('ReleaseBundleAuditor verifies offline assets and flags broken links, CDN, and test leftovers', () => {
+  const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-bundle-'));
+  try {
+    fs.mkdirSync(path.join(bundleDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bundleDir, 'src', 'app.js'), 'console.log("ok");\n', 'utf8');
+    fs.writeFileSync(
+      path.join(bundleDir, 'index.html'),
+      '<!doctype html><script type="module" src="./src/app.js"></script>',
+      'utf8'
+    );
+    const cleanReport = auditReleaseBundle({ bundleDirectory: bundleDir, targetPlatform: 'tauri' });
+    assert.equal(cleanReport.passed, true);
+    assert.equal(cleanReport.checkedReferenceCount, 1);
+
+    // 注入断链、外部 CDN 和测试文件残留
+    fs.writeFileSync(path.join(bundleDir, 'leak.test.mjs'), 'export {};\n', 'utf8');
+    fs.writeFileSync(
+      path.join(bundleDir, 'index.html'),
+      '<!doctype html><script src="./missing.js"></script><link rel="stylesheet" href="https://cdn.example.com/a.css">',
+      'utf8'
+    );
+    const badReport = auditReleaseBundle({ bundleDirectory: bundleDir, targetPlatform: 'capacitor' });
+    assert.equal(badReport.passed, false);
+    const cats = new Set(badReport.issues.map((i) => i.category));
+    assert.equal(cats.has('test-file-leftover'), true);
+    assert.equal(cats.has('broken-offline-reference'), true);
+    assert.equal(cats.has('external-cdn-in-bundle'), true);
+
+    const md = formatQaReportMarkdown({
+      generatedAt: '2026-12-06T01:10:00Z',
+      command: 'bundle',
+      passed: false,
+      projects: [],
+      bundle: badReport,
+    });
+    assert.ok(md.includes('跨端发行包体检结果'));
+  } finally {
+    fs.rmSync(bundleDir, { recursive: true, force: true });
+  }
+});
