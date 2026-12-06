@@ -49,6 +49,15 @@ export function validatePipelineManifest(manifest) {
     if (!characterEntry?.outputGlb && !(hasSharedRoot && characterEntry?.name)) {
       errors.push(`characters[${index}] 缺少 outputGlb（或在 sharedRoot 模式下缺少 name）`);
     }
+    if (characterEntry?.meshNames !== undefined) {
+      if (
+        !Array.isArray(characterEntry.meshNames) ||
+        characterEntry.meshNames.length === 0 ||
+        characterEntry.meshNames.some((meshName) => typeof meshName !== 'string' || !meshName.trim())
+      ) {
+        errors.push(`characters[${index}].meshNames 必须为非空字符串数组`);
+      }
+    }
     if (characterEntry?.animations !== undefined) {
       if (!Array.isArray(characterEntry.animations)) {
         errors.push(`characters[${index}].animations 必须为数组`);

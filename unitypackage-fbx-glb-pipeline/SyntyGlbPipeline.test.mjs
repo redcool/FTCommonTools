@@ -83,15 +83,31 @@ test('清单校验器能够拦截缺失关键字段与非法图集格式的错�
   assert.ok(result.errors.some((message) => message.includes('maximumEdge')));
 });
 
-test('清单校验器支持 SharedAssets 公共库模式与项目依赖清单校验', () => {
+test('清单校验器支持 SharedAssets 公共库模式、模块化 meshNames 与项目依赖清单校验', () => {
   const sharedManifest = {
     sharedRoot: '../SharedAssets',
     packages: [{ packagePath: 'pack.unitypackage', pack: 'synty-apocalypse', files: ['SM_Prop_Car.fbx'] }],
     textures: [{ source: 'Atlas.png', pack: 'synty-apocalypse', optimize: [{ format: 'jpg', maximumEdge: 2048 }, { format: 'webp', maximumEdge: 1024 }] }],
+    characters: [
+      {
+        sourceFbx: 'SM_Veh_Mech_01.fbx',
+        pack: 'synty-mech',
+        name: 'SM_Veh_Mech_03_Tactical',
+        meshNames: ['geo_c_chest', 'geo_c_head_03'],
+        mergeMeshes: true,
+      },
+    ],
     staticAssets: [{ sourceFbx: 'SM_Prop_Car.fbx', pack: 'synty-apocalypse', mergeParts: true }],
   };
   const sharedValidation = validatePipelineManifest(sharedManifest);
   assert.equal(sharedValidation.valid, true);
+
+  const invalidMeshNamesValidation = validatePipelineManifest({
+    sharedRoot: '../SharedAssets',
+    characters: [{ sourceFbx: 'SM_Veh_Mech_01.fbx', name: 'BrokenMech', meshNames: [] }],
+  });
+  assert.equal(invalidMeshNamesValidation.valid, false);
+  assert.ok(invalidMeshNamesValidation.errors.some((message) => message.includes('meshNames')));
 
   const depsValidation = validateProjectAssetDependencies({
     mode: 'hardlink',

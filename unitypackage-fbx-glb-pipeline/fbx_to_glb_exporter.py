@@ -491,6 +491,8 @@ def export_skinned_character(
     source_fbx_path,
     output_glb_path,
     mesh_name='',
+    mesh_names=None,
+    merge_meshes=False,
     animation_clips=None,
     retarget_hips_location=True,
     reference_tpose_fbx_path='',
@@ -499,7 +501,7 @@ def export_skinned_character(
     roughness=0.78,
     metallic=0.08,
 ):
-    """导出蒙皮角色 GLB（可选筛选单网格并批量重定向烘焙动作至 NLA 轨道）。"""
+    """导出蒙皮角色/机甲 GLB（支持单网格或模块化子网格集合筛选、合批单 SkinnedMesh 与动作重定向烘焙）。"""
     os.makedirs(os.path.dirname(os.path.abspath(output_glb_path)), exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.render.fps = 30
@@ -514,7 +516,21 @@ def export_skinned_character(
     if armature is None:
         raise RuntimeError(f'源 FBX 中未找到骨架：{source_fbx_path}')
 
-    if mesh_name:
+    if mesh_names:
+        requested_names = [str(name).strip() for name in mesh_names if str(name).strip()]
+        selected_meshes = []
+        missing_names = []
+        for requested_name in requested_names:
+            found_mesh = bpy.data.objects.get(requested_name)
+            if found_mesh is None or found_mesh.type != 'MESH':
+                missing_names.append(requested_name)
+            else:
+                selected_meshes.append(found_mesh)
+        if missing_names:
+            raise RuntimeError(f'源 FBX 中未找到指定模块化网格 {missing_names}：{source_fbx_path}')
+        if not selected_meshes:
+            raise RuntimeError(f'meshNames 筛选结果为空：{source_fbx_path}')
+    elif mesh_name:
         selected_meshes = [bpy.data.objects.get(mesh_name)]
         if selected_meshes[0] is None:
             raise RuntimeError(f'源 FBX 中未找到指定网格 {mesh_name}：{source_fbx_path}')
@@ -539,6 +555,31 @@ def export_skinned_character(
     for mesh_object in selected_meshes:
         mesh_object.data.materials.clear()
         mesh_object.data.materials.append(shared_material)
+
+    # 模块化蒙皮机甲/角色合批：先统一主 UV 通道名并剥离多余空 UV 槽，再合并为单 DrawCall SkinnedMesh
+    if merge_meshes and len(selected_meshes) > 1:
+        for mesh_object in selected_meshes:
+            uv_layers = mesh_object.data.uv_layers
+            while len(uv_layers) > 1:
+                uv_layers.remove(uv_layers[-1])
+            if len(uv_layers) == 1:
+                uv_layers[0].name = 'UVMap'
+
+        bpy.ops.object.select_all(action='DESELECT')
+        for mesh_object in selected_meshes:
+            mesh_object.select_set(True)
+        bpy.context.view_layer.objects.active = selected_meshes[0]
+        bpy.ops.object.join()
+        merged_mesh = bpy.context.view_layer.objects.active
+        merged_mesh.name = os.path.splitext(os.path.basename(output_glb_path))[0]
+        selected_meshes = [merged_mesh]
+
+        if len(merged_mesh.vertex_groups) > 0:
+            try:
+                bpy.ops.object.vertex_group_limit_total(group_select_mode='ALL', limit=4)
+                bpy.ops.object.vertex_group_normalize_all(group_select_mode='ALL', lock_active=False)
+            except RuntimeError:
+                pass
 
     has_animations = bool(animation_clips)
     if has_animations:
@@ -831,6 +872,8 @@ def execute_manifest_export(
             source_fbx_path=source_fbx,
             output_glb_path=output_glb,
             mesh_name=character_entry.get('meshName', ''),
+            mesh_names=character_entry.get('meshNames'),
+            merge_meshes=bool(character_entry.get('mergeMeshes', False)),
             animation_clips=resolved_clips,
             retarget_hips_location=character_entry.get('retargetHipsLocation', True),
             reference_tpose_fbx_path=reference_tpose_fbx,
