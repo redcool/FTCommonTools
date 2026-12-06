@@ -81,7 +81,10 @@ export function formatQaReportMarkdown(summaryReport) {
   if (summaryReport.bundle) {
     const b = summaryReport.bundle;
     lines.push('## 二、跨端发行包体检结果', '');
-    lines.push(`- **目标目录**：\`${b.bundleDirectory}\`（平台：\`${b.targetPlatform}\`）`);
+    if (b.autoDrilledDown) {
+      lines.push(`- **自动下钻**：检测到 \`shell-build-report.json\`，已由 \`${b.requestedDirectory}\` 自动下钻校验 \`${b.bundleDirectory}\``);
+    }
+    lines.push(`- **实际校验目录**：\`${b.bundleDirectory}\`（平台：\`${b.targetPlatform}\`）`);
     lines.push(`- **结论**：${b.passed ? '✅ PASS' : '❌ FAIL'}（文件数 ${b.fileCount}，校验引用 ${b.checkedReferenceCount} 处）`);
     for (const issue of b.issues || []) {
       lines.push(`- **[${issue.severity}]** \`${issue.category}\` · \`${issue.file}\`：${issue.detail}`);

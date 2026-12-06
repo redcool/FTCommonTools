@@ -101,7 +101,7 @@ function printUsage() {
       '  --memory-rounds <次数>  smoke 模式：连续刷新显存采样轮数（如 10）',
       '  --no-commercial         smoke 模式：开启无商业素材回退模拟（dev-server + CDP 拦截）',
       '  --chrome-bin <路径>     显式指定 Chrome / Edge 路径',
-      '  --dir <产物目录>        bundle 模式：指定 dist-web / Tauri / Capacitor 产物目录',
+      '  --dir <产物目录>        bundle 模式：指定 dist-web / 跨端壳父目录（含 shell-build-report.json 自动下钻，也可用 --target）',
       '  --platform <web|tauri|capacitor>  bundle 模式：平台标签',
       '  --report-json <文件>    导出 JSON 报告',
       '  --report-md <文件>      导出 Markdown 报告',

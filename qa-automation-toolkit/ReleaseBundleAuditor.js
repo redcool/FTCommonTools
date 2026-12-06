@@ -93,12 +93,54 @@ export function auditHtmlOfflineReferences(bundleRootDirectory, htmlRelativePath
 }
 
 /**
+ * 解析待体检的发行包目录：当传入跨端打包壳父目录（含 shell-build-report.json 且存在 dist-web/index.html）时，
+ * 自动下钻到 dist-web/ 执行体检，避免误传父目录触发 missing-entrypoint。
+ * @param {string} inputDirectory - 命令行或调用方传入的目录路径。
+ * @returns {{
+ *   requestedDirectory: string,
+ *   bundleDirectory: string,
+ *   autoDrilledDown: boolean,
+ *   drillDownReason: string
+ * }} 解析结果。
+ */
+export function resolveAuditedBundleDirectory(inputDirectory) {
+  const requestedDirectory = path.resolve(inputDirectory);
+  try {
+    if (fs.existsSync(requestedDirectory) && fs.statSync(requestedDirectory).isDirectory()) {
+      const rootIndexHtml = path.join(requestedDirectory, 'index.html');
+      const shellReportPath = path.join(requestedDirectory, 'shell-build-report.json');
+      const nestedDistWebDirectory = path.join(requestedDirectory, 'dist-web');
+      const nestedIndexHtml = path.join(nestedDistWebDirectory, 'index.html');
+      if (!fs.existsSync(rootIndexHtml) && fs.existsSync(shellReportPath) && fs.existsSync(nestedIndexHtml)) {
+        return {
+          requestedDirectory,
+          bundleDirectory: nestedDistWebDirectory,
+          autoDrilledDown: true,
+          drillDownReason: '检测到跨端壳构建报告 shell-build-report.json 与 dist-web/index.html，已自动下钻校验 dist-web/',
+        };
+      }
+    }
+  } catch {
+    // 忽略探测异常，回退按原目录处理
+  }
+  return {
+    requestedDirectory,
+    bundleDirectory: requestedDirectory,
+    autoDrilledDown: false,
+    drillDownReason: '',
+  };
+}
+
+/**
  * 扫描并体检跨端发行包目录（dist-web / Tauri / Capacitor webDir）。
  * @param {object} options - 体检配置。
- * @param {string} options.bundleDirectory - 待体检的构建产物目录。
+ * @param {string} options.bundleDirectory - 待体检的构建产物目录（支持传入含 shell-build-report.json 的跨端壳父目录自动下钻）。
  * @param {string} [options.targetPlatform] - 可选平台标签（web / tauri / capacitor）。
  * @returns {{
+ *   requestedDirectory: string,
  *   bundleDirectory: string,
+ *   autoDrilledDown: boolean,
+ *   drillDownReason: string,
  *   targetPlatform: string,
  *   exists: boolean,
  *   passed: boolean,
@@ -109,13 +151,17 @@ export function auditHtmlOfflineReferences(bundleRootDirectory, htmlRelativePath
  * }} 体检报告。
  */
 export function auditReleaseBundle(options) {
-  const bundleDirectory = path.resolve(options.bundleDirectory);
+  const resolved = resolveAuditedBundleDirectory(options.bundleDirectory);
+  const { requestedDirectory, bundleDirectory, autoDrilledDown, drillDownReason } = resolved;
   const targetPlatform = String(options.targetPlatform || 'web');
   const issues = [];
 
   if (!fs.existsSync(bundleDirectory) || !fs.statSync(bundleDirectory).isDirectory()) {
     return {
+      requestedDirectory,
       bundleDirectory,
+      autoDrilledDown,
+      drillDownReason,
       targetPlatform,
       exists: false,
       passed: false,
@@ -190,7 +236,10 @@ export function auditReleaseBundle(options) {
 
   const errorCount = issues.filter((item) => item.severity === 'ERROR').length;
   return {
+    requestedDirectory,
     bundleDirectory,
+    autoDrilledDown,
+    drillDownReason,
     targetPlatform,
     exists: true,
     passed: errorCount === 0,

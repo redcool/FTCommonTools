@@ -210,3 +210,37 @@ test('ReleaseBundleAuditor verifies offline assets and flags broken links, CDN, 
     fs.rmSync(bundleDir, { recursive: true, force: true });
   }
 });
+
+test('ReleaseBundleAuditor auto-drills into dist-web when given a cross-platform shell parent directory', () => {
+  const shellParentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-shell-parent-'));
+  try {
+    const distWebDir = path.join(shellParentDir, 'dist-web');
+    fs.mkdirSync(path.join(distWebDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(shellParentDir, 'shell-build-report.json'), JSON.stringify({ ok: true }), 'utf8');
+    fs.writeFileSync(path.join(distWebDir, 'src', 'main.js'), 'console.log("ok");\n', 'utf8');
+    fs.writeFileSync(
+      path.join(distWebDir, 'index.html'),
+      '<!doctype html><script type="module" src="./src/main.js"></script>',
+      'utf8'
+    );
+
+    const report = auditReleaseBundle({ bundleDirectory: shellParentDir, targetPlatform: 'tauri' });
+    assert.equal(report.passed, true);
+    assert.equal(report.autoDrilledDown, true);
+    assert.equal(report.requestedDirectory, path.resolve(shellParentDir));
+    assert.equal(report.bundleDirectory, path.resolve(distWebDir));
+    assert.equal(report.checkedReferenceCount, 1);
+
+    const md = formatQaReportMarkdown({
+      generatedAt: '2026-12-06T18:20:00Z',
+      command: 'bundle',
+      passed: true,
+      projects: [],
+      bundle: report,
+    });
+    assert.ok(md.includes('自动下钻'));
+    assert.ok(md.includes('dist-web'));
+  } finally {
+    fs.rmSync(shellParentDir, { recursive: true, force: true });
+  }
+});
