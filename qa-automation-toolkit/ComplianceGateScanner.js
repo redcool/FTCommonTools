@@ -30,7 +30,7 @@ export const RUNTIME_SOURCE_EXTENSIONS = Object.freeze([
 ]);
 
 export const REQUIRED_GITIGNORE_PATTERNS = Object.freeze([
-  { id: 'trash-dir', label: '.trash 目录忽略', matcher: /(^|\n)\s*\.trash\/?(\s|$)/i },
+  { id: 'trash-dir', label: '.trash 目录忽略', matcher: /(^|\n)\s*\/?\.trash\/?(\s|$)/i },
   { id: 'tmp-dir', label: 'tmp 临时目录忽略', matcher: /(^|\n)\s*\/?tmp\/?(\s|$)/i },
   {
     id: 'commercial-models',

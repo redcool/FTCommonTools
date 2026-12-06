@@ -99,6 +99,9 @@ test('scanRuntimeSourceText & auditGitignoreRules handle pure text checks cleanl
   assert.equal(clean.length, 0);
   const missing = auditGitignoreRules('', true);
   assert.equal(missing[0].category, 'missing-gitignore');
+  // 兼容带前导斜杠的 /.trash/ 与 /tmp/ 写法（零 WARN）
+  const leadingSlashClean = auditGitignoreRules('/.trash/\n/tmp/\nassets/models/\n', true);
+  assert.equal(leadingSlashClean.length, 0);
 });
 
 test('QaProbeProtocol normalizes metrics, detects monotonic GPU memory leak, and produces valid browser injection JS', () => {
