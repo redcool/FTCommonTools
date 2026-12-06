@@ -675,14 +675,21 @@ def export_static_mesh_asset(
     source_fbx_path,
     output_glb_path,
     merge_parts=False,
+    exclude_mesh_substrings=None,
     material_name='Mat_SharedAtlas',
     roughness=0.78,
     metallic=0.08,
 ):
-    """导出静态道具或武器 GLB（merge_parts=True 时合并子网格以便单 DrawCall 实例化渲染）。"""
+    """导出静态道具、建筑或武器 GLB（支持剔除封门/藤蔓子网格，merge_parts=True 时合并子网格以便单 DrawCall 实例化渲染）。"""
     os.makedirs(os.path.dirname(os.path.abspath(output_glb_path)), exist_ok=True)
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=source_fbx_path)
+
+    excluded_tokens = [str(token).lower() for token in (exclude_mesh_substrings or []) if str(token).strip()]
+    if excluded_tokens:
+        for obj in list(bpy.data.objects):
+            if obj.type == 'MESH' and any(token in obj.name.lower() for token in excluded_tokens):
+                bpy.data.objects.remove(obj, do_unlink=True)
 
     shared_material = create_placeholder_material(material_name, roughness, metallic)
     mesh_objects = [obj for obj in bpy.data.objects if obj.type == 'MESH']
@@ -913,6 +920,7 @@ def execute_manifest_export(
             source_fbx_path=source_fbx,
             output_glb_path=output_glb,
             merge_parts=bool(static_entry.get('mergeParts', False)),
+            exclude_mesh_substrings=static_entry.get('excludeMeshSubstrings'),
             material_name=static_entry.get('materialName', default_material_name),
             roughness=float(static_entry.get('roughness', default_roughness)),
             metallic=float(static_entry.get('metallic', default_metallic)),
