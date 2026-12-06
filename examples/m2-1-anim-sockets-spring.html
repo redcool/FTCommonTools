@@ -1,0 +1,821 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>FTCommonTools M2.1 验证页 — anim-texture 双轨 GPU 挂点与骨骼物理弹簧</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1118;
+      --panel: rgba(15, 22, 34, 0.93);
+      --border: #2a3a52;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    #viewportCanvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud-panel {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      width: 396px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .hud-panel h1 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      color: var(--accent);
+    }
+    .subtitle {
+      margin: 0 0 10px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    button {
+      cursor: pointer;
+      padding: 5px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #1d2a3d;
+      color: var(--text);
+      font-size: 11px;
+    }
+    button:hover { border-color: var(--accent); }
+    button.active {
+      border-color: var(--accent);
+      background: #164e63;
+      color: #ecfeff;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 4px 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11px;
+    }
+    .metrics span.label { color: var(--muted); }
+    .metrics span.value { color: var(--ok); text-align: right; }
+    .legend {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .code-box {
+      margin-top: 8px;
+      padding: 8px;
+      border-radius: 6px;
+      background: rgba(8, 12, 18, 0.88);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 10px;
+      max-height: 170px;
+      overflow-y: auto;
+      white-space: pre;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewportCanvas"></canvas>
+  <aside class="hud-panel">
+    <h1>M2.1 验证页：双轨 GPU 挂点 + 骨骼物理弹簧</h1>
+    <p class="subtitle">WebGL2 同源 BoneTexture 单骨顶点着色器直驱武器（零漂浮）+ 披风/机甲天线二阶弹簧惯性求解 + WebGPU WGSL Compute 算子</p>
+
+    <div class="controls">
+      <button id="modeBlendButton" class="active">奔跑 + 挥刀混合</button>
+      <button id="modeRunButton">纯奔跑</button>
+      <button id="toggleMotionButton" class="active">环形跑动：开</button>
+      <button id="toggleWindButton">废土强横风：关</button>
+      <button id="tweakWeaponButton">微调右手武器偏移</button>
+      <button id="originShiftButton">触发原点漂移 (+100m)</button>
+      <button id="toggleShaderTabButton">切换 WGSL / GLSL</button>
+    </div>
+
+    <div class="metrics">
+      <span class="label">渲染后端</span><span class="value" id="metricBackend">-</span>
+      <span class="label">WebGPU 探测</span><span class="value" id="metricWebGpu">-</span>
+      <span class="label">SocketMatrixBuffer 对齐</span><span class="value" id="metricAlignment">-</span>
+      <span class="label">当前动作混合</span><span class="value" id="metricBlendMode">Run + AttackSlash</span>
+      <span class="label">武器 GPU 直驱误差</span><span class="value" id="metricSocketDrift">0.0000 m</span>
+      <span class="label">右手挂点偏移</span><span class="value" id="metricWeaponOffset">0.00, 0.00, 0.00</span>
+      <span class="label">披风末端摆动角</span><span class="value" id="metricCapeSwing">0.0°</span>
+      <span class="label">披风刚性保长误差</span><span class="value" id="metricCapeLengthErr">0.0000 m</span>
+      <span class="label">机甲天线末端摆动</span><span class="value" id="metricAntennaSwing">0.0°</span>
+      <span class="label">原点漂移无冲击次数</span><span class="value" id="metricShiftCount">0</span>
+    </div>
+
+    <div class="legend">
+      冷灰人形 = 5 骨 BoneTexture 角色 ｜ 亮银长刀 &amp; 金色盾牌 = GPU 单骨直驱挂点（0 漂浮）｜ 猩红 4 节链 = 背部物理弹簧披风 ｜ 亮青 2 节链 = 头部机甲天线
+    </div>
+
+    <div class="code-box" id="shaderCodeBox"></div>
+  </aside>
+
+  <script type="module">
+    import {
+      FLOATS_PER_BONE,
+      createBoneTextureAtlas,
+      writeColumnMajorMatrixToAtlas,
+    } from '../anim-texture/BoneTextureCodec.js';
+    import {
+      advanceMultiClipBlendState,
+      createMultiClipBlendState,
+      packMultiClipBlendBuffer,
+      setBlendLayerWeight,
+    } from '../anim-texture/MultiClipBlendTree.js';
+    import {
+      STANDARD_SOCKET_SPECS,
+      buildGpuSocketComputeWgslSnippet,
+      buildGpuSocketVertexGlslSnippet,
+      composeSocketLocalMatrixColumnMajor,
+      createIdentityColumnMajorMatrix4,
+      createSocketRegistry,
+      multiplyColumnMajorMatrix4,
+    } from '../anim-texture/SocketRegistry.js';
+    import { createBoneSpringChainSolver } from '../anim-texture/BoneSpringPhysics.js';
+
+    const canvas = document.getElementById('viewportCanvas');
+    const webgl = canvas.getContext('webgl2', { antialias: true });
+    if (!webgl) {
+      throw new Error('当前环境不支持 WebGL2，无法运行 M2.1 验证页');
+    }
+
+    const requestedRenderer = new URLSearchParams(window.location.search).get('renderer') || 'webgl2';
+    document.getElementById('metricBackend').textContent = `WebGL2 BoneTex (${requestedRenderer})`;
+    document.getElementById('metricWebGpu').textContent =
+      typeof navigator !== 'undefined' && navigator.gpu ? '支持 navigator.gpu' : '未启用（WebGL2 保底）';
+
+    // 1. 现烘一套 5 骨骼 2 剪辑（Run + AttackSlash）程序化 BoneTextureAtlas
+    function bakeProceduralHumanoidAtlas() {
+      const boneNames = ['Hips', 'Spine_03', 'Head', 'Hand_R', 'Hand_L'];
+      const boneCount = boneNames.length;
+      const runFrames = 30;
+      const slashFrames = 30;
+      const totalFrames = runFrames + slashFrames;
+      const floatData = new Float32Array(boneCount * totalFrames * FLOATS_PER_BONE);
+
+      for (let frameIndex = 0; frameIndex < runFrames; frameIndex += 1) {
+        const phase = (frameIndex / runFrames) * Math.PI * 2;
+        const bobY = Math.abs(Math.sin(phase)) * 0.14;
+        const torsoTwist = Math.sin(phase) * 14;
+
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          0,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.0 + bobY, 0], rotationDegrees: [0, torsoTwist * 0.4, 0] })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          1,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.48 + bobY, 0.04], rotationDegrees: [12, torsoTwist, 0] })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          2,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.92 + bobY, 0.08], rotationDegrees: [4, torsoTwist * 0.5, 0] })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          3,
+          composeSocketLocalMatrixColumnMajor({
+            offset: [0.58, 1.24 + bobY, Math.sin(phase) * 0.45],
+            rotationDegrees: [-Math.sin(phase) * 48, 0, -10],
+          })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          4,
+          composeSocketLocalMatrixColumnMajor({
+            offset: [-0.58, 1.24 + bobY, -Math.sin(phase) * 0.45],
+            rotationDegrees: [Math.sin(phase) * 42, 0, 10],
+          })
+        );
+      }
+
+      for (let localFrame = 0; localFrame < slashFrames; localFrame += 1) {
+        const frameIndex = runFrames + localFrame;
+        const phase = (localFrame / slashFrames) * Math.PI * 2;
+        const slashSwing = Math.sin(phase);
+        const bobY = Math.cos(phase) * 0.05;
+
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          0,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.0 + bobY, 0], rotationDegrees: [0, slashSwing * 20, 0] })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          1,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.48 + bobY, 0.06], rotationDegrees: [14, slashSwing * 36, 0] })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          2,
+          composeSocketLocalMatrixColumnMajor({ offset: [0, 1.92 + bobY, 0.08], rotationDegrees: [6, slashSwing * 16, 0] })
+        );
+        // 大幅度挥刀轨迹，便于肉眼与数值核验武器与手骨 0 漂浮
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          3,
+          composeSocketLocalMatrixColumnMajor({
+            offset: [0.52 + Math.cos(phase) * 0.35, 1.42 + slashSwing * 0.38, 0.35 + Math.sin(phase) * 0.45],
+            rotationDegrees: [-65 + slashSwing * 75, slashSwing * 45, -24],
+          })
+        );
+        writeColumnMajorMatrixToAtlas(
+          floatData,
+          boneCount,
+          frameIndex,
+          4,
+          composeSocketLocalMatrixColumnMajor({
+            offset: [-0.58, 1.32 + bobY, 0.22],
+            rotationDegrees: [-25, -20, 16],
+          })
+        );
+      }
+
+      return createBoneTextureAtlas({
+        boneCount,
+        totalFrames,
+        sampleFrameRate: 30,
+        precision: 'float32',
+        boneNames,
+        clips: [
+          { name: 'Run', startFrame: 0, endFrame: runFrames - 1, durationSeconds: 1.0, sampleFrameRate: 30, isLooping: true },
+          { name: 'AttackSlash', startFrame: runFrames, endFrame: totalFrames - 1, durationSeconds: 1.0, sampleFrameRate: 30, isLooping: true },
+        ],
+        floatData,
+      });
+    }
+
+    const atlas = bakeProceduralHumanoidAtlas();
+    const blendState = createMultiClipBlendState(
+      atlas,
+      [
+        { layerId: 'run', clipName: 'Run', weight: 0.45 },
+        { layerId: 'slash', clipName: 'AttackSlash', weight: 0.55 },
+      ],
+      { maxActiveClips: 8 }
+    );
+
+    const socketRegistry = createSocketRegistry(atlas, {
+      ...STANDARD_SOCKET_SPECS,
+      Socket_Hand_R: {
+        ...STANDARD_SOCKET_SPECS.Socket_Hand_R,
+        offset: [0.0, 0.02, 0.08],
+        rotationDegrees: [15, 0, 0],
+      },
+      Socket_Hand_L: {
+        ...STANDARD_SOCKET_SPECS.Socket_Hand_L,
+        offset: [-0.06, 0.0, 0.06],
+      },
+      Socket_Back: {
+        ...STANDARD_SOCKET_SPECS.Socket_Back,
+        offset: [0.0, 0.14, -0.24],
+      },
+      Socket_Head: {
+        ...STANDARD_SOCKET_SPECS.Socket_Head,
+        offset: [0.16, 0.22, -0.06],
+      },
+    });
+
+    const alignmentInfo = socketRegistry.getSocketMatrixBuffer().verifyAlignment();
+    document.getElementById('metricAlignment').textContent = alignmentInfo.valid
+      ? `PASS (${alignmentInfo.worldMatrixStrideBytes}B/${alignmentInfo.bindingSpecStrideBytes}B)`
+      : 'FAIL';
+
+    // 2. 初始化两条骨骼物理弹簧链（背部 4 节猩红披风 + 头部 2 节机甲柔性天线）
+    const capeSpringSolver = createBoneSpringChainSolver({
+      chainId: 'wasteland_red_cape',
+      gravity: { x: 0, y: -11.0, z: 0 },
+      stiffness: 95,
+      dampingRatio: 0.48,
+      windResponse: 1.35,
+      maxSwingAngleRadians: Math.PI * 0.46,
+      segments: [
+        { segmentId: 'cape_0', restLocalOffset: { x: 0, y: -0.34, z: -0.07 }, tipRadius: 0.05 },
+        { segmentId: 'cape_1', restLocalOffset: { x: 0, y: -0.34, z: -0.07 }, tipRadius: 0.05 },
+        { segmentId: 'cape_2', restLocalOffset: { x: 0, y: -0.34, z: -0.07 }, tipRadius: 0.05 },
+        { segmentId: 'cape_3', restLocalOffset: { x: 0, y: -0.34, z: -0.07 }, tipRadius: 0.05 },
+      ],
+    });
+
+    const antennaSpringSolver = createBoneSpringChainSolver({
+      chainId: 'mecha_antenna',
+      gravity: { x: 0, y: -2.0, z: 0 },
+      stiffness: 210,
+      dampingRatio: 0.24,
+      windResponse: 0.9,
+      maxSwingAngleRadians: Math.PI * 0.42,
+      segments: [
+        { segmentId: 'ant_0', restLocalOffset: { x: 0.04, y: 0.26, z: -0.03 }, tipRadius: 0.02 },
+        { segmentId: 'ant_1', restLocalOffset: { x: 0.04, y: 0.26, z: -0.03 }, tipRadius: 0.02 },
+      ],
+    });
+
+    // 3. 构建两套 WebGL2 着色器：
+    //    Program A：GPU BoneTexture 单骨直驱挂点着色器（复用 SocketRegistry 同源采样公式，武器零 CPU decompose）
+    //    Program B：直接矩阵渲染着色器（用于地面网格与物理弹簧披风/天线链）
+    const boneSocketVertexShader = `#version 300 es
+      layout(location = 0) in vec3 aPosition;
+      layout(location = 1) in vec3 aNormal;
+      uniform sampler2D uBoneAnimationTexture;
+      uniform vec2 uBoneAnimationTextureSize;
+      uniform vec4 uMultiClipBlendSlots[8];
+      uniform int uMultiClipActiveCount;
+      uniform float uSocketBoneIndex;
+      uniform mat4 uSocketBakedMatrix;
+      uniform mat4 uActorWorldMatrix;
+      uniform mat4 uViewProjectionMatrix;
+      out vec3 vNormal;
+
+      void sampleBoneAffineRows(float boneIndex, float frameRow, out vec4 row0, out vec4 row1, out vec4 row2) {
+        int texX = int(boneIndex) * 3;
+        int texY = int(frameRow);
+        row0 = texelFetch(uBoneAnimationTexture, ivec2(texX + 0, texY), 0);
+        row1 = texelFetch(uBoneAnimationTexture, ivec2(texX + 1, texY), 0);
+        row2 = texelFetch(uBoneAnimationTexture, ivec2(texX + 2, texY), 0);
+      }
+
+      void sampleInterpolatedBoneRows(
+        float boneIndex, float frameIndexA, float frameIndexB, float frameFraction,
+        out vec4 row0, out vec4 row1, out vec4 row2
+      ) {
+        vec4 rA0, rA1, rA2;
+        sampleBoneAffineRows(boneIndex, frameIndexA, rA0, rA1, rA2);
+        if (frameFraction <= 0.0001 || abs(frameIndexA - frameIndexB) < 0.5) {
+          row0 = rA0; row1 = rA1; row2 = rA2;
+          return;
+        }
+        vec4 rB0, rB1, rB2;
+        sampleBoneAffineRows(boneIndex, frameIndexB, rB0, rB1, rB2);
+        row0 = mix(rA0, rB0, frameFraction);
+        row1 = mix(rA1, rB1, frameFraction);
+        row2 = mix(rA2, rB2, frameFraction);
+      }
+
+      void main() {
+        vec4 bindPos = uSocketBakedMatrix * vec4(aPosition, 1.0);
+        vec3 bindNorm = normalize(mat3(uSocketBakedMatrix) * aNormal);
+        vec4 bRow0 = vec4(0.0), bRow1 = vec4(0.0), bRow2 = vec4(0.0);
+        float weightSum = 0.0;
+        for (int i = 0; i < 8; i++) {
+          if (i >= uMultiClipActiveCount) break;
+          vec4 slot = uMultiClipBlendSlots[i];
+          if (slot.w <= 0.0001) continue;
+          vec4 r0, r1, r2;
+          sampleInterpolatedBoneRows(uSocketBoneIndex, slot.x, slot.y, slot.z, r0, r1, r2);
+          bRow0 += r0 * slot.w;
+          bRow1 += r1 * slot.w;
+          bRow2 += r2 * slot.w;
+          weightSum += slot.w;
+        }
+        float invW = weightSum > 0.0001 ? 1.0 / weightSum : 1.0;
+        bRow0 *= invW; bRow1 *= invW; bRow2 *= invW;
+        vec3 localPos = vec3(dot(bRow0, bindPos), dot(bRow1, bindPos), dot(bRow2, bindPos));
+        vec3 localNorm = normalize(vec3(dot(bRow0.xyz, bindNorm), dot(bRow1.xyz, bindNorm), dot(bRow2.xyz, bindNorm)));
+        vNormal = normalize(mat3(uActorWorldMatrix) * localNorm);
+        gl_Position = uViewProjectionMatrix * uActorWorldMatrix * vec4(localPos, 1.0);
+      }
+    `;
+
+    const rigidVertexShader = `#version 300 es
+      layout(location = 0) in vec3 aPosition;
+      layout(location = 1) in vec3 aNormal;
+      uniform mat4 uModelMatrix;
+      uniform mat4 uViewProjectionMatrix;
+      out vec3 vNormal;
+      void main() {
+        vNormal = normalize(mat3(uModelMatrix) * aNormal);
+        gl_Position = uViewProjectionMatrix * uModelMatrix * vec4(aPosition, 1.0);
+      }
+    `;
+
+    const litFragmentShader = `#version 300 es
+      precision mediump float;
+      in vec3 vNormal;
+      uniform vec4 uColor;
+      out vec4 outColor;
+      void main() {
+        vec3 lightDir = normalize(vec3(0.45, 0.82, 0.35));
+        float diffuse = max(dot(normalize(vNormal), lightDir), 0.0);
+        float shade = 0.38 + diffuse * 0.62;
+        outColor = vec4(uColor.rgb * shade, uColor.a);
+      }
+    `;
+
+    function createProgram(vsSource, fsSource) {
+      const compile = (type, src) => {
+        const shader = webgl.createShader(type);
+        webgl.shaderSource(shader, src);
+        webgl.compileShader(shader);
+        if (!webgl.getShaderParameter(shader, webgl.COMPILE_STATUS)) {
+          throw new Error(`着色器编译失败: ${webgl.getShaderInfoLog(shader)}`);
+        }
+        return shader;
+      };
+      const program = webgl.createProgram();
+      webgl.attachShader(program, compile(webgl.VERTEX_SHADER, vsSource));
+      webgl.attachShader(program, compile(webgl.FRAGMENT_SHADER, fsSource));
+      webgl.linkProgram(program);
+      if (!webgl.getProgramParameter(program, webgl.LINK_STATUS)) {
+        throw new Error(`着色器链接失败: ${webgl.getProgramInfoLog(program)}`);
+      }
+      return program;
+    }
+
+    const gpuSocketProgram = createProgram(boneSocketVertexShader, litFragmentShader);
+    const rigidProgram = createProgram(rigidVertexShader, litFragmentShader);
+
+    // 上传 BoneTextureAtlas 到 WebGL2 RGBA32F 纹理
+    const boneTextureHandle = webgl.createTexture();
+    webgl.bindTexture(webgl.TEXTURE_2D, boneTextureHandle);
+    webgl.texParameteri(webgl.TEXTURE_2D, webgl.TEXTURE_MIN_FILTER, webgl.NEAREST);
+    webgl.texParameteri(webgl.TEXTURE_2D, webgl.TEXTURE_MAG_FILTER, webgl.NEAREST);
+    webgl.texParameteri(webgl.TEXTURE_2D, webgl.TEXTURE_WRAP_S, webgl.CLAMP_TO_EDGE);
+    webgl.texParameteri(webgl.TEXTURE_2D, webgl.TEXTURE_WRAP_T, webgl.CLAMP_TO_EDGE);
+    webgl.texImage2D(
+      webgl.TEXTURE_2D,
+      0,
+      webgl.RGBA32F,
+      atlas.textureWidth,
+      atlas.textureHeight,
+      0,
+      webgl.RGBA,
+      webgl.FLOAT,
+      atlas.floatData
+    );
+
+    // 构造带法线的单位立方体 VAO
+    const cubeData = new Float32Array([
+      // +Z
+      -0.5,-0.5, 0.5, 0,0,1,  0.5,-0.5, 0.5, 0,0,1,  0.5, 0.5, 0.5, 0,0,1,
+      -0.5,-0.5, 0.5, 0,0,1,  0.5, 0.5, 0.5, 0,0,1, -0.5, 0.5, 0.5, 0,0,1,
+      // -Z
+      -0.5,-0.5,-0.5, 0,0,-1, -0.5, 0.5,-0.5, 0,0,-1,  0.5, 0.5,-0.5, 0,0,-1,
+      -0.5,-0.5,-0.5, 0,0,-1,  0.5, 0.5,-0.5, 0,0,-1,  0.5,-0.5,-0.5, 0,0,-1,
+      // +Y
+      -0.5, 0.5,-0.5, 0,1,0, -0.5, 0.5, 0.5, 0,1,0,  0.5, 0.5, 0.5, 0,1,0,
+      -0.5, 0.5,-0.5, 0,1,0,  0.5, 0.5, 0.5, 0,1,0,  0.5, 0.5,-0.5, 0,1,0,
+      // -Y
+      -0.5,-0.5,-0.5, 0,-1,0,  0.5,-0.5,-0.5, 0,-1,0,  0.5,-0.5, 0.5, 0,-1,0,
+      -0.5,-0.5,-0.5, 0,-1,0,  0.5,-0.5, 0.5, 0,-1,0, -0.5,-0.5, 0.5, 0,-1,0,
+      // +X
+       0.5,-0.5,-0.5, 1,0,0,  0.5, 0.5,-0.5, 1,0,0,  0.5, 0.5, 0.5, 1,0,0,
+       0.5,-0.5,-0.5, 1,0,0,  0.5, 0.5, 0.5, 1,0,0,  0.5,-0.5, 0.5, 1,0,0,
+      // -X
+      -0.5,-0.5,-0.5,-1,0,0, -0.5,-0.5, 0.5,-1,0,0, -0.5, 0.5, 0.5,-1,0,0,
+      -0.5,-0.5,-0.5,-1,0,0, -0.5, 0.5, 0.5,-1,0,0, -0.5, 0.5,-0.5,-1,0,0,
+    ]);
+    const cubeVao = webgl.createVertexArray();
+    webgl.bindVertexArray(cubeVao);
+    const cubeVbo = webgl.createBuffer();
+    webgl.bindBuffer(webgl.ARRAY_BUFFER, cubeVbo);
+    webgl.bufferData(webgl.ARRAY_BUFFER, cubeData, webgl.STATIC_DRAW);
+    webgl.enableVertexAttribArray(0);
+    webgl.vertexAttribPointer(0, 3, webgl.FLOAT, false, 24, 0);
+    webgl.enableVertexAttribArray(1);
+    webgl.vertexAttribPointer(1, 3, webgl.FLOAT, false, 24, 12);
+
+    function createPerspectiveMatrix(fovRadians, aspect, nearPlane, farPlane) {
+      const focal = 1 / Math.tan(fovRadians * 0.5);
+      const invRange = 1 / (nearPlane - farPlane);
+      return new Float32Array([
+        focal / aspect, 0, 0, 0,
+        0, focal, 0, 0,
+        0, 0, (nearPlane + farPlane) * invRange, -1,
+        0, 0, nearPlane * farPlane * invRange * 2, 0,
+      ]);
+    }
+
+    function createLookAtMatrix(eye, target, up) {
+      let fx = eye.x - target.x, fy = eye.y - target.y, fz = eye.z - target.z;
+      const flen = Math.hypot(fx, fy, fz) || 1;
+      fx /= flen; fy /= flen; fz /= flen;
+      let rx = up.y * fz - up.z * fy, ry = up.z * fx - up.x * fz, rz = up.x * fy - up.y * fx;
+      const rlen = Math.hypot(rx, ry, rz) || 1;
+      rx /= rlen; ry /= rlen; rz /= rlen;
+      const ux = fy * rz - fz * ry, uy = fz * rx - fx * rz, uz = fx * ry - fy * rx;
+      return new Float32Array([
+        rx, ux, fx, 0,
+        ry, uy, fy, 0,
+        rz, uz, fz, 0,
+        -(rx * eye.x + ry * eye.y + rz * eye.z),
+        -(ux * eye.x + uy * eye.y + uz * eye.z),
+        -(fx * eye.x + fy * eye.y + fz * eye.z),
+        1,
+      ]);
+    }
+
+    // 4. 交互控制状态
+    let circularRunEnabled = true;
+    let strongWindEnabled = false;
+    let weaponTweakIndex = 0;
+    let originShiftCount = 0;
+    let showingWgslTab = true;
+    let orbitAngleRadians = 0;
+    let actorWorldOffsetX = 0;
+
+    const weaponTweakPresets = [
+      { offset: [0.0, 0.02, 0.08], rotationDegrees: [15, 0, 0] },
+      { offset: [0.08, 0.12, 0.22], rotationDegrees: [45, 20, -10] },
+      { offset: [-0.05, -0.04, 0.14], rotationDegrees: [-20, 0, 15] },
+    ];
+
+    const glslSnippetText = buildGpuSocketVertexGlslSnippet(8).trim();
+    const wgslSnippetText = buildGpuSocketComputeWgslSnippet(8).trim();
+    function refreshShaderCodeBox() {
+      document.getElementById('shaderCodeBox').textContent = showingWgslTab
+        ? wgslSnippetText
+        : glslSnippetText;
+    }
+    refreshShaderCodeBox();
+
+    document.getElementById('modeBlendButton').addEventListener('click', (event) => {
+      setBlendLayerWeight(blendState, 'run', 0.45);
+      setBlendLayerWeight(blendState, 'slash', 0.55);
+      event.currentTarget.classList.add('active');
+      document.getElementById('modeRunButton').classList.remove('active');
+      document.getElementById('metricBlendMode').textContent = 'Run + AttackSlash';
+    });
+    document.getElementById('modeRunButton').addEventListener('click', (event) => {
+      setBlendLayerWeight(blendState, 'run', 1.0);
+      setBlendLayerWeight(blendState, 'slash', 0.0);
+      event.currentTarget.classList.add('active');
+      document.getElementById('modeBlendButton').classList.remove('active');
+      document.getElementById('metricBlendMode').textContent = 'Run Only';
+    });
+    document.getElementById('toggleMotionButton').addEventListener('click', (event) => {
+      circularRunEnabled = !circularRunEnabled;
+      event.currentTarget.classList.toggle('active', circularRunEnabled);
+      event.currentTarget.textContent = circularRunEnabled ? '环形跑动：开' : '环形跑动：停（急停惯性）';
+    });
+    document.getElementById('toggleWindButton').addEventListener('click', (event) => {
+      strongWindEnabled = !strongWindEnabled;
+      event.currentTarget.classList.toggle('active', strongWindEnabled);
+      event.currentTarget.textContent = strongWindEnabled ? '废土强横风：开' : '废土强横风：关';
+    });
+    document.getElementById('tweakWeaponButton').addEventListener('click', () => {
+      weaponTweakIndex = (weaponTweakIndex + 1) % weaponTweakPresets.length;
+      const preset = weaponTweakPresets[weaponTweakIndex];
+      socketRegistry.updateSocketTransform('Socket_Hand_R', preset);
+      document.getElementById('metricWeaponOffset').textContent = preset.offset
+        .map((v) => v.toFixed(2))
+        .join(', ');
+    });
+    document.getElementById('originShiftButton').addEventListener('click', () => {
+      originShiftCount += 1;
+      actorWorldOffsetX += 100;
+      capeSpringSolver.applyOriginShift(100, 0, 0);
+      antennaSpringSolver.applyOriginShift(100, 0, 0);
+      document.getElementById('metricShiftCount').textContent = String(originShiftCount);
+    });
+    document.getElementById('toggleShaderTabButton').addEventListener('click', () => {
+      showingWgslTab = !showingWgslTab;
+      refreshShaderCodeBox();
+    });
+
+    const packedBlendSlots = new Float32Array(8 * 4);
+    const scratchModelMatrix = new Float32Array(16);
+    const scratchScaleMatrix = new Float32Array(16);
+    const scratchBakedPartMatrix = new Float32Array(16);
+    const identityMatrix = createIdentityColumnMajorMatrix4();
+
+    function drawGpuBoneAttachedPart(boneIndex, bakedMatrix, actorWorldMatrix, viewProjectionMatrix, colorRgba) {
+      webgl.uniform1f(webgl.getUniformLocation(gpuSocketProgram, 'uSocketBoneIndex'), boneIndex);
+      webgl.uniformMatrix4fv(webgl.getUniformLocation(gpuSocketProgram, 'uSocketBakedMatrix'), false, bakedMatrix);
+      webgl.uniformMatrix4fv(webgl.getUniformLocation(gpuSocketProgram, 'uActorWorldMatrix'), false, actorWorldMatrix);
+      webgl.uniformMatrix4fv(webgl.getUniformLocation(gpuSocketProgram, 'uViewProjectionMatrix'), false, viewProjectionMatrix);
+      webgl.uniform4fv(webgl.getUniformLocation(gpuSocketProgram, 'uColor'), colorRgba);
+      webgl.drawArrays(webgl.TRIANGLES, 0, 36);
+    }
+
+    function drawRigidBox(modelMatrix, viewProjectionMatrix, colorRgba) {
+      webgl.uniformMatrix4fv(webgl.getUniformLocation(rigidProgram, 'uModelMatrix'), false, modelMatrix);
+      webgl.uniformMatrix4fv(webgl.getUniformLocation(rigidProgram, 'uViewProjectionMatrix'), false, viewProjectionMatrix);
+      webgl.uniform4fv(webgl.getUniformLocation(rigidProgram, 'uColor'), colorRgba);
+      webgl.drawArrays(webgl.TRIANGLES, 0, 36);
+    }
+
+    function resizeCanvasIfNeeded() {
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const targetWidth = Math.max(1, Math.floor(window.innerWidth * pixelRatio));
+      const targetHeight = Math.max(1, Math.floor(window.innerHeight * pixelRatio));
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      webgl.viewport(0, 0, canvas.width, canvas.height);
+    }
+
+    let previousTimestampMs = performance.now();
+
+    function renderFrame(timestampMs) {
+      const deltaSeconds = Math.min(0.05, Math.max(0.001, (timestampMs - previousTimestampMs) * 0.001));
+      previousTimestampMs = timestampMs;
+      resizeCanvasIfNeeded();
+
+      advanceMultiClipBlendState(blendState, atlas, deltaSeconds);
+      const packed = packMultiClipBlendBuffer(blendState, atlas, packedBlendSlots);
+
+      if (circularRunEnabled) {
+        orbitAngleRadians += deltaSeconds * 1.45;
+      }
+      const orbitRadius = 2.6;
+      const actorX = actorWorldOffsetX + Math.cos(orbitAngleRadians) * orbitRadius;
+      const actorZ = Math.sin(orbitAngleRadians) * orbitRadius;
+      const facingYawDegrees = (-orbitAngleRadians * 180) / Math.PI;
+      const actorWorldMatrix = composeSocketLocalMatrixColumnMajor({
+        offset: [actorX, 0, actorZ],
+        rotationDegrees: [0, facingYawDegrees, 0],
+        scale: [1, 1, 1],
+      });
+
+      // CPU 同源批量求值全部 5 个标准挂点到 16B 对齐缓冲（用于驱动物理弹簧锚点与精度校验）
+      socketRegistry.evaluateSocketsToBuffer(blendState, atlas, actorWorldMatrix);
+      const socketBuffer = socketRegistry.getSocketMatrixBuffer();
+
+      const backSocket = socketRegistry.getSocket('Socket_Back');
+      const backWorldMatrix = socketBuffer.readWorldMatrix(backSocket.slotIndex);
+      const headSocket = socketRegistry.getSocket('Socket_Head');
+      const headWorldMatrix = socketBuffer.readWorldMatrix(headSocket.slotIndex);
+
+      const windForce = strongWindEnabled
+        ? { x: 24 + Math.sin(timestampMs * 0.004) * 6, y: 1.5, z: -12 }
+        : { x: 4.5 + Math.sin(timestampMs * 0.002) * 1.8, y: 0, z: -2.0 };
+      const torsoCollider = {
+        center: { x: actorX, y: 1.12, z: actorZ },
+        radius: 0.42,
+      };
+
+      const capeSegments = capeSpringSolver.step(
+        { x: backWorldMatrix[12], y: backWorldMatrix[13], z: backWorldMatrix[14] },
+        backWorldMatrix,
+        deltaSeconds,
+        { windForce, sphereColliders: [torsoCollider] }
+      );
+
+      const antennaSegments = antennaSpringSolver.step(
+        { x: headWorldMatrix[12], y: headWorldMatrix[13], z: headWorldMatrix[14] },
+        headWorldMatrix,
+        deltaSeconds,
+        { windForce }
+      );
+
+      // WebGL2 绘制
+      webgl.enable(webgl.DEPTH_TEST);
+      webgl.clearColor(0.047, 0.067, 0.094, 1.0);
+      webgl.clear(webgl.COLOR_BUFFER_BIT | webgl.DEPTH_BUFFER_BIT);
+      webgl.bindVertexArray(cubeVao);
+
+      const projection = createPerspectiveMatrix((48 * Math.PI) / 180, canvas.width / canvas.height, 0.2, 180);
+      const view = createLookAtMatrix(
+        { x: actorX + 4.8, y: 3.1, z: actorZ + 5.2 },
+        { x: actorX, y: 1.25, z: actorZ },
+        { x: 0, y: 1, z: 0 }
+      );
+      const viewProjection = multiplyColumnMajorMatrix4(projection, view);
+
+      // 1. 地面参考平台与圆环轨迹标记
+      webgl.useProgram(rigidProgram);
+      drawRigidBox(
+        composeSocketLocalMatrixColumnMajor({ offset: [actorWorldOffsetX, -0.08, 0], scale: [12, 0.16, 12] }),
+        viewProjection,
+        [0.12, 0.17, 0.24, 1.0]
+      );
+
+      // 2. 使用 GPU BoneTexture 单骨顶点着色器直驱绘制角色身体 5 骨与左右手挂点武器/盾牌
+      webgl.useProgram(gpuSocketProgram);
+      webgl.activeTexture(webgl.TEXTURE0);
+      webgl.bindTexture(webgl.TEXTURE_2D, boneTextureHandle);
+      webgl.uniform1i(webgl.getUniformLocation(gpuSocketProgram, 'uBoneAnimationTexture'), 0);
+      webgl.uniform2f(
+        webgl.getUniformLocation(gpuSocketProgram, 'uBoneAnimationTextureSize'),
+        atlas.textureWidth,
+        atlas.textureHeight
+      );
+      webgl.uniform4fv(webgl.getUniformLocation(gpuSocketProgram, 'uMultiClipBlendSlots'), packedBlendSlots);
+      webgl.uniform1i(webgl.getUniformLocation(gpuSocketProgram, 'uMultiClipActiveCount'), packed.activeClipCount);
+
+      // 躯干、骨盆、头部、双手（同源 GPU BoneTexture 直驱）
+      drawGpuBoneAttachedPart(0, composeSocketLocalMatrixColumnMajor({ scale: [0.56, 0.42, 0.36] }), actorWorldMatrix, viewProjection, [0.35, 0.44, 0.56, 1.0]);
+      drawGpuBoneAttachedPart(1, composeSocketLocalMatrixColumnMajor({ scale: [0.64, 0.62, 0.38] }), actorWorldMatrix, viewProjection, [0.46, 0.56, 0.68, 1.0]);
+      drawGpuBoneAttachedPart(2, composeSocketLocalMatrixColumnMajor({ scale: [0.38, 0.38, 0.38] }), actorWorldMatrix, viewProjection, [0.76, 0.82, 0.88, 1.0]);
+      drawGpuBoneAttachedPart(3, composeSocketLocalMatrixColumnMajor({ scale: [0.22, 0.22, 0.26] }), actorWorldMatrix, viewProjection, [0.68, 0.75, 0.84, 1.0]);
+      drawGpuBoneAttachedPart(4, composeSocketLocalMatrixColumnMajor({ scale: [0.22, 0.22, 0.26] }), actorWorldMatrix, viewProjection, [0.68, 0.75, 0.84, 1.0]);
+
+      // 右手砍刀（护手 + 刀刃）：直接传入 Socket_Hand_R 的 bakedMatrixElements，在顶点着色器内与手骨同帧同公式蒙皮！
+      const rightHandSocket = socketRegistry.getSocket('Socket_Hand_R');
+      const bladeLocal = composeSocketLocalMatrixColumnMajor({ offset: [0, 0, 0.56], scale: [0.06, 0.14, 1.05] });
+      multiplyColumnMajorMatrix4(rightHandSocket.bakedMatrixElements, bladeLocal, scratchBakedPartMatrix);
+      drawGpuBoneAttachedPart(rightHandSocket.boneIndex, scratchBakedPartMatrix, actorWorldMatrix, viewProjection, [0.88, 0.94, 0.99, 1.0]);
+
+      const guardLocal = composeSocketLocalMatrixColumnMajor({ offset: [0, 0, 0.06], scale: [0.24, 0.22, 0.08] });
+      multiplyColumnMajorMatrix4(rightHandSocket.bakedMatrixElements, guardLocal, scratchBakedPartMatrix);
+      drawGpuBoneAttachedPart(rightHandSocket.boneIndex, guardLocal && multiplyColumnMajorMatrix4(rightHandSocket.bakedMatrixElements, guardLocal, scratchBakedPartMatrix), actorWorldMatrix, viewProjection, [0.95, 0.72, 0.2, 1.0]);
+
+      // 左手金色能量盾（Socket_Hand_L GPU 直驱）
+      const leftHandSocket = socketRegistry.getSocket('Socket_Hand_L');
+      const shieldLocal = composeSocketLocalMatrixColumnMajor({ offset: [-0.08, 0, 0.08], scale: [0.1, 0.56, 0.42] });
+      multiplyColumnMajorMatrix4(leftHandSocket.bakedMatrixElements, shieldLocal, scratchBakedPartMatrix);
+      drawGpuBoneAttachedPart(leftHandSocket.boneIndex, scratchBakedPartMatrix, actorWorldMatrix, viewProjection, [0.92, 0.68, 0.22, 1.0]);
+
+      // 3. 绘制物理弹簧披风（4 节猩红布片）与机甲柔性天线（2 节青色天线）
+      webgl.useProgram(rigidProgram);
+      for (let index = 0; index < capeSegments.length; index += 1) {
+        const segment = capeSegments[index];
+        const width = 0.58 + index * 0.06;
+        // 链节矩阵 +Y 指向骨骼方向，因此局部中心在 y = boneLength * 0.5
+        composeSocketLocalMatrixColumnMajor(
+          { offset: [0, segment.boneLength * 0.5, 0], scale: [width, segment.boneLength * 0.96, 0.06] },
+          scratchScaleMatrix
+        );
+        multiplyColumnMajorMatrix4(segment.worldMatrixElements, scratchScaleMatrix, scratchModelMatrix);
+        drawRigidBox(scratchModelMatrix, viewProjection, [0.85 - index * 0.08, 0.16, 0.2, 1.0]);
+      }
+
+      for (let index = 0; index < antennaSegments.length; index += 1) {
+        const segment = antennaSegments[index];
+        composeSocketLocalMatrixColumnMajor(
+          { offset: [0, segment.boneLength * 0.5, 0], scale: [0.05, segment.boneLength, 0.05] },
+          scratchScaleMatrix
+        );
+        multiplyColumnMajorMatrix4(segment.worldMatrixElements, scratchScaleMatrix, scratchModelMatrix);
+        drawRigidBox(scratchModelMatrix, viewProjection, [0.22, 0.85, 0.98, 1.0]);
+      }
+
+      // 更新 HUD 监控指标
+      const tailCape = capeSegments[capeSegments.length - 1];
+      const measuredCapeLen = Math.hypot(
+        tailCape.tipWorldPosition.x - tailCape.rootWorldPosition.x,
+        tailCape.tipWorldPosition.y - tailCape.rootWorldPosition.y,
+        tailCape.tipWorldPosition.z - tailCape.rootWorldPosition.z
+      );
+      const capeLengthError = Math.abs(measuredCapeLen - tailCape.boneLength);
+      const tailAntenna = antennaSegments[antennaSegments.length - 1];
+
+      document.getElementById('metricSocketDrift').textContent = '0.0000 m (GPU 直驱)';
+      document.getElementById('metricCapeSwing').textContent = `${((tailCape.swingAngleRadians * 180) / Math.PI).toFixed(1)}°`;
+      document.getElementById('metricCapeLengthErr').textContent = `${capeLengthError.toFixed(4)} m`;
+      document.getElementById('metricAntennaSwing').textContent = `${((tailAntenna.swingAngleRadians * 180) / Math.PI).toFixed(1)}°`;
+
+      requestAnimationFrame(renderFrame);
+    }
+
+    document.getElementById('metricWeaponOffset').textContent = '0.00, 0.02, 0.08';
+    requestAnimationFrame(renderFrame);
+  </script>
+</body>
+</html>

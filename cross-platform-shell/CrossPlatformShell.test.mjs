@@ -1,0 +1,202 @@
+// CrossPlatformShell.test.mjs — cross-platform-shell 全量单元测试。
+// 覆盖：shell.config 校验、Web + SharedAssets 按清单精准打包、双商业模式、同名不覆盖、
+// Tauri 2 与 Capacitor 工程骨架生成、以及 RuntimeShellBridge 离线存档/坏档恢复/手柄死区。
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  buildDefaultShellConfigTemplate,
+  normalizeSemverVersion,
+  validateAndNormalizeShellConfig,
+} from './ShellConfigContract.js';
+import {
+  applyGamepadAxisDeadzone,
+  createOfflineSaveAdapter,
+  createRuntimeShellBridge,
+  detectRuntimeHostPlatform,
+  normalizeStandardGamepadState,
+} from './RuntimeShellBridge.js';
+import {
+  resolveNonOverwritingOutputDirectory,
+  resolveSharedAssetCopyPlan,
+} from './WebBundlePackager.js';
+import { runCrossPlatformShellOrchestrator } from './ShellOrchestrator.js';
+
+test('ShellConfigContract validates configs, maps 4-part studio versions to SemVer, and rejects invalid inputs', () => {
+  assert.equal(normalizeSemverVersion('0.0.3.8'), '0.0.3');
+  assert.equal(normalizeSemverVersion('1.2.0'), '1.2.0');
+
+  const tpl = buildDefaultShellConfigTemplate({
+    projectId: 'FeiTuTeamPrj',
+    productName: '废土小队',
+    version: '0.0.3.8',
+  });
+  const ok = validateAndNormalizeShellConfig(tpl);
+  assert.equal(ok.valid, true);
+  assert.equal(ok.config.appIdentifier, 'com.feitu.feituteamprj');
+  assert.equal(ok.config.semverVersion, '0.0.3');
+
+  const bad = validateAndNormalizeShellConfig({
+    projectId: '!',
+    appIdentifier: 'INVALID',
+    commercialMode: 'unknown',
+    mobile: { orientation: 'diagonal' },
+  });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.length >= 3);
+});
+
+test('RuntimeShellBridge handles platform detection, gamepad deadzone, and corrupt-safe offline save recovery', async () => {
+  assert.equal(detectRuntimeHostPlatform({}), 'web');
+  assert.equal(detectRuntimeHostPlatform({ __TAURI_INTERNALS__: {} }), 'tauri');
+  assert.equal(detectRuntimeHostPlatform({ Capacitor: { isNativePlatform: () => true } }), 'capacitor');
+
+  assert.equal(applyGamepadAxisDeadzone(0.1, 0.15), 0);
+  assert.equal(applyGamepadAxisDeadzone(1.0, 0.15), 1);
+  assert.ok(applyGamepadAxisDeadzone(-0.575, 0.15) < -0.49 && applyGamepadAxisDeadzone(-0.575, 0.15) > -0.51);
+
+  const pad = normalizeStandardGamepadState({
+    connected: true,
+    id: 'Xbox Controller',
+    axes: [0.05, -1.0, 0, 0],
+    buttons: [{ pressed: true }, { pressed: false }, { pressed: false }, { pressed: false }, { pressed: false }, { pressed: true }, { value: 0.2 }, { value: 0.85 }, {}, { pressed: true }],
+  });
+  assert.equal(pad.connected, true);
+  assert.equal(pad.leftStickX, 0);
+  assert.equal(pad.leftStickY, -1);
+  assert.equal(pad.confirm, true);
+  assert.equal(pad.rightBumper, true);
+  assert.equal(pad.rightTrigger, 0.85);
+  assert.equal(pad.pause, true);
+
+  // 离线存档 + 自动备份 + 主槽损坏恢复测试
+  const backingMap = new Map();
+  const fakeStorage = {
+    getItem: (k) => (backingMap.has(k) ? backingMap.get(k) : null),
+    setItem: (k, v) => backingMap.set(k, String(v)),
+    removeItem: (k) => backingMap.delete(k),
+  };
+  const save = createOfflineSaveAdapter({ namespace: 'ft_test', schemaVersion: 2, storage: fakeStorage });
+  const r1 = await save.saveSlot('campaign', { wave: 5, gold: 120 });
+  assert.equal(r1.ok, true);
+  await save.saveSlot('campaign', { wave: 6, gold: 180 });
+  const loaded = await save.loadSlot('campaign', { wave: 1, gold: 0 });
+  assert.equal(loaded.data.wave, 6);
+  assert.equal(loaded.schemaVersion, 2);
+
+  // 故意破坏主槽 JSON，应从自动备份恢复第 5 波存档而不崩溃
+  backingMap.set(r1.key, '{CORRUPTED_JSON');
+  const recovered = await save.loadSlot('campaign', { wave: 1, gold: 0 });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.recoveredFromCorrupt, true);
+  assert.equal(recovered.data.wave, 5);
+
+  // 测试 Bridge 挂载与无 DOM 安全降级
+  const fakeGlobal = {};
+  const bridge = createRuntimeShellBridge({ globalObject: fakeGlobal, storage: fakeStorage });
+  assert.equal(fakeGlobal.__FT_SHELL_BRIDGE__, bridge);
+  assert.equal(await bridge.setFullscreen(true), false);
+  assert.equal(bridge.pollPrimaryGamepad().connected, false);
+});
+
+test('ShellOrchestrator packages dist-web with pruned SharedAssets, respects non-overwrite, and generates Tauri 2 & Capacitor skeletons', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-test-'));
+  try {
+    const projectDir = path.join(tempRoot, 'FeiTuPilot');
+    const sharedDir = path.join(tempRoot, 'SharedAssets');
+    fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, 'tools'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(sharedDir, 'glb', 'mech'), { recursive: true });
+    fs.mkdirSync(path.join(sharedDir, 'textures', 'mech'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDir, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDir, 'style.css'), 'body{margin:0}', 'utf8');
+    fs.writeFileSync(path.join(projectDir, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDir, 'src', 'unit.test.mjs'), 'export {};\n', 'utf8');
+
+    // 准备公共资源库与依赖清单（含 LOD 与压缩图集变体）
+    fs.writeFileSync(path.join(sharedDir, 'glb', 'mech', 'mech01.lod1.glb'), Buffer.from('GLB_LOD1'));
+    fs.writeFileSync(path.join(sharedDir, 'glb', 'mech', 'unused.glb'), Buffer.from('SHOULD_NOT_COPY'));
+    fs.writeFileSync(path.join(sharedDir, 'textures', 'mech', 'atlas_1024.webp'), Buffer.from('WEBP_1024'));
+    fs.writeFileSync(
+      path.join(sharedDir, 'catalog.json'),
+      JSON.stringify({
+        entries: [
+          {
+            id: 'mech-01',
+            glbPath: 'glb/mech/mech01.glb',
+            lods: [{ level: 'LOD1', glbPath: 'glb/mech/mech01.lod1.glb' }],
+          },
+          {
+            id: 'mech-atlas',
+            outputPath: 'textures/mech/atlas.png',
+            variants: [{ format: 'webp', path: 'textures/mech/atlas_1024.webp' }],
+          },
+        ],
+      })
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'tools', 'assets.deps.json'),
+      JSON.stringify({
+        assets: [
+          { id: 'mech-01', lod: 'LOD1' },
+          { id: 'mech-atlas', variant: 'webp' },
+        ],
+      })
+    );
+    fs.writeFileSync(
+      path.join(projectDir, 'tools', 'shell.config.json'),
+      JSON.stringify(
+        Object.assign(
+          buildDefaultShellConfigTemplate({ projectId: 'FeiTuPilot', productName: '废土试点', version: '0.1.0.2' }),
+          { commercialMode: 'commercial-bundled' }
+        )
+      )
+    );
+
+    const plan = resolveSharedAssetCopyPlan(
+      JSON.parse(fs.readFileSync(path.join(projectDir, 'tools', 'assets.deps.json'), 'utf8')),
+      JSON.parse(fs.readFileSync(path.join(sharedDir, 'catalog.json'), 'utf8'))
+    );
+    assert.equal(plan.length, 2);
+
+    const outBase = path.join(projectDir, 'tmp', 'dist-shell-v0.1.0.2');
+    const report = await runCrossPlatformShellOrchestrator({
+      action: 'build-all',
+      projectRootDirectory: projectDir,
+      outputRootDirectory: outBase,
+      sharedAssetsDirectory: sharedDir,
+    });
+
+    assert.equal(report.ok, true);
+    assert.equal(report.commercialMode, 'commercial-bundled');
+    // 1. 测试文件必须被剔除，声明的 SharedAssets 精准打入 dist-web/shared-assets/，未声明的不得拷贝
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, 'src', 'unit.test.mjs')), false);
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, 'shared-assets', 'glb', 'mech', 'mech01.lod1.glb')), true);
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, 'shared-assets', 'textures', 'mech', 'atlas_1024.webp')), true);
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, 'shared-assets', 'glb', 'mech', 'unused.glb')), false);
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, '__asset-availability.json')), true);
+    assert.equal(fs.existsSync(path.join(report.webBundle.outputDirectory, 'vendor', 'FTCommonTools', 'cross-platform-shell', 'RuntimeShellBridge.js')), true);
+
+    // 2. Tauri 2 与 Capacitor 骨架核心文件完整且 JSON 合法
+    const tauriConf = JSON.parse(fs.readFileSync(path.join(report.tauri.tauriDirectory, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+    assert.equal(tauriConf.identifier, 'com.feitu.feitupilot');
+    assert.equal(tauriConf.build.frontendDist, '../../dist-web');
+    assert.equal(fs.existsSync(path.join(report.tauri.tauriDirectory, 'src-tauri', 'src', 'lib.rs')), true);
+
+    const capConf = JSON.parse(fs.readFileSync(path.join(report.capacitor.capacitorDirectory, 'capacitor.config.json'), 'utf8'));
+    assert.equal(capConf.appId, 'com.feitu.feitupilot');
+    assert.equal(capConf.webDir, '../dist-web');
+
+    // 3. 同名目录不覆盖（自动加时间戳后缀）
+    const secondOut = resolveNonOverwritingOutputDirectory(outBase);
+    assert.notEqual(secondOut, path.resolve(outBase));
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
