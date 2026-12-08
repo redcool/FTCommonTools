@@ -19,6 +19,21 @@ export const BLOCKED_COMMERCIAL_EXTENSIONS = Object.freeze([
   '.psd',
 ]);
 
+export const BLOCKED_BRAIN_BINARY_EXTENSIONS = Object.freeze([
+  ...BLOCKED_COMMERCIAL_EXTENSIONS,
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.tga',
+  '.bmp',
+  '.dds',
+  '.ktx2',
+  '.zip',
+  '.7z',
+  '.rar',
+]);
+
 export const RUNTIME_SOURCE_EXTENSIONS = Object.freeze([
   '.js',
   '.mjs',
@@ -107,12 +122,22 @@ export function isWhitelistedMediaPath(normalizedPath, trackedFiles, explicitWhi
 }
 
 /**
+ * 判断某相对路径是否位于项目内嵌记忆大脑目录（SimpleFileBrain/ 或 SimpleFileBrain_<Project>/）下。
+ * @param {string} normalizedPath - POSIX 相对路径。
+ * @returns {boolean} 属于记忆大脑目录返回 true。
+ */
+export function isEmbeddedBrainPath(normalizedPath) {
+  return /(^|\/)simplefilebrain(?:_[^/]+)?\//i.test(String(normalizedPath || ''));
+}
+
+/**
  * 判断某文件路径是否属于需要严格执行运行期隔离（GPL/CDN/绝对路径）的源码目录。
  * @param {string} normalizedPath - POSIX 相对路径。
  * @returns {boolean} 属于运行期源码返回 true。
  */
 export function isRuntimeCodeFile(normalizedPath) {
   const lowerPath = normalizedPath.toLowerCase();
+  if (isEmbeddedBrainPath(lowerPath)) return false;
   const extension = path.posix.extname(lowerPath);
   if (!RUNTIME_SOURCE_EXTENSIONS.includes(extension)) return false;
   if (lowerPath.startsWith('tools/') || lowerPath.startsWith('tests/') || lowerPath.startsWith('docs/')) {
@@ -316,6 +341,16 @@ export function runComplianceGateScan(options) {
   }
   violations.push(...auditGitignoreRules(gitignoreText, isGameRepository));
 
+  // 1.5 检查内嵌记忆大脑 SimpleFileBrain/ 是否误建嵌套 .git 仓库（决策 #25 严禁嵌套子仓）
+  if (!gitRef && fs.existsSync(path.join(repositoryRoot, 'SimpleFileBrain', '.git'))) {
+    violations.push({
+      severity: 'ERROR',
+      category: 'brain-nested-git',
+      file: 'SimpleFileBrain/.git',
+      detail: '内嵌项目记忆大脑 SimpleFileBrain/ 严禁包含嵌套 .git 仓库',
+    });
+  }
+
   // 2. 扫描追踪文件与暂存区：商业二进制媒体、SharedAssets 混入、粘贴截图残留
   for (const relativePath of uniqueFiles) {
     const lowerPath = relativePath.toLowerCase();
@@ -328,6 +363,19 @@ export function runComplianceGateScan(options) {
         file: relativePath,
         detail: '检测到工具调试截图/粘贴残留目录入库（.dsh-vision-toolkit）',
       });
+      continue;
+    }
+
+    // 决策 #25：项目内嵌记忆大脑 SimpleFileBrain/ 放行纯文本记忆档案（.md/.txt/.json/.csv/.gitignore），严格拦截任何二进制商业/媒体资产（不受根目录 LICENSE 白名单豁免）
+    if (isEmbeddedBrainPath(lowerPath)) {
+      if (BLOCKED_BRAIN_BINARY_EXTENSIONS.includes(extension)) {
+        violations.push({
+          severity: 'ERROR',
+          category: 'brain-binary-asset-leak',
+          file: relativePath,
+          detail: `内嵌记忆大脑 SimpleFileBrain/ 严禁混入二进制商业/媒体资产（${extension}）`,
+        });
+      }
       continue;
     }
 

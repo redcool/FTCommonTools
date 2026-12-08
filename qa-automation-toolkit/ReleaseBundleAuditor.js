@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
+  { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
   { id: 'trash-leftover', label: '.trash 回收站残留', matcher: /(^|\/)\.trash\//i },

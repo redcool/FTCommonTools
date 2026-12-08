@@ -26,13 +26,28 @@ function normalizePosixPath(rawPath) {
   return String(rawPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
+const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
+  'simplefilebrain',
+  '.trash',
+  'tmp',
+  '.dsh-vision-toolkit',
+  '.git',
+]);
+
 /**
- * 判断源路径是否应包含进离线发行包（自动排除测试文件、tmp/.trash 与开发工具）。
+ * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、测试文件、tmp/.trash 与开发工具）。
  * @param {string} sourcePath - 磁盘路径。
  * @returns {boolean} 允许打包返回 true。
  */
 export function shouldIncludeInReleaseWebBundle(sourcePath) {
   const normalized = sourcePath.replace(/\\/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  for (const segment of segments) {
+    const lowerSegment = segment.toLowerCase();
+    if (EXCLUDED_DIRECTORY_SEGMENTS.has(lowerSegment) || lowerSegment.startsWith('simplefilebrain_')) {
+      return false;
+    }
+  }
   const baseName = path.posix.basename(normalized);
   const lowerBase = baseName.toLowerCase();
   if (EXCLUDED_BASENAMES.has(lowerBase)) return false;
@@ -40,9 +55,6 @@ export function shouldIncludeInReleaseWebBundle(sourcePath) {
     return false;
   }
   if (lowerBase.endsWith('.unitypackage') || lowerBase.endsWith('.mp4')) {
-    return false;
-  }
-  if (normalized.includes('/.trash/') || normalized.includes('/tmp/') || normalized.includes('/.dsh-vision-toolkit/')) {
     return false;
   }
   return true;
@@ -179,10 +191,11 @@ export async function packageReleaseWebBundle(options) {
 
   await mkdir(outputDirectory, { recursive: true });
 
-  // 1. 拷贝游戏核心运行期入口与目录
+  // 1. 拷贝游戏核心运行期入口与目录（强制跳过 SimpleFileBrain 等内部目录，避免工单与记忆泄漏入玩家包）
   for (const entryName of shellConfig.runtimeEntries) {
     const sourcePath = path.join(webSourceRoot, entryName);
     if (!existsSync(sourcePath)) continue;
+    if (!shouldIncludeInReleaseWebBundle(sourcePath)) continue;
     const destinationPath = path.join(outputDirectory, entryName);
     await cp(sourcePath, destinationPath, {
       recursive: true,
@@ -205,7 +218,7 @@ export async function packageReleaseWebBundle(options) {
   if (shellConfig.commercialMode === 'commercial-bundled') {
     for (const localAssetDir of shellConfig.includeLocalAssetsDirs || []) {
       const localSource = path.join(webSourceRoot, localAssetDir);
-      if (existsSync(localSource)) {
+      if (existsSync(localSource) && shouldIncludeInReleaseWebBundle(localSource)) {
         await cp(localSource, path.join(outputDirectory, localAssetDir), {
           recursive: true,
           filter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath),

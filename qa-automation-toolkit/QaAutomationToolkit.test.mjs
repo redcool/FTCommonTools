@@ -244,3 +244,61 @@ test('ReleaseBundleAuditor auto-drills into dist-web when given a cross-platform
     fs.rmSync(shellParentDir, { recursive: true, force: true });
   }
 });
+
+test('ComplianceGateScanner allows pure text docs inside embedded SimpleFileBrain while blocking binary media and nested git, and ReleaseBundleAuditor flags SimpleFileBrain leftovers', () => {
+  const repositoryDirectory = createTemporaryGitRepo('ft-qa-embedded-brain-');
+  const bundleDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-brain-bundle-'));
+  try {
+    fs.mkdirSync(path.join(repositoryDirectory, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'Agent_Inbox'), { recursive: true });
+    fs.mkdirSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'GameDesign'), { recursive: true });
+    fs.mkdirSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'ArtDirection'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repositoryDirectory, '.gitignore'),
+      '.trash/\ntmp/\nassets/models/synty/\n*.unitypackage\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repositoryDirectory, 'LICENSE'), 'MIT License\n', 'utf8');
+    fs.writeFileSync(path.join(repositoryDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(repositoryDirectory, 'src', 'main.js'), 'export const ready = true;\n', 'utf8');
+
+    // 1. 内嵌 SimpleFileBrain/ 纯文本记忆文档（即使讨论商业包路径、Forma 或外部链接）应零误报通过
+    fs.writeFileSync(
+      path.join(repositoryDirectory, 'SimpleFileBrain', 'Agent_Inbox', 'board.md'),
+      '# 看板\n禁止提交 F:\\Assets\\synty.glb 与 https://cdn.example.com 或 Forma/runtime.js\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'GameDesign', 'table.csv'), 'id,name\n1,steel\n', 'utf8');
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'GameDesign', 'meta.json'), '{"ok":true}\n', 'utf8');
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'GameDesign', 'notes.txt'), 'SharedAssets 规则说明\n', 'utf8');
+
+    execFileSync('git', ['add', '-A'], { cwd: repositoryDirectory, stdio: 'ignore' });
+    const cleanReport = runComplianceGateScan({ repositoryRoot: repositoryDirectory });
+    assert.equal(cleanReport.passed, true);
+    assert.equal(cleanReport.errorCount, 0);
+    assert.equal(cleanReport.warningCount, 0);
+
+    // 2. 往 SimpleFileBrain/ 误塞 .png / .glb / .mp3 二进制资产（即使仓库根目录有 LICENSE）必须严格拦截
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'ArtDirection', 'leaked.png'), Buffer.from('PNG'));
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'ArtDirection', 'leaked.glb'), Buffer.from('glTF'));
+    fs.writeFileSync(path.join(repositoryDirectory, 'SimpleFileBrain', 'ArtDirection', 'leaked.mp3'), Buffer.from('ID3'));
+    execFileSync('git', ['add', '-A'], { cwd: repositoryDirectory, stdio: 'ignore' });
+
+    const leakedReport = runComplianceGateScan({ repositoryRoot: repositoryDirectory });
+    assert.equal(leakedReport.passed, false);
+    const leakedViolations = leakedReport.violations.filter((item) => item.category === 'brain-binary-asset-leak');
+    assert.equal(leakedViolations.length, 3);
+
+    // 3. ReleaseBundleAuditor 必须拦截遗漏进 dist-web/ 的 SimpleFileBrain 目录
+    fs.mkdirSync(path.join(bundleDirectory, 'SimpleFileBrain', 'Agent_Inbox'), { recursive: true });
+    fs.writeFileSync(path.join(bundleDirectory, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    fs.writeFileSync(path.join(bundleDirectory, 'SimpleFileBrain', 'Agent_Inbox', 'board.md'), '# leak\n', 'utf8');
+    const bundleReport = auditReleaseBundle({ bundleDirectory, targetPlatform: 'web' });
+    assert.equal(bundleReport.passed, false);
+    assert.equal(bundleReport.issues.some((item) => item.category === 'simplefilebrain-leftover'), true);
+  } finally {
+    fs.rmSync(repositoryDirectory, { recursive: true, force: true });
+    fs.rmSync(bundleDirectory, { recursive: true, force: true });
+  }
+});

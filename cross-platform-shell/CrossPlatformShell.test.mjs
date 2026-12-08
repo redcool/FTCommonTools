@@ -200,3 +200,44 @@ test('ShellOrchestrator packages dist-web with pruned SharedAssets, respects non
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('WebBundlePackager excludes SimpleFileBrain at project root and any nested depth from dist-web release bundles', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-brain-exclude-'));
+  try {
+    const projectDirectory = path.join(tempRoot, 'FeiTuBrainSample');
+    fs.mkdirSync(path.join(projectDirectory, 'src', 'SimpleFileBrain', 'Agent_Inbox'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'SimpleFileBrain', 'Agent_Inbox'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'SimpleFileBrain', 'Human_AI_Sync_Info'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const launched = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'SimpleFileBrain', 'Agent_Inbox', 'board.md'), '# 内部看板\n绝不可泄露到玩家包\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'SimpleFileBrain', 'Human_AI_Sync_Info', 'Agent同步状态-研发.md'), '# 内部状态\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'SimpleFileBrain', 'Agent_Inbox', 'nested.md'), '# 嵌套内部文件\n', 'utf8');
+
+    // 故意在 runtimeEntries 中显式填入 SimpleFileBrain，验证打包器仍强制拦截排除
+    const shellConfig = Object.assign(
+      buildDefaultShellConfigTemplate({ projectId: 'FeiTuBrainSample', productName: '大脑排除样本', version: '0.1.0.0' }),
+      { runtimeEntries: ['index.html', 'src', 'SimpleFileBrain'] }
+    );
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(shellConfig), 'utf8');
+
+    const outputBase = path.join(projectDirectory, 'tmp', 'dist-brain-exclude');
+    const report = await runCrossPlatformShellOrchestrator({
+      action: 'bundle',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: outputBase,
+    });
+
+    assert.equal(report.ok, true);
+    const distWebDirectory = report.webBundle.outputDirectory;
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'index.html')), true);
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'main.js')), true);
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'SimpleFileBrain')), false);
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'SimpleFileBrain', 'Agent_Inbox', 'board.md')), false);
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'SimpleFileBrain')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
