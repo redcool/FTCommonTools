@@ -326,3 +326,69 @@ test('SharedAssets/meshlets 真实预切 .mlet.bin 全部通过 FTEngine decodeM
     assert.equal(check.ok, true, `${entry.id} .mlet.bin 校验失败：${check.errors.join('; ')}`);
   }
 });
+
+test('--single-sided 开关可对封闭 doubleSided GLB 强制启用背面法线锥剔除并保持 FTEngine 往返一致', async () => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'ft-mlet-single-'));
+  try {
+    const glbDir = path.join(tmpRoot, 'glb', 'synty-apocalypse');
+    await mkdir(glbDir, { recursive: true });
+    const { glbBytes, expectedTriangles, expectedVertices } = buildSyntheticGlb({
+      widthSegments: 20,
+      heightSegments: 14,
+      doubleSided: true,
+      alphaMode: 'OPAQUE',
+    });
+    await writeFile(path.join(glbDir, 'closed_building.glb'), glbBytes);
+    await writeFile(
+      path.join(tmpRoot, 'catalog.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        entries: [
+          {
+            id: 'synty-apocalypse/closed_building',
+            kind: 'static',
+            pack: 'synty-apocalypse',
+            name: 'closed_building',
+            glbPath: 'glb/synty-apocalypse/closed_building.glb',
+            url: '/shared-assets/glb/synty-apocalypse/closed_building.glb',
+            triangleCount: expectedTriangles,
+            vertexCount: expectedVertices,
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    // 默认模式保留 doubleSided（关闭背面锥剔除）
+    const resDefault = await bakeMeshletsBatch({
+      sharedRoot: tmpRoot,
+      ids: ['synty-apocalypse/closed_building'],
+      skipExisting: true,
+      singleSided: false,
+    });
+    assert.equal(resDefault.results[0].cullableConeCount, 0);
+    assert.equal((resDefault.results[0].flags & MESHLET_FLAGS.DOUBLE_SIDED) !== 0, true);
+
+    // 传入 --single-sided 自动失效旧 DOUBLE_SIDED 缓存并重切，产出有效背面法线锥
+    const resSingle = await bakeMeshletsBatch({
+      sharedRoot: tmpRoot,
+      ids: ['synty-apocalypse/closed_building'],
+      skipExisting: true,
+      singleSided: true,
+    });
+    assert.equal(resSingle.bakedCount, 1);
+    assert.equal((resSingle.results[0].flags & MESHLET_FLAGS.DOUBLE_SIDED) === 0, true);
+    assert.ok(resSingle.results[0].cullableConeCount > 0, '单面模式必须产出可剔除背面法线锥');
+
+    if (existsSync(FTENGINE_GPU_DRIVEN_INDEX)) {
+      const ftEngine = await import(pathToFileURL(FTENGINE_GPU_DRIVEN_INDEX).href);
+      const binBytes = await readFile(resSingle.results[0].meshletPath);
+      const decoded = ftEngine.decodeMeshletAssetBinary(binBytes);
+      assert.equal(decoded.triangleCount, expectedTriangles);
+      assert.equal((decoded.flags & ftEngine.MESHLET_FLAGS.DOUBLE_SIDED) === 0, true);
+      assert.equal(validateMeshletAsset(decoded).ok, true);
+    }
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

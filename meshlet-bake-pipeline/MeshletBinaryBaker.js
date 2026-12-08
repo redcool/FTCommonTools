@@ -272,6 +272,7 @@ export function buildMeshletsFromGeometry(geometryInput, options = {}) {
     4,
     MESHLET_MAX_TRIANGLES
   );
+  const normalAwareClustering = Boolean(options.normalAwareClustering) && !isSkinned && !doubleSided;
 
   let flags = MESHLET_FLAGS.NONE;
   if (isSkinned) flags |= MESHLET_FLAGS.IS_SKINNED;
@@ -308,9 +309,57 @@ export function buildMeshletsFromGeometry(geometryInput, options = {}) {
     const nx = (triCentroids[t * 3] - minCx) / spanX;
     const ny = (triCentroids[t * 3 + 1] - minCy) / spanY;
     const nz = (triCentroids[t * 3 + 2] - minCz) / spanZ;
-    sortedTriOrder[t] = { triIndex: t, morton: encodeMorton3D(nx, ny, nz) };
+    let normalBucket = 0;
+    if (normalAwareClustering) {
+      const i0 = rawIndices[t * 3] * 3;
+      const i1 = rawIndices[t * 3 + 1] * 3;
+      const i2 = rawIndices[t * 3 + 2] * 3;
+      const e1x = positions[i1] - positions[i0];
+      const e1y = positions[i1 + 1] - positions[i0 + 1];
+      const e1z = positions[i1 + 2] - positions[i0 + 2];
+      const e2x = positions[i2] - positions[i0];
+      const e2y = positions[i2 + 1] - positions[i0 + 1];
+      const e2z = positions[i2 + 2] - positions[i0 + 2];
+      const fnx = e1y * e2z - e1z * e2y;
+      const fny = e1z * e2x - e1x * e2z;
+      const fnz = e1x * e2y - e1y * e2x;
+      const ax = Math.abs(fnx);
+      const ay = Math.abs(fny);
+      const az = Math.abs(fnz);
+      if (ax >= ay && ax >= az) normalBucket = fnx >= 0 ? 0 : 1;
+      else if (ay >= ax && ay >= az) normalBucket = fny >= 0 ? 2 : 3;
+      else normalBucket = fnz >= 0 ? 4 : 5;
+    }
+    sortedTriOrder[t] = { triIndex: t, normalBucket, morton: encodeMorton3D(nx, ny, nz) };
   }
-  sortedTriOrder.sort((a, b) => a.morton - b.morton || a.triIndex - b.triIndex);
+  if (normalAwareClustering) {
+    sortedTriOrder.sort(
+      (a, b) => a.normalBucket - b.normalBucket || a.morton - b.morton || a.triIndex - b.triIndex
+    );
+  } else {
+    sortedTriOrder.sort((a, b) => a.morton - b.morton || a.triIndex - b.triIndex);
+  }
+
+  // 构建待切分的 Meshlet 连续三角形区间（常规模式整段均分；法线聚类模式在桶边界断块，确保每个 Meshlet 法线高度同向）
+  const meshletRanges = [];
+  if (normalAwareClustering) {
+    let cursor = 0;
+    while (cursor < triangleCount) {
+      const bucket = sortedTriOrder[cursor].normalBucket;
+      let bucketEnd = cursor + 1;
+      while (bucketEnd < triangleCount && sortedTriOrder[bucketEnd].normalBucket === bucket) {
+        bucketEnd += 1;
+      }
+      for (let start = cursor; start < bucketEnd; start += maxTris) {
+        meshletRanges.push({ start, end: Math.min(bucketEnd, start + maxTris) });
+      }
+      cursor = bucketEnd;
+    }
+  } else {
+    for (let start = 0; start < triangleCount; start += maxTris) {
+      meshletRanges.push({ start, end: Math.min(triangleCount, start + maxTris) });
+    }
+  }
 
   const vertexData = new Float32Array(vertexCount * GPU_LAYOUT_STRIDES.VERTEX_FLOATS);
   for (let v = 0; v < vertexCount; v += 1) {
@@ -330,7 +379,7 @@ export function buildMeshletsFromGeometry(geometryInput, options = {}) {
     vertexData[dst + 11] = alphaCutoff;
   }
 
-  const meshletCount = Math.ceil(triangleCount / maxTris);
+  const meshletCount = meshletRanges.length;
   const indexData = new Uint32Array(meshletCount * MESHLET_FIXED_INDEX_COUNT);
   const descBuffer = new ArrayBuffer(meshletCount * GPU_LAYOUT_STRIDES.MESHLET_DESCRIPTOR_BYTES);
   const descriptorWords = new Uint32Array(descBuffer);
@@ -340,8 +389,8 @@ export function buildMeshletsFromGeometry(geometryInput, options = {}) {
   const disableConeCulling = isSkinned || doubleSided;
 
   for (let m = 0; m < meshletCount; m += 1) {
-    const startTri = m * maxTris;
-    const endTri = Math.min(triangleCount, startTri + maxTris);
+    const startTri = meshletRanges[m].start;
+    const endTri = meshletRanges[m].end;
     const triCountInBlock = endTri - startTri;
     const indexOffset = m * MESHLET_FIXED_INDEX_COUNT;
 

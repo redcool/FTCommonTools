@@ -24,6 +24,14 @@ node FTCommonTools/meshlet-bake-pipeline/bake-meshlets.mjs \
   --skip-existing \
   --update-catalog
 
+# 强制对封闭厚体建筑启用单面背面法线锥剔除（忽略 Synty GLB 原生 doubleSided 标记）
+node FTCommonTools/meshlet-bake-pipeline/bake-meshlets.mjs \
+  --shared-root SharedAssets \
+  --ids synty-apocalypse/SM_Bld_Warehouse_Concrete_01 \
+  --single-sided \
+  --skip-existing \
+  --update-catalog
+
 # 强制重切某资源包全部静态 GLB
 node FTCommonTools/meshlet-bake-pipeline/bake-meshlets.mjs \
   --shared-root SharedAssets \

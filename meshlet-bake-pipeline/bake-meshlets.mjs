@@ -1,7 +1,7 @@
 // bake-meshlets.mjs — 离线 .mlet.bin Sidecar 批量预切编排器与 CLI（对接 FTEngine/gpu-driven-render v0.0.1.8）。
 // 用法示例：
 //   node bake-meshlets.mjs --shared-root ../../SharedAssets --ids forma/steelbone_watchtower,synty-apocalypse/SM_Bld_AutoRepair_01 --skip-existing --update-catalog
-//   node bake-meshlets.mjs --shared-root ../../SharedAssets --all-static --skip-existing --update-catalog
+//   node bake-meshlets.mjs --shared-root ../../SharedAssets --all-static --single-sided --skip-existing --update-catalog
 
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseGlbGeometryFromFile } from './GlbGeometryParser.js';
 import {
+  MESHLET_FLAGS,
   buildMeshletsFromGeometry,
   decodeMeshletAssetBinary,
   encodeMeshletAssetBinary,
@@ -40,6 +41,7 @@ export async function bakeSingleGlbToMeshlet({
   sharedRoot,
   skipExisting = true,
   force = false,
+  singleSided = false,
   materialBucketOverride = null,
 }) {
   const absSrc = path.resolve(sourceGlbPath);
@@ -53,7 +55,9 @@ export async function bakeSingleGlbToMeshlet({
         const existingBytes = await readFile(absOut);
         const decoded = decodeMeshletAssetBinary(existingBytes);
         const check = validateMeshletAsset(decoded);
-        if (check.ok) {
+        const hasDoubleSidedFlag = (decoded.flags & MESHLET_FLAGS.DOUBLE_SIDED) !== 0;
+        const flagCompatible = !(singleSided && hasDoubleSidedFlag);
+        if (check.ok && flagCompatible) {
           return {
             assetId,
             status: 'skipped',
@@ -67,6 +71,7 @@ export async function bakeSingleGlbToMeshlet({
             materialBucket: decoded.materialBucket,
             flags: decoded.flags,
             cullableConeCount: check.cullableConeCount,
+            singleSidedForced: Boolean(singleSided),
             formatVersion: 1,
           };
         }
@@ -77,11 +82,13 @@ export async function bakeSingleGlbToMeshlet({
   }
 
   const parsed = await parseGlbGeometryFromFile(absSrc);
+  const effectiveDoubleSided = singleSided ? false : parsed.metadata.doubleSided;
   const meshletAsset = buildMeshletsFromGeometry(parsed, {
     materialBucket: materialBucketOverride ?? parsed.metadata.materialBucket,
     alphaCutoff: parsed.metadata.alphaCutoff,
-    doubleSided: parsed.metadata.doubleSided,
+    doubleSided: effectiveDoubleSided,
     isSkinned: parsed.metadata.isSkinned,
+    normalAwareClustering: Boolean(singleSided),
   });
 
   const binary = encodeMeshletAssetBinary(meshletAsset);
@@ -107,6 +114,7 @@ export async function bakeSingleGlbToMeshlet({
     materialBucket: meshletAsset.materialBucket,
     flags: meshletAsset.flags,
     cullableConeCount: validation.cullableConeCount,
+    singleSidedForced: Boolean(singleSided),
     formatVersion: 1,
   };
 }
@@ -120,6 +128,7 @@ export async function bakeMeshletsBatch(options = {}) {
   const catalogPath = path.join(sharedRoot, 'catalog.json');
   const skipExisting = options.skipExisting !== false;
   const force = Boolean(options.force);
+  const singleSided = Boolean(options.singleSided);
   const updateCatalog = Boolean(options.updateCatalog);
 
   if (!existsSync(catalogPath)) {
@@ -161,6 +170,7 @@ export async function bakeMeshletsBatch(options = {}) {
       sharedRoot,
       skipExisting,
       force,
+      singleSided,
     });
     results.push(res);
     if (res.status === 'skipped') skippedCount += 1;
@@ -193,6 +203,7 @@ function parseCliArgs(argv) {
     limit: 0,
     skipExisting: true,
     force: false,
+    singleSided: false,
     updateCatalog: false,
     report: '',
     json: false,
@@ -210,7 +221,8 @@ function parseCliArgs(argv) {
     else if (token === '--force') {
       opts.force = true;
       opts.skipExisting = false;
-    } else if (token === '--update-catalog') opts.updateCatalog = true;
+    } else if (token === '--single-sided') opts.singleSided = true;
+    else if (token === '--update-catalog') opts.updateCatalog = true;
     else if (token === '--report' && argv[i + 1]) opts.report = argv[++i];
     else if (token === '--json') opts.json = true;
   }
@@ -227,7 +239,7 @@ async function runCliIfDirect() {
   if (!opts.sharedRoot) {
     process.stderr.write(
       '用法：node bake-meshlets.mjs --shared-root <SharedAssets目录> [--output-dir <输出目录>] ' +
-        '[--ids id1,id2 | --pack <包名> | --all-static | --limit N] [--skip-existing] [--force] [--update-catalog] [--report <json路径>]\n'
+        '[--ids id1,id2 | --pack <包名> | --all-static | --limit N] [--single-sided] [--skip-existing] [--force] [--update-catalog] [--report <json路径>]\n'
     );
     process.exitCode = 1;
     return;
