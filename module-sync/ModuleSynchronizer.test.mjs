@@ -20,6 +20,7 @@ test('过滤规则自动剔除离线构建工具目录、测试文件与 Readme'
     'examples',
     'unitypackage-fbx-glb-pipeline',
     'mesh-decimation-pipeline',
+    'meshlet-bake-pipeline',
     'module-sync',
     'core-math',
     'anim-texture',
@@ -45,6 +46,7 @@ test('syncCommonToolsToProject 将指定运行期模块完整同步到目标工�
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'anim-texture', 'AnimTexture.test.mjs')), false);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'unitypackage-fbx-glb-pipeline')), false);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'mesh-decimation-pipeline')), false);
+    assert.equal(existsSync(path.join(result.targetVendorDirectory, 'meshlet-bake-pipeline')), false);
   } finally {
     rmSync(temporaryProjectRoot, { recursive: true, force: true });
   }

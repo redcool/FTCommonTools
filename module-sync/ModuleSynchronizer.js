@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'unitypackage-fbx-glb-pipeline',
   'mesh-decimation-pipeline',
+  'meshlet-bake-pipeline',
   'qa-automation-toolkit',
   'cross-platform-shell',
   'module-sync',
