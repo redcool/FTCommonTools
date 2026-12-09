@@ -14,7 +14,7 @@
 3. **商业资产零泄漏与 GPL-3.0 隔离门禁（`ComplianceGateScanner.js`）**
    - 扫描 `git ls-files`、暂存区（或 `--git-ref <commit>` 历史树），拦截非白名单 `.glb`/`.fbx`/`.unitypackage`/`.mp4`/`.mp3`/`SharedAssets/`/`.dsh-vision-toolkit/`、`Forma` 运行期 GPL-3.0 引用、外部 CDN 与硬编码本机路径，并核对 `.gitignore` 必备规则。
 4. **跨端发行包体检器（`ReleaseBundleAuditor.js`）**
-   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、零测试与调试残留。
+   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、零 `SimpleFileBrain/` / `ft-editor/`（含空目录与 `*.ft-editor.dev.js`） / 测试与调试残留。
 
 ## 二、统一只读探针协议（`window.__FT_QA_PROBE__`）
 

@@ -6,12 +6,18 @@ import path from 'node:path';
 
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
+  { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor(\/|$)/i },
+  { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.ft-editor\.dev\.(?:js|mjs)$/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
   { id: 'trash-leftover', label: '.trash 回收站残留', matcher: /(^|\/)\.trash\//i },
   { id: 'debug-vision-leftover', label: '.dsh-vision-toolkit 调试截图残留', matcher: /(^|\/)\.dsh-vision-toolkit\//i },
   { id: 'unitypackage-leftover', label: 'UnityPackage 商业源包残留', matcher: /\.unitypackage$/i },
   { id: 'mp4-slice-leftover', label: '切片视频 .mp4 残留', matcher: /\.mp4$/i },
+]);
+
+const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
+  { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor$/i },
 ]);
 
 const HTML_RESOURCE_ATTR_PATTERN = /(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
@@ -47,6 +53,35 @@ export function listBundleFiles(bundleRootDirectory) {
   walk(resolvedRoot);
   files.sort();
   return files;
+}
+
+/**
+ * 递归枚举发行产物目录中所有子目录（返回相对 POSIX 路径，用于拦截空 ft-editor/ 目录残留）。
+ * @param {string} bundleRootDirectory - 产物根目录。
+ * @returns {string[]} 相对目录路径数组。
+ */
+function listBundleDirectories(bundleRootDirectory) {
+  const resolvedRoot = path.resolve(bundleRootDirectory);
+  const directories = [];
+
+  function walk(currentDirectory) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const fullPath = path.join(currentDirectory, entry.name);
+      directories.push(path.relative(resolvedRoot, fullPath).replace(/\\/g, '/'));
+      walk(fullPath);
+    }
+  }
+
+  walk(resolvedRoot);
+  directories.sort();
+  return directories;
 }
 
 /**
@@ -181,6 +216,7 @@ export function auditReleaseBundle(options) {
   }
 
   const files = listBundleFiles(bundleDirectory);
+  const directories = listBundleDirectories(bundleDirectory);
   let totalBytes = 0;
   let checkedReferenceCount = 0;
 
@@ -191,6 +227,25 @@ export function auditReleaseBundle(options) {
       file: 'index.html',
       detail: '发行包根目录缺少入口文件 index.html',
     });
+  }
+
+  // 检查禁止目录残留（即便是空的 ft-editor/ 目录也必须报错阻断发版）
+  for (const relativeDirectory of directories) {
+    for (const directoryRule of FORBIDDEN_DIRECTORY_PATTERNS) {
+      if (directoryRule.matcher.test(relativeDirectory)) {
+        const hasNestedFile = files.some((filePath) =>
+          filePath.toLowerCase().startsWith(`${relativeDirectory.toLowerCase()}/`)
+        );
+        if (!hasNestedFile) {
+          issues.push({
+            severity: 'ERROR',
+            category: directoryRule.id,
+            file: `${relativeDirectory}/`,
+            detail: `发行包中发现禁止目录残留（${directoryRule.label}）`,
+          });
+        }
+      }
+    }
   }
 
   for (const relativePath of files) {

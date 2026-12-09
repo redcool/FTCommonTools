@@ -302,3 +302,33 @@ test('ComplianceGateScanner allows pure text docs inside embedded SimpleFileBrai
     fs.rmSync(bundleDirectory, { recursive: true, force: true });
   }
 });
+
+test('ReleaseBundleAuditor blocks release with ERROR if any ft-editor directory (including empty) or *.ft-editor.dev.js leaks into bundle', () => {
+  const bundleWithFiles = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-editor-leak-files-'));
+  const bundleWithEmptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-editor-leak-empty-'));
+  try {
+    // 1. 含嵌套 vendor/FTEngine/ft-editor 文件与 *.ft-editor.dev.js 残留
+    fs.mkdirSync(path.join(bundleWithFiles, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
+    fs.mkdirSync(path.join(bundleWithFiles, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bundleWithFiles, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(bundleWithFiles, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(bundleWithFiles, 'vendor', 'FTEngine', 'ft-editor', 'FtEditorWorkbench.js'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(bundleWithFiles, 'src', 'overlay.ft-editor.dev.js'), 'export {};\n', 'utf8');
+
+    const filesReport = auditReleaseBundle({ bundleDirectory: bundleWithFiles, targetPlatform: 'tauri' });
+    assert.equal(filesReport.passed, false);
+    assert.equal(filesReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-leftover'), true);
+    assert.equal(filesReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-dev-script-leftover'), true);
+
+    // 2. 即便是空的 ft-editor/ 目录残留也必须报 ERROR 阻断发版
+    fs.mkdirSync(path.join(bundleWithEmptyDir, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
+    fs.writeFileSync(path.join(bundleWithEmptyDir, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+
+    const emptyDirReport = auditReleaseBundle({ bundleDirectory: bundleWithEmptyDir, targetPlatform: 'web' });
+    assert.equal(emptyDirReport.passed, false);
+    assert.equal(emptyDirReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-leftover'), true);
+  } finally {
+    fs.rmSync(bundleWithFiles, { recursive: true, force: true });
+    fs.rmSync(bundleWithEmptyDir, { recursive: true, force: true });
+  }
+});

@@ -28,6 +28,7 @@ function normalizePosixPath(rawPath) {
 
 const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'simplefilebrain',
+  'ft-editor',
   '.trash',
   'tmp',
   '.dsh-vision-toolkit',
@@ -35,7 +36,7 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
 ]);
 
 /**
- * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、测试文件、tmp/.trash 与开发工具）。
+ * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、ft-editor 开发态编辑器、测试文件、tmp/.trash 与开发工具）。
  * @param {string} sourcePath - 磁盘路径。
  * @returns {boolean} 允许打包返回 true。
  */
@@ -52,6 +53,9 @@ export function shouldIncludeInReleaseWebBundle(sourcePath) {
   const lowerBase = baseName.toLowerCase();
   if (EXCLUDED_BASENAMES.has(lowerBase)) return false;
   if (lowerBase.endsWith('.test.mjs') || lowerBase.endsWith('.test.js') || lowerBase.endsWith('.test.cjs')) {
+    return false;
+  }
+  if (lowerBase.endsWith('.ft-editor.dev.js') || lowerBase.endsWith('.ft-editor.dev.mjs')) {
     return false;
   }
   if (lowerBase.endsWith('.unitypackage') || lowerBase.endsWith('.mp4')) {

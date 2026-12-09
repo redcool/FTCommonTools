@@ -6,7 +6,8 @@
 
 | 文件 | 职责 | 依赖 |
 | --- | --- | --- |
-| `StaticDevServer.js` | 起 HTTP 服务、MIME 映射、端口回退、路径穿越防护、可选自动开浏览器 | Node 标准库 |
+| `StaticDevServer.js` | 起 HTTP 服务、MIME 映射、端口回退、路径穿越防护、CLI 启动与挂载编辑保存端点 | Node 标准库 |
+| `EditorSaveEndpoint.js` | 开发态本机回环 `GET /__ft-editor/health` 与 `POST /__ft-editor/save` 安全原子 JSON 写回中间件（可供各游戏 `tools/dev-server.mjs` 直接复用） | Node 标准库 |
 
 ## 契约
 
@@ -29,9 +30,28 @@ await server.close();      // 关闭
 | `port` | 首选端口，默认 4180；被占用时自动向后尝试最多 20 个 |
 | `openBrowser` | 为真时用系统默认浏览器打开 |
 | `host` | 监听地址，默认 `127.0.0.1`（不对外暴露） |
+| `enableEditorSave` | 显式开启开发态 `POST /__ft-editor/save` 原子写回端点（默认 `false`；`readOnly: true` 或 `NODE_ENV=production` 强制关闭） |
+| `readOnly` | 只读模式，强制关闭编辑保存端点 |
+| `editorSaveAllowedPrefixes` | 可选覆盖保存路径白名单，默认 `['content/data/prefabs/', 'content/data/scenes/']` |
+| `editorSaveMaxBytes` | 可选请求体与输出 JSON 大小上限，默认 `2 * 1024 * 1024`（2 MB） |
 | `onReady` | 启动回调，收到一行提示文本 |
 
-返回 `{ port, url, close }`。
+返回 `{ port, url, editorSaveEnabled, close }`。
+
+### FTEditor 安全保存接口（仅开发态回环）
+
+- **`GET /__ft-editor/health`**：返回 `{ ok: true, saveEnabled, allowedPrefixes, maxBodyBytes }`，供 `FTEditor` 自动探测写回能力。
+- **`POST /__ft-editor/save`**：接受 `{ path, content }`（`content` 可为 JSON 字符串或对象），强制执行四重护栏：
+  1. **仅限本机回环**：仅允许 `127.0.0.1` / `::1` / `::ffff:127.0.0.1`，非本机一律 `403`；
+  2. **严格相对路径白名单**：仅允许 `content/data/prefabs/**/*.json` 与 `content/data/scenes/**/*.json`，任何 `..` 越界、绝对路径、非 `.json` 或白名单外路径一律 `403`；
+  3. **体积上限与 JSON 强校验**：请求体与输出 `≤ 2 MB`（超限 `413`），`JSON.parse` 合法性校验（非法 `400`），输出 2 空格 UTF-8 格式化 JSON；
+  4. **原子写入**：按路径串行写入同目录 `<file>.<pid>.<seq>.tmp` 再原子 `rename` 覆盖（含 Windows `EPERM/EBUSY/EACCES` 轻量重试），防止半写损坏。
+
+支持独立 CLI 启动：
+
+```powershell
+node .\static-dev-server\StaticDevServer.js --root ..\FeiTuGameWorld --port 5171 --enable-editor-save
+```
 
 内置 MIME：`html / js / mjs / css / json / png / jpg / webp / svg / glb / gltf / bin / wasm / mp3 / ogg / wav`。响应一律 `Cache-Control: no-store`，改完刷新即可见。
 

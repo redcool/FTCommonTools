@@ -1,9 +1,34 @@
 // 零依赖静态试玩服务器。给任意静态游戏工程用：指定根目录与端口即可在本地浏览器里验收。
 // 不依赖第三方包，只用 Node 标准库；端口被占用时自动向后找一个空闲端口。
+// 可选挂载开发态本机安全 JSON 保存端点（GET /__ft-editor/health 与 POST /__ft-editor/save）。
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+
+import {
+  atomicWriteJsonFile,
+  createEditorSaveHandler,
+  DEFAULT_EDITOR_SAVE_MAX_BYTES,
+  DEFAULT_EDITOR_SAVE_PREFIXES,
+  EDITOR_HEALTH_ENDPOINT_PATH,
+  EDITOR_SAVE_ENDPOINT_PATH,
+  isLoopbackRemoteAddress,
+  validateEditorSaveRelativePath,
+} from './EditorSaveEndpoint.js';
+
+export {
+  atomicWriteJsonFile,
+  createEditorSaveHandler,
+  DEFAULT_EDITOR_SAVE_MAX_BYTES,
+  DEFAULT_EDITOR_SAVE_PREFIXES,
+  EDITOR_HEALTH_ENDPOINT_PATH,
+  EDITOR_SAVE_ENDPOINT_PATH,
+  isLoopbackRemoteAddress,
+  validateEditorSaveRelativePath,
+};
 
 /** 常见静态资源的 Content-Type。游戏工程至少需要 js/mjs/glb/bin 这几类。 */
 export const MIME_TYPE_BY_EXTENSION = Object.freeze({
@@ -36,17 +61,39 @@ const PORT_ATTEMPT_LIMIT = 20;
  * @param {number} [options.port] 首选端口，默认 4180
  * @param {boolean} [options.openBrowser] 启动后是否打开默认浏览器
  * @param {string} [options.host] 监听地址，默认 127.0.0.1
+ * @param {boolean} [options.enableEditorSave] 是否开启开发态本机 JSON 保存端点 POST /__ft-editor/save（默认关闭；只读或生产环境强制关闭）
+ * @param {boolean} [options.readOnly] 只读模式开关，为 true 时强制关闭编辑保存端点
+ * @param {readonly string[]} [options.editorSaveAllowedPrefixes] 可选自定义保存路径白名单前缀
+ * @param {number} [options.editorSaveMaxBytes] 可选保存请求体大小上限（默认 2 MB）
+ * @param {(request: import('node:http').IncomingMessage) => string} [options.resolveRemoteAddress] 可选远端地址解析器（供单测使用）
  * @param {(message: string) => void} [options.onReady] 启动成功回调
- * @returns {Promise<{port:number, url:string, close:() => Promise<void>}>}
+ * @returns {Promise<{port:number, url:string, editorSaveEnabled:boolean, close:() => Promise<void>}>}
  */
 export async function startStaticDevServer(options) {
   const rootDirectory = path.resolve(options.rootDirectory);
   const host = options.host ?? '127.0.0.1';
   const preferredPort = Number.isFinite(Number(options.port)) ? Number(options.port) : 4180;
+  const isProductionOrReadOnly =
+    options.readOnly === true || String(process.env.NODE_ENV || '').toLowerCase() === 'production';
+  const editorSaveEnabled = !isProductionOrReadOnly && Boolean(options.enableEditorSave);
+
+  const handleEditorSaveRequest = createEditorSaveHandler({
+    rootDirectory,
+    enableEditorSave: editorSaveEnabled,
+    allowedPrefixes: options.editorSaveAllowedPrefixes,
+    maxBodyBytes: options.editorSaveMaxBytes,
+    resolveRemoteAddress: options.resolveRemoteAddress,
+  });
 
   const server = http.createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url || '/', `http://${host}`);
+
+      // 优先处理开发态 FTEditor 健康探测与安全保存端点（回环来源 + 路径白名单 + 原子写入）
+      if (await handleEditorSaveRequest(request, response, requestUrl.pathname)) {
+        return;
+      }
+
       const requestedPath = requestUrl.pathname === '/'
         ? DEFAULT_ENTRY_FILE
         : decodeURIComponent(requestUrl.pathname).replace(/^\/+/, '');
@@ -77,7 +124,8 @@ export async function startStaticDevServer(options) {
   const port = await listenWithFallback(server, host, preferredPort);
   const url = `http://${host}:${port}/`;
 
-  const message = `本地试玩服务已启动：${url}（根目录 ${rootDirectory}）`;
+  const editorLabel = editorSaveEnabled ? ' [FTEditor 保存端点已启用]' : '';
+  const message = `本地试玩服务已启动：${url}（根目录 ${rootDirectory}）${editorLabel}`;
   if (typeof options.onReady === 'function') options.onReady(message);
   else process.stdout.write(message + '\n');
 
@@ -86,6 +134,7 @@ export async function startStaticDevServer(options) {
   return {
     port,
     url,
+    editorSaveEnabled,
     close() {
       return new Promise(resolve => server.close(() => resolve()));
     },
@@ -132,4 +181,68 @@ export function openInDefaultBrowser(url) {
   } catch {
     process.stdout.write(`请手动在浏览器打开：${url}\n`);
   }
+}
+
+/**
+ * 解析命令行启动参数（支持 --root / --port / --host / --open / --enable-editor-save / --read-only）。
+ * @param {string[]} argv - 命令行参数数组（不含 node 与脚本路径）。
+ * @returns {{
+ *   rootDirectory: string,
+ *   port: number,
+ *   host: string,
+ *   openBrowser: boolean,
+ *   enableEditorSave: boolean,
+ *   readOnly: boolean
+ * }} 解析结果。
+ */
+export function parseStaticDevServerCliArguments(argv) {
+  const options = {
+    rootDirectory: process.cwd(),
+    port: Number(process.env.PORT || 4180),
+    host: '127.0.0.1',
+    openBrowser: false,
+    enableEditorSave: false,
+    readOnly: false,
+  };
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === '--root' && argv[index + 1]) {
+      options.rootDirectory = path.resolve(argv[index + 1]);
+      index += 1;
+    } else if (token.startsWith('--root=')) {
+      options.rootDirectory = path.resolve(token.slice('--root='.length));
+    } else if (token === '--port' && argv[index + 1]) {
+      options.port = Number(argv[index + 1]);
+      index += 1;
+    } else if (token.startsWith('--port=')) {
+      options.port = Number(token.slice('--port='.length));
+    } else if (token === '--host' && argv[index + 1]) {
+      options.host = argv[index + 1];
+      index += 1;
+    } else if (token.startsWith('--host=')) {
+      options.host = token.slice('--host='.length);
+    } else if (token === '--open') {
+      options.openBrowser = true;
+    } else if (token === '--enable-editor-save') {
+      options.enableEditorSave = true;
+    } else if (token === '--read-only') {
+      options.readOnly = true;
+    }
+  }
+
+  if (options.readOnly) {
+    options.enableEditorSave = false;
+  }
+  return options;
+}
+
+const isDirectExecution =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectExecution) {
+  const cliOptions = parseStaticDevServerCliArguments(process.argv.slice(2));
+  startStaticDevServer(cliOptions).catch((error) => {
+    process.stderr.write(`启动本地试玩服务器失败：${error.message}\n`);
+    process.exitCode = 1;
+  });
 }

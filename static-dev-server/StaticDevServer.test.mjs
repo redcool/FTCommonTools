@@ -1,10 +1,18 @@
-// StaticDevServer 闭环测试：真的起服务、真发请求，验证首页、静态资源、404 与越界 403。
+// StaticDevServer 闭环测试：真的起服务、真发请求，验证首页、静态资源、404、越界 403，
+// 以及 dev-only 本机安全保存端点 GET /__ft-editor/health 与 POST /__ft-editor/save 的四重安全护栏与原子写入。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { startStaticDevServer } from './StaticDevServer.js';
+import {
+  DEFAULT_EDITOR_SAVE_PREFIXES,
+  isLoopbackRemoteAddress,
+  parseStaticDevServerCliArguments,
+  startStaticDevServer,
+  validateEditorSaveRelativePath,
+} from './StaticDevServer.js';
+import { renameWithWindowsRetry } from './EditorSaveEndpoint.js';
 
 async function createFixtureSite() {
   const rootDirectory = await mkdtemp(path.join(tmpdir(), 'ft-dev-server-'));
@@ -59,5 +67,242 @@ test('端口被占用时自动回退到下一个端口', async () => {
   } finally {
     await firstServer.close();
     if (secondServer) await secondServer.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('默认与 readOnly 模式关闭 POST /__ft-editor/save，健康探测如实汇报状态', async () => {
+  const rootDirectory = await createFixtureSite();
+  const defaultServer = await startStaticDevServer({ rootDirectory, port: 4330, onReady: () => {} });
+  const readOnlyServer = await startStaticDevServer({
+    rootDirectory,
+    port: 4335,
+    enableEditorSave: true,
+    readOnly: true,
+    onReady: () => {},
+  });
+
+  try {
+    assert.equal(defaultServer.editorSaveEnabled, false);
+    const healthDefault = await fetch(new URL('/__ft-editor/health', defaultServer.url));
+    assert.equal(healthDefault.status, 200);
+    const healthBody = await healthDefault.json();
+    assert.equal(healthBody.ok, true);
+    assert.equal(healthBody.saveEnabled, false);
+    assert.deepEqual(healthBody.allowedPrefixes, [...DEFAULT_EDITOR_SAVE_PREFIXES]);
+
+    const disabledSave = await fetch(new URL('/__ft-editor/save', defaultServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'content/data/prefabs/gun.prefab.json', content: { id: 'gun' } }),
+    });
+    assert.equal(disabledSave.status, 403);
+    const disabledBody = await disabledSave.json();
+    assert.equal(disabledBody.error, 'editor_save_disabled');
+
+    // readOnly 优先级高于 enableEditorSave
+    assert.equal(readOnlyServer.editorSaveEnabled, false);
+    const readOnlySave = await fetch(new URL('/__ft-editor/save', readOnlyServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'content/data/scenes/village.scene.json', content: { id: 'village' } }),
+    });
+    assert.equal(readOnlySave.status, 403);
+
+    // CLI 参数解析验证
+    const parsedEnable = parseStaticDevServerCliArguments(['--root', rootDirectory, '--port', '5171', '--enable-editor-save']);
+    assert.equal(parsedEnable.enableEditorSave, true);
+    assert.equal(parsedEnable.port, 5171);
+    const parsedReadOnly = parseStaticDevServerCliArguments(['--enable-editor-save', '--read-only']);
+    assert.equal(parsedReadOnly.enableEditorSave, false);
+    assert.equal(parsedReadOnly.readOnly, true);
+  } finally {
+    await defaultServer.close();
+    await readOnlyServer.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('POST /__ft-editor/save 正常原子写入 prefabs/scenes JSON，支持字符串与对象内容且无残留 .tmp', async () => {
+  const rootDirectory = await createFixtureSite();
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4340,
+    enableEditorSave: true,
+    onReady: () => {},
+  });
+
+  try {
+    assert.equal(server.editorSaveEnabled, true);
+    const healthResponse = await fetch(new URL('/__ft-editor/health', server.url));
+    assert.equal(healthResponse.status, 200);
+    const healthJson = await healthResponse.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.saveEnabled, true);
+    assert.deepEqual(healthJson.allowedPrefixes, ['content/data/prefabs/', 'content/data/scenes/']);
+
+    // 1. 兼容 FTEditor EditorSaveBridge：content 为 JSON 字符串写入 prefabs
+    const prefabPayload = { id: 'machete_01', transform: { position: [0, 0.12, -0.05] } };
+    const savePrefabRes = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({
+        path: 'content/data/prefabs/weapons/machete.prefab.json',
+        kind: 'prefab',
+        content: JSON.stringify(prefabPayload),
+      }),
+    });
+    assert.equal(savePrefabRes.status, 200);
+    const savePrefabJson = await savePrefabRes.json();
+    assert.equal(savePrefabJson.ok, true);
+    assert.equal(savePrefabJson.path, 'content/data/prefabs/weapons/machete.prefab.json');
+
+    const prefabDiskPath = path.join(rootDirectory, 'content', 'data', 'prefabs', 'weapons', 'machete.prefab.json');
+    const prefabRawText = await readFile(prefabDiskPath, 'utf8');
+    assert.equal(prefabRawText, `${JSON.stringify(prefabPayload, null, 2)}\n`, '应输出 2 空格 UTF-8 格式化 JSON');
+    const prefabDirFiles = await readdir(path.dirname(prefabDiskPath));
+    assert.equal(prefabDirFiles.some((name) => name.endsWith('.tmp')), false, '原子重命名后不得残留 .tmp');
+
+    // 2. content 为 JSON 对象写入 scenes，并发写同一文件不损坏 JSON
+    const sceneWrites = Array.from({ length: 6 }, (_, index) =>
+      fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: 'content/data/scenes/ganggu_village.scene.json',
+          content: { sceneId: 'ganggu_village', revision: index + 1 },
+        }),
+      })
+    );
+    const sceneResponses = await Promise.all(sceneWrites);
+    for (const res of sceneResponses) {
+      assert.equal(res.status, 200);
+    }
+    const sceneDiskPath = path.join(rootDirectory, 'content', 'data', 'scenes', 'ganggu_village.scene.json');
+    const finalScene = JSON.parse(await readFile(sceneDiskPath, 'utf8'));
+    assert.equal(finalScene.sceneId, 'ganggu_village');
+    assert.ok(finalScene.revision >= 1 && finalScene.revision <= 6);
+    const sceneDirFiles = await readdir(path.dirname(sceneDiskPath));
+    assert.equal(sceneDirFiles.some((name) => name.endsWith('.tmp')), false);
+  } finally {
+    await server.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('POST /__ft-editor/save 严格执行路径白名单、越界 403、非法 JSON 400、超限 413 与非回环 403 护栏', async () => {
+  const rootDirectory = await createFixtureSite();
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4350,
+    enableEditorSave: true,
+    editorSaveMaxBytes: 512,
+    onReady: () => {},
+  });
+  const nonLoopbackServer = await startStaticDevServer({
+    rootDirectory,
+    port: 4355,
+    enableEditorSave: true,
+    resolveRemoteAddress: () => '192.168.1.99',
+    onReady: () => {},
+  });
+
+  try {
+    // 1. 越界 ../、绝对路径、白名单外路径与非 .json 后缀一律 403
+    const forbiddenPaths = [
+      '../outside.json',
+      'content/data/prefabs/../../evil.json',
+      'content/data/scenes/../secret.json',
+      'C:/Windows/evil.json',
+      '/etc/passwd.json',
+      'src/main.js',
+      'content/data/other/foo.json',
+      'content/data/prefabs/not_json.js',
+      'content/data/prefabs/.json',
+    ];
+    for (const badPath of forbiddenPaths) {
+      const response = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: badPath, content: { ok: true } }),
+      });
+      assert.equal(response.status, 403, `非法路径应返回 403：${badPath}`);
+      const payload = await response.json();
+      assert.equal(payload.error, 'forbidden_path');
+    }
+
+    // 2. 非法外层 JSON / 非法内层 content JSON / 缺少 content 返回 400
+    const badOuterJson = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+    assert.equal(badOuterJson.status, 400);
+
+    const badInnerJson = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'content/data/prefabs/bad.prefab.json', content: '{broken' }),
+    });
+    assert.equal(badInnerJson.status, 400);
+    assert.equal((await badInnerJson.json()).error, 'invalid_json_content');
+
+    const missingContent = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'content/data/prefabs/missing.prefab.json' }),
+    });
+    assert.equal(missingContent.status, 400);
+
+    // 3. 超出大小上限返回 413
+    const oversized = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: 'content/data/prefabs/big.prefab.json',
+        content: { padding: 'x'.repeat(1024) },
+      }),
+    });
+    assert.equal(oversized.status, 413);
+
+    // 4. 非 POST 方法返回 405
+    const wrongMethod = await fetch(new URL('/__ft-editor/save', server.url), { method: 'GET' });
+    assert.equal(wrongMethod.status, 405);
+
+    // 5. 非回环远端地址一律 403（覆盖 /save 与 /health）
+    assert.equal(isLoopbackRemoteAddress('127.0.0.1'), true);
+    assert.equal(isLoopbackRemoteAddress('::1'), true);
+    assert.equal(isLoopbackRemoteAddress('::ffff:127.0.0.1'), true);
+    assert.equal(isLoopbackRemoteAddress('192.168.1.99'), false);
+    assert.equal(isLoopbackRemoteAddress('10.0.0.5'), false);
+
+    const nonLoopbackHealth = await fetch(new URL('/__ft-editor/health', nonLoopbackServer.url));
+    assert.equal(nonLoopbackHealth.status, 403);
+    assert.equal((await nonLoopbackHealth.json()).error, 'forbidden_non_loopback');
+
+    const nonLoopbackSave = await fetch(new URL('/__ft-editor/save', nonLoopbackServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: 'content/data/prefabs/remote.prefab.json', content: { a: 1 } }),
+    });
+    assert.equal(nonLoopbackSave.status, 403);
+    assert.equal((await nonLoopbackSave.json()).error, 'forbidden_non_loopback');
+
+    // 6. Windows EPERM/EBUSY 瞬态锁重试单测 + 纯函数路径校验
+    let attempts = 0;
+    await renameWithWindowsRetry('a.tmp', 'a.json', async () => {
+      attempts += 1;
+      if (attempts < 3) {
+        const transientError = new Error('locked');
+        transientError.code = attempts === 1 ? 'EPERM' : 'EBUSY';
+        throw transientError;
+      }
+    });
+    assert.equal(attempts, 3);
+    assert.equal(validateEditorSaveRelativePath('content/data/scenes/ok.scene.json', rootDirectory).valid, true);
+  } finally {
+    await server.close();
+    await nonLoopbackServer.close();
+    await rm(rootDirectory, { recursive: true, force: true });
   }
 });
