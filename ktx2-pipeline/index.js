@@ -1,0 +1,44 @@
+// index.js — FTCommonTools 离线 ktx2-pipeline 模块统一导出入口。
+
+export {
+  computeFullMipLevelCount,
+  decodeNormalByteToComponent,
+  encodeNormalComponentToByte,
+  encodeTangentNormalRgbToXy,
+  generateMipChain,
+  linearToSrgbByte,
+  normalizeTangentNormalVector,
+  packOrmChannels,
+  reconstructNormalZ,
+  srgbByteToLinear,
+  verifyNormalXyRoundTrip,
+} from './NormalMapXyEncoder.js';
+
+export {
+  FT_REQUIRED_KVD_KEYS,
+  KTX2_HEADER_BYTE_LENGTH,
+  KTX2_IDENTIFIER,
+  KTX2_LEVEL_INDEX_ENTRY_BYTES,
+  KTX2_SUPERCOMPRESSION_SCHEMES,
+  KTX2_VK_FORMATS,
+  buildBasicDataFormatDescriptor,
+  decodeKeyValueData,
+  encodeKeyValueData,
+  encodeKtx2Container,
+  estimateGpuMemoryBudget,
+  parseKtx2Container,
+  validateKtx2Buffer,
+} from './Ktx2ContainerCodec.js';
+
+export {
+  buildKtx2Manifest,
+  decodePngBuffer,
+  detectExternalKtx2Tools,
+  encodePngBuffer,
+  inferTextureTypeFromFilename,
+  loadTexturePixelsFromFile,
+  packRgbaPixelsToKtx2Buffer,
+  packTextureFileToKtx2,
+  packTexturesBatch,
+  resolveChannelContract,
+} from './Ktx2TexturePacker.js';

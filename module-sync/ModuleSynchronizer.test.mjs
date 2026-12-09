@@ -22,6 +22,7 @@ test('过滤规则自动剔除离线构建工具目录、测试文件与 Readme'
     'mesh-decimation-pipeline',
     'meshlet-bake-pipeline',
     'fracture-bake-pipeline',
+    'ktx2-pipeline',
     'module-sync',
     'core-math',
     'anim-texture',
@@ -49,6 +50,7 @@ test('syncCommonToolsToProject 将指定运行期模块完整同步到目标工�
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'mesh-decimation-pipeline')), false);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'meshlet-bake-pipeline')), false);
     assert.equal(existsSync(path.join(result.targetVendorDirectory, 'fracture-bake-pipeline')), false);
+    assert.equal(existsSync(path.join(result.targetVendorDirectory, 'ktx2-pipeline')), false);
   } finally {
     rmSync(temporaryProjectRoot, { recursive: true, force: true });
   }

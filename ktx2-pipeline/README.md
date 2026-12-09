@@ -1,0 +1,66 @@
+# `ktx2-pipeline` — 离线 KTX2 纹理压缩与线性法线 XY 双通道打包管线
+
+> **定位**：`FTCommonTools` 离线资产构建模块（已在 `module-sync/ModuleSynchronizer.js` 的 `OFFLINE_ONLY_MODULE_NAMES` 中登记隔离，严禁同步至任何游戏运行期 `vendor/FTCommonTools/`）。  
+> **对齐目标**：与 `FTEngine/ft-pbr/` 运行期材质与 KTX2 解码契约对齐，服务大世界 2K PBR 重纹理与全端硬件显存压缩（桌面 BC7/BC5、移动 ASTC 4×4 / ETC2、兜底 RGBA8），实现同等 2K PBR 场景显存降幅 **`>= 75%`**。  
+> **零依赖红线**：零外部必需 npm 依赖、零跨模块 `import`、零外网 CDN、零硬编码盘符；在无 `toktx` / `basisu` 环境下自动启用**确定性纯 JS 离线打包回退**。
+
+---
+
+## 1. 模块组成
+
+| 文件 | 职责 |
+| --- | --- |
+| `NormalMapXyEncoder.js` | 切线空间 RGB 法线转线性双通道 XY（`R=nx, G=ny`）、`reconstructNormalZ(nx, ny)` 精度往返校验（误差 `< 0.01`）、`packOrmChannels(ao, roughness, metallic)` 与全级 Mip 链降采样（sRGB 线性化 / 法线重归一化） |
+| `Ktx2ContainerCodec.js` | 严格符合 Khronos KTX2 v2.0 规范的二进制编解码器（12B 魔数、80B Header、Level Index、Basic DFD、按字节序排列的 KVD 元数据与 ZLIB 超压缩往返）及 `validateKtx2Buffer` 完整性校验器 |
+| `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、`toktx`/`basisu` 双后端探测与纯 JS 确定性回退、单文件/目录批处理、`--skip-existing` 增量跳过与 `ktx2-manifest.json` 显存预算清单生成 |
+| `pack-ktx2.mjs` | 离线命令行打包 CLI 入口 |
+| `index.js` | 统一 ESM 导出入口 |
+| `tests/Ktx2Pipeline.test.mjs` | 完整 Node 单元测试套件 |
+
+---
+
+## 2. KTX2 容器与 FT_PBR 元数据契约
+
+生成的 `.ktx2` 文件严格满足 Khronos KTX2 v2.0 二进制规范，并在 KVD 段写入以下与 `FTEngine/ft-pbr/` 对齐的元数据键：
+
+| KVD 键名 | 示例值 | 说明 |
+| --- | --- | --- |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.22` | 离线生成器标识 |
+| `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM）或远景轻载档位 |
+| `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` | 运行期着色器通道解包契约 |
+| `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |
+| `ft_estimated_gpu_bytes_bc7` | `5592432` | 桌面端 BC7 完整 Mip 链显存估算（字节） |
+| `ft_estimated_gpu_bytes_bc5` | `5592432` | 桌面端法线 BC5 双通道完整 Mip 链显存估算（字节） |
+| `ft_estimated_gpu_bytes_astc4x4` | `5592432` | 移动端 ASTC 4×4 完整 Mip 链显存估算（字节） |
+| `ft_vram_saving_ratio` | `0.7500` | 相对未压缩 RGBA8 的保守显存节省比例（2K PBR 达 `75.0%`） |
+
+---
+
+## 3. CLI 使用方法
+
+```bash
+# 单文件打包（线性空间法线 XY 双通道）
+node ./ktx2-pipeline/pack-ktx2.mjs \
+  --input ./tmp/brick_normal.png \
+  --output ./tmp/out/brick_normal.ktx2 \
+  --profile uastc \
+  --type normal \
+  --fallback-js
+
+# 目录批量打包 + 增量跳过 + 清单输出
+node ./ktx2-pipeline/pack-ktx2.mjs \
+  --input ./tmp/pbr-src \
+  --output ./tmp/pbr-ktx2 \
+  --profile uastc \
+  --type auto \
+  --skip-existing \
+  --manifest ./tmp/pbr-ktx2/ktx2-manifest.json
+```
+
+---
+
+## 4. 验证方式
+
+```bash
+node --test ./ktx2-pipeline/tests/Ktx2Pipeline.test.mjs
+```

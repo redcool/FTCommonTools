@@ -10,6 +10,7 @@ export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'mesh-decimation-pipeline',
   'meshlet-bake-pipeline',
   'fracture-bake-pipeline',
+  'ktx2-pipeline',
   'qa-automation-toolkit',
   'cross-platform-shell',
   'module-sync',
