@@ -139,7 +139,11 @@ test('POST /__ft-editor/save 正常原子写入 prefabs/scenes JSON，支持字�
     const healthJson = await healthResponse.json();
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.saveEnabled, true);
-    assert.deepEqual(healthJson.allowedPrefixes, ['content/data/prefabs/', 'content/data/scenes/']);
+    assert.deepEqual(healthJson.allowedPrefixes, [
+      'content/data/prefabs/',
+      'content/data/scenes/',
+      'content/data/stories/',
+    ]);
 
     // 1. 兼容 FTEditor EditorSaveBridge：content 为 JSON 字符串写入 prefabs
     const prefabPayload = { id: 'machete_01', transform: { position: [0, 0.12, -0.05] } };
@@ -186,6 +190,107 @@ test('POST /__ft-editor/save 正常原子写入 prefabs/scenes JSON，支持字�
     assert.equal(sceneDirFiles.some((name) => name.endsWith('.tmp')), false);
   } finally {
     await server.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('POST /__ft-editor/save 支持 content/data/stories/*.story.json 原子保存并严格拦截越界/非json/非回环/未开启状态', async () => {
+  const rootDirectory = await createFixtureSite();
+  const enabledServer = await startStaticDevServer({
+    rootDirectory,
+    port: 4345,
+    enableEditorSave: true,
+    onReady: () => {},
+  });
+  const disabledServer = await startStaticDevServer({
+    rootDirectory,
+    port: 4347,
+    enableEditorSave: false,
+    onReady: () => {},
+  });
+  const nonLoopbackServer = await startStaticDevServer({
+    rootDirectory,
+    port: 4349,
+    enableEditorSave: true,
+    resolveRemoteAddress: () => '10.10.0.8',
+    onReady: () => {},
+  });
+
+  try {
+    // 1. GET /__ft-editor/health 包含 content/data/stories/
+    const healthRes = await fetch(new URL('/__ft-editor/health', enabledServer.url));
+    assert.equal(healthRes.status, 200);
+    const healthData = await healthRes.json();
+    assert.equal(healthData.ok, true);
+    assert.equal(healthData.saveEnabled, true);
+    assert.equal(healthData.allowedPrefixes.includes('content/data/stories/'), true);
+
+    // 2. 正常原子写入 content/data/stories/ch0_zhangyuan_arrival.story.json（2 空格 UTF-8 且无 .tmp 残留）
+    const storyPayload = {
+      id: 'ch0_zhangyuan_arrival',
+      chapter: 0,
+      nodes: [
+        { id: 'n1', speaker: '张远', text: '钢骨村到了，先把引擎熄火。' },
+      ],
+    };
+    const saveStoryRes = await fetch(new URL('/__ft-editor/save', enabledServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({
+        path: 'content/data/stories/ch0_zhangyuan_arrival.story.json',
+        kind: 'story',
+        content: JSON.stringify(storyPayload),
+      }),
+    });
+    assert.equal(saveStoryRes.status, 200);
+    const saveStoryJson = await saveStoryRes.json();
+    assert.equal(saveStoryJson.ok, true);
+    assert.equal(saveStoryJson.path, 'content/data/stories/ch0_zhangyuan_arrival.story.json');
+
+    const storyDiskPath = path.join(rootDirectory, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json');
+    const storyDiskText = await readFile(storyDiskPath, 'utf8');
+    assert.equal(storyDiskText, `${JSON.stringify(storyPayload, null, 2)}\n`);
+    const storyDirEntries = await readdir(path.dirname(storyDiskPath));
+    assert.equal(storyDirEntries.some((name) => name.endsWith('.tmp')), false);
+
+    // 3. 越界与非 .json 后缀一律 403
+    for (const badStoryPath of ['content/data/stories/../secret.json', 'content/data/stories/hack.js']) {
+      const badRes = await fetch(new URL('/__ft-editor/save', enabledServer.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: badStoryPath, content: { id: 'bad' } }),
+      });
+      assert.equal(badRes.status, 403, `stories 非法路径应返回 403：${badStoryPath}`);
+      assert.equal((await badRes.json()).error, 'forbidden_path');
+    }
+
+    // 4. 关闭 --enable-editor-save 时严格 403
+    const disabledRes = await fetch(new URL('/__ft-editor/save', disabledServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: 'content/data/stories/ch0_zhangyuan_arrival.story.json',
+        content: storyPayload,
+      }),
+    });
+    assert.equal(disabledRes.status, 403);
+    assert.equal((await disabledRes.json()).error, 'editor_save_disabled');
+
+    // 5. 非回环来源严格 403
+    const remoteRes = await fetch(new URL('/__ft-editor/save', nonLoopbackServer.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: 'content/data/stories/ch0_zhangyuan_arrival.story.json',
+        content: storyPayload,
+      }),
+    });
+    assert.equal(remoteRes.status, 403);
+    assert.equal((await remoteRes.json()).error, 'forbidden_non_loopback');
+  } finally {
+    await enabledServer.close();
+    await disabledServer.close();
+    await nonLoopbackServer.close();
     await rm(rootDirectory, { recursive: true, force: true });
   }
 });

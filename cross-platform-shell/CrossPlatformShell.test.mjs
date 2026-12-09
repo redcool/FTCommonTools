@@ -249,19 +249,21 @@ test('WebBundlePackager strips ft-editor directories at any depth and *.ft-edito
     fs.mkdirSync(path.join(projectDirectory, 'ft-editor'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'src', 'ft-editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'content', 'data', 'stories'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
 
     fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const launched = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json'), '{"id":"ch0"}\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'boot.ft-editor.dev.js'), 'export const devOnly = true;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'ft-editor', 'FtEditorWorkbench.js'), 'export const ui = 1;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor', 'mountFtEditorIfDev.js'), 'export const mount = 1;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'ft-editor', 'nested.js'), 'export const nested = 1;\n', 'utf8');
 
-    // 故意在 runtimeEntries 中显式填入 ft-editor 与 vendor，验证打包器仍全深度剥离
+    // 故意在 runtimeEntries 中显式填入 ft-editor 与 vendor，验证打包器保留 content/data/stories/*.story.json 并全深度剥离 ft-editor
     const shellConfig = Object.assign(
       buildDefaultShellConfigTemplate({ projectId: 'FeiTuEditorStripSample', productName: '编辑器剥离样本', version: '0.1.0.0' }),
-      { runtimeEntries: ['index.html', 'src', 'vendor', 'ft-editor'] }
+      { runtimeEntries: ['index.html', 'src', 'content', 'vendor', 'ft-editor'] }
     );
     fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(shellConfig), 'utf8');
 
@@ -276,6 +278,7 @@ test('WebBundlePackager strips ft-editor directories at any depth and *.ft-edito
     const distWebDirectory = report.webBundle.outputDirectory;
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'index.html')), true);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'main.js')), true);
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json')), true);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'ft-editor')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'vendor', 'FTEngine', 'ft-editor')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'ft-editor')), false);

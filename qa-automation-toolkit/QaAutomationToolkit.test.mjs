@@ -322,11 +322,19 @@ test('ReleaseBundleAuditor blocks release with ERROR if any ft-editor directory 
 
     // 2. 即便是空的 ft-editor/ 目录残留也必须报 ERROR 阻断发版
     fs.mkdirSync(path.join(bundleWithEmptyDir, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
+    fs.mkdirSync(path.join(bundleWithEmptyDir, 'content', 'data', 'stories'), { recursive: true });
     fs.writeFileSync(path.join(bundleWithEmptyDir, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    fs.writeFileSync(path.join(bundleWithEmptyDir, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json'), '{"id":"ch0"}\n', 'utf8');
 
     const emptyDirReport = auditReleaseBundle({ bundleDirectory: bundleWithEmptyDir, targetPlatform: 'web' });
     assert.equal(emptyDirReport.passed, false);
     assert.equal(emptyDirReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-leftover'), true);
+
+    // 3. 剥离 ft-editor/ 后保留运行期 content/data/stories/*.story.json 必须零误报 PASS
+    fs.rmSync(path.join(bundleWithEmptyDir, 'vendor'), { recursive: true, force: true });
+    const cleanStoryReport = auditReleaseBundle({ bundleDirectory: bundleWithEmptyDir, targetPlatform: 'web' });
+    assert.equal(cleanStoryReport.passed, true);
+    assert.equal(cleanStoryReport.issues.length, 0);
   } finally {
     fs.rmSync(bundleWithFiles, { recursive: true, force: true });
     fs.rmSync(bundleWithEmptyDir, { recursive: true, force: true });

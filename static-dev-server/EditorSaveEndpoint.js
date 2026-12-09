@@ -15,6 +15,7 @@ export const EDITOR_HEALTH_ENDPOINT_PATH = '/__ft-editor/health';
 export const DEFAULT_EDITOR_SAVE_PREFIXES = Object.freeze([
   'content/data/prefabs/',
   'content/data/scenes/',
+  'content/data/stories/',
 ]);
 
 /** 默认请求体与 JSON 体积上限（2 MB）。 */
