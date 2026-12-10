@@ -7,6 +7,7 @@ import path from 'node:path';
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor(\/|$)/i },
+  { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts(\/|$)/i },
   { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.ft-editor\.dev\.(?:js|mjs)$/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
@@ -18,7 +19,11 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
 
 const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor$/i },
+  { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts$/i },
 ]);
+
+const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN = /\b(?:ftInspector|__ftEditor)\b/;
+const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs']);
 
 const HTML_RESOURCE_ATTR_PATTERN = /(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
 const EXTERNAL_URL_PATTERN = /^https?:\/\//i;
@@ -267,8 +272,23 @@ export function auditReleaseBundle(options) {
       }
     }
 
-    if (relativePath.toLowerCase().endsWith('.html')) {
-      const htmlContent = fs.readFileSync(absolutePath, 'utf8');
+    const lowerExt = path.posix.extname(relativePath).toLowerCase();
+    let textContent = null;
+    if (DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS.has(lowerExt)) {
+      textContent = fs.readFileSync(absolutePath, 'utf8');
+      const devEntryMatch = FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN.exec(textContent);
+      if (devEntryMatch) {
+        issues.push({
+          severity: 'ERROR',
+          category: 'ft-editor-dev-reference-leftover',
+          file: relativePath,
+          detail: `离线发行包包含开发态编辑器入口引用残留（${devEntryMatch[0]}）`,
+        });
+      }
+    }
+
+    if (lowerExt === '.html') {
+      const htmlContent = textContent !== null ? textContent : fs.readFileSync(absolutePath, 'utf8');
       const refResult = auditHtmlOfflineReferences(bundleDirectory, relativePath, htmlContent);
       checkedReferenceCount += refResult.checkedReferences;
       for (const missing of refResult.missingReferences) {

@@ -5,7 +5,7 @@ FT 工作室统一跨端打包壳公共模板与首期骨架（**Steam Tauri 2**
 ## 一、核心组成
 
 - `ShellConfigContract.js`：`tools/shell.config.json` 声明式配置校验与 SemVer 版本归一化。
-- `WebBundlePackager.js`：离线纯净 `dist-web/` 打包器，自动全深度剔除 `SimpleFileBrain/`、`ft-editor/`、`*.ft-editor.dev.js`、`*.test.mjs` / `tmp` / `.trash`；支持 `procedural-only`（零商业资产演示包）与 `commercial-bundled`（按 `assets.deps.json` 精准裁剪 `SharedAssets` 至 `dist-web/shared-assets/` 并自动产出离线 `__asset-availability.json`），同名目录永不覆盖。
+- `WebBundlePackager.js`：离线纯净 `dist-web/` 打包器，完整保留 9 类运行期声明式 JSON 资产目录（`content/data/{worlds,scenes,prefabs,stories,animations,vfx,weather,daytime,audio}/`），同时自动全深度 0 KB 剔除 `SimpleFileBrain/`、`ft-editor/`、`content/data/editor-layouts/`、`*.ft-editor.dev.js`、`*.test.mjs` / `tmp` / `.trash`；支持 `procedural-only`（零商业资产演示包）与 `commercial-bundled`（按 `assets.deps.json` 精准裁剪 `SharedAssets` 至 `dist-web/shared-assets/` 并自动产出离线 `__asset-availability.json`），同名目录永不覆盖。
 - `TauriTemplateGenerator.js`：生成完整 Tauri 2（Windows / Steam / SteamDeck Linux）工程骨架，内置 `appDataDir` 离线存档（带 `.bak` 防坏档备份）与原生窗口全屏命令。
 - `CapacitorTemplateGenerator.js`：生成完整 Capacitor 6+（Android / iOS）移动端壳骨架与安全区/横竖屏指引。
 - `RuntimeShellBridge.js`：零依赖运行期桥接协议（`window.__FT_SHELL_BRIDGE__`），统一封装平台探测（`tauri`/`capacitor`/`web`）、全屏切换、标准手柄死区归一化（SteamDeck / Xbox / DualSense）与坏档容错本地存档。

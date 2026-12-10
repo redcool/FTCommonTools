@@ -140,9 +140,16 @@ test('POST /__ft-editor/save 正常原子写入 prefabs/scenes JSON，支持字�
     assert.equal(healthJson.ok, true);
     assert.equal(healthJson.saveEnabled, true);
     assert.deepEqual(healthJson.allowedPrefixes, [
-      'content/data/prefabs/',
+      'content/data/worlds/',
       'content/data/scenes/',
+      'content/data/prefabs/',
       'content/data/stories/',
+      'content/data/animations/',
+      'content/data/vfx/',
+      'content/data/weather/',
+      'content/data/daytime/',
+      'content/data/audio/',
+      'content/data/editor-layouts/',
     ]);
 
     // 1. 兼容 FTEditor EditorSaveBridge：content 为 JSON 字符串写入 prefabs
@@ -408,6 +415,88 @@ test('POST /__ft-editor/save 严格执行路径白名单、越界 403、非法 J
   } finally {
     await server.close();
     await nonLoopbackServer.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('POST /__ft-editor/save 全 10 目录白名单（9 类运行期 JSON + editor-layouts）正常原子保存与越权/穿越/反斜杠全面拦截', async () => {
+  const rootDirectory = await createFixtureSite();
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4360,
+    enableEditorSave: true,
+    onReady: () => {},
+  });
+
+  const allowedSamples = [
+    { path: 'content/data/worlds/wasteland.manifest.json', kind: 'world', payload: { worldId: 'wasteland', chunks: 16 } },
+    { path: 'content/data/scenes/east_gate.scene.json', kind: 'scene', payload: { sceneId: 'east_gate', folders: ['Props'] } },
+    { path: 'content/data/prefabs/vehicles/rust_buggy.prefab.json', kind: 'prefab', payload: { prefabId: 'rust_buggy', sockets: 4 } },
+    { path: 'content/data/stories/ch1_convoy.story.json', kind: 'story', payload: { storyId: 'ch1_convoy', nodes: [] } },
+    { path: 'content/data/animations/gate_open.anim.json', kind: 'animation', payload: { clipId: 'gate_open', duration: 1.5 } },
+    { path: 'content/data/vfx/sandstorm_burst.vfx.json', kind: 'vfx', payload: { vfxId: 'sandstorm_burst', stages: 5 } },
+    { path: 'content/data/weather/ash_rain.weather.json', kind: 'weather', payload: { weatherId: 'ash_rain', wind: 0.7 } },
+    { path: 'content/data/daytime/wasteland_cycle.daytime.json', kind: 'daytime', payload: { presetId: 'wasteland_cycle', hours: 24 } },
+    { path: 'content/data/audio/camp_ambience.audio.json', kind: 'audio', payload: { bankId: 'camp_ambience', bus: 'ambient' } },
+    { path: 'content/data/editor-layouts/unreal_dual.layout.json', kind: 'editor-layout', payload: { layoutId: 'unreal_dual', docks: 4 } },
+  ];
+
+  try {
+    // 1. 全部 10 个白名单前缀首次写入 + 二次原子替换均 200 且 0 .tmp 残留
+    for (const sample of allowedSamples) {
+      const firstRes = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          path: sample.path,
+          kind: sample.kind,
+          content: sample.payload,
+        }),
+      });
+      assert.equal(firstRes.status, 200, `白名单路径首次保存应成功：${sample.path}`);
+
+      const updatedPayload = Object.assign({}, sample.payload, { revision: 2 });
+      const replaceRes = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          path: sample.path,
+          kind: sample.kind,
+          content: JSON.stringify(updatedPayload),
+        }),
+      });
+      assert.equal(replaceRes.status, 200, `白名单路径原子替换应成功：${sample.path}`);
+      const diskPath = path.join(rootDirectory, ...sample.path.split('/'));
+      const diskText = await readFile(diskPath, 'utf8');
+      assert.equal(diskText, `${JSON.stringify(updatedPayload, null, 2)}\n`);
+      const dirFiles = await readdir(path.dirname(diskPath));
+      assert.equal(dirFiles.some((name) => name.endsWith('.tmp')), false, `不得残留 .tmp：${sample.path}`);
+    }
+
+    // 2. 越权目录、反斜杠穿越、盘符路径与非 .json 扩展名一律 403
+    const rejectedPaths = [
+      'src/config.json',
+      'FTEngine/config.json',
+      'package.json',
+      'content/data/unknown/foo.json',
+      'content/data/worlds/../secret.json',
+      'content\\data\\worlds\\..\\secret.json',
+      '\\content\\data\\worlds\\evil.json',
+      'X:/temp/evil.json',
+      'content/data/animations/gate_open.js',
+      'content/data/editor-layouts/layout.txt',
+    ];
+    for (const badPath of rejectedPaths) {
+      const badRes = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ path: badPath, content: { blocked: true } }),
+      });
+      assert.equal(badRes.status, 403, `非法或越权路径必须返回 403：${badPath}`);
+      assert.equal((await badRes.json()).error, 'forbidden_path');
+    }
+  } finally {
+    await server.close();
     await rm(rootDirectory, { recursive: true, force: true });
   }
 });

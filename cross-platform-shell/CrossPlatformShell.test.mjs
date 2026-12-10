@@ -242,25 +242,42 @@ test('WebBundlePackager excludes SimpleFileBrain at project root and any nested 
   }
 });
 
-test('WebBundlePackager strips ft-editor directories at any depth and *.ft-editor.dev.js from dist-web release bundles', async () => {
+test('WebBundlePackager preserves all 9 runtime declarative JSON directories while stripping ft-editor, editor-layouts, and *.ft-editor.dev.js (0 KB residue)', async () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-editor-strip-'));
   try {
     const projectDirectory = path.join(tempRoot, 'FeiTuEditorStripSample');
     fs.mkdirSync(path.join(projectDirectory, 'ft-editor'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'src', 'ft-editor'), { recursive: true });
-    fs.mkdirSync(path.join(projectDirectory, 'content', 'data', 'stories'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'content', 'data', 'editor-layouts'), { recursive: true });
     fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+
+    const runtimeJsonFiles = [
+      'content/data/worlds/world.manifest.json',
+      'content/data/scenes/east_gate.scene.json',
+      'content/data/prefabs/crate.prefab.json',
+      'content/data/stories/ch0_zhangyuan_arrival.story.json',
+      'content/data/animations/gate_open.anim.json',
+      'content/data/vfx/sandstorm.vfx.json',
+      'content/data/weather/ash_rain.weather.json',
+      'content/data/daytime/cycle.daytime.json',
+      'content/data/audio/camp.audio.json',
+    ];
+    for (const relPath of runtimeJsonFiles) {
+      const fullPath = path.join(projectDirectory, ...relPath.split('/'));
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, JSON.stringify({ file: relPath }) + '\n', 'utf8');
+    }
 
     fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const launched = true;\n', 'utf8');
-    fs.writeFileSync(path.join(projectDirectory, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json'), '{"id":"ch0"}\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'content', 'data', 'editor-layouts', 'unreal.layout.json'), '{"dock":"left"}\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'boot.ft-editor.dev.js'), 'export const devOnly = true;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'ft-editor', 'FtEditorWorkbench.js'), 'export const ui = 1;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor', 'mountFtEditorIfDev.js'), 'export const mount = 1;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'ft-editor', 'nested.js'), 'export const nested = 1;\n', 'utf8');
 
-    // 故意在 runtimeEntries 中显式填入 ft-editor 与 vendor，验证打包器保留 content/data/stories/*.story.json 并全深度剥离 ft-editor
+    // 故意在 runtimeEntries 中显式填入 ft-editor 与 vendor，验证打包器保留全部 9 类运行期 JSON 并 0 KB 剥离 ft-editor 与 editor-layouts
     const shellConfig = Object.assign(
       buildDefaultShellConfigTemplate({ projectId: 'FeiTuEditorStripSample', productName: '编辑器剥离样本', version: '0.1.0.0' }),
       { runtimeEntries: ['index.html', 'src', 'content', 'vendor', 'ft-editor'] }
@@ -278,7 +295,14 @@ test('WebBundlePackager strips ft-editor directories at any depth and *.ft-edito
     const distWebDirectory = report.webBundle.outputDirectory;
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'index.html')), true);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'main.js')), true);
-    assert.equal(fs.existsSync(path.join(distWebDirectory, 'content', 'data', 'stories', 'ch0_zhangyuan_arrival.story.json')), true);
+    for (const relPath of runtimeJsonFiles) {
+      assert.equal(
+        fs.existsSync(path.join(distWebDirectory, ...relPath.split('/'))),
+        true,
+        `9 类运行期声明式 JSON 必须完整保留：${relPath}`
+      );
+    }
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'content', 'data', 'editor-layouts')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'ft-editor')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'vendor', 'FTEngine', 'ft-editor')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'src', 'ft-editor')), false);

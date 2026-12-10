@@ -29,6 +29,7 @@ function normalizePosixPath(rawPath) {
 const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'simplefilebrain',
   'ft-editor',
+  'editor-layouts',
   '.trash',
   'tmp',
   '.dsh-vision-toolkit',
@@ -36,7 +37,7 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
 ]);
 
 /**
- * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、ft-editor 开发态编辑器、测试文件、tmp/.trash 与开发工具）。
+ * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、ft-editor 开发态编辑器、editor-layouts 开发期布局目录、测试文件、tmp/.trash 与开发工具，同时完整保留 9 类运行期声明式 JSON 资产目录）。
  * @param {string} sourcePath - 磁盘路径。
  * @returns {boolean} 允许打包返回 true。
  */

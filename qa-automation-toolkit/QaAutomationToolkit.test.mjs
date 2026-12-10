@@ -340,3 +340,64 @@ test('ReleaseBundleAuditor blocks release with ERROR if any ft-editor directory 
     fs.rmSync(bundleWithEmptyDir, { recursive: true, force: true });
   }
 });
+
+test('ReleaseBundleAuditor allows all 9 runtime declarative JSON dirs while blocking editor-layouts (files/empty dir) and ftInspector/__ftEditor dev references', () => {
+  const cleanBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-9dirs-clean-'));
+  const badLayoutsBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-layouts-leak-'));
+  const badEmptyLayoutBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-layouts-empty-'));
+  const badDevRefBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-devref-leak-'));
+  try {
+    // 1. 含全部 9 类运行期声明式 JSON 的纯净正式包必须 0 报错通过
+    const runtimeNineDirs = [
+      ['worlds', 'world.manifest.json'],
+      ['scenes', 'east_gate.scene.json'],
+      ['prefabs', 'crate.prefab.json'],
+      ['stories', 'ch0.story.json'],
+      ['animations', 'door.anim.json'],
+      ['vfx', 'dust.vfx.json'],
+      ['weather', 'ash.weather.json'],
+      ['daytime', 'cycle.daytime.json'],
+      ['audio', 'ambience.audio.json'],
+    ];
+    fs.mkdirSync(path.join(cleanBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cleanBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(cleanBundle, 'src', 'main.js'), 'export const runtimeReady = true;\n', 'utf8');
+    for (const [dirName, fileName] of runtimeNineDirs) {
+      const targetDir = path.join(cleanBundle, 'content', 'data', dirName);
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, fileName), JSON.stringify({ kind: dirName }) + '\n', 'utf8');
+    }
+    const cleanReport = auditReleaseBundle({ bundleDirectory: cleanBundle, targetPlatform: 'tauri' });
+    assert.equal(cleanReport.passed, true);
+    assert.equal(cleanReport.issues.length, 0);
+
+    // 2. content/data/editor-layouts/*.layout.json 泄漏必须报 ERROR 阻断
+    fs.mkdirSync(path.join(badLayoutsBundle, 'content', 'data', 'editor-layouts'), { recursive: true });
+    fs.writeFileSync(path.join(badLayoutsBundle, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    fs.writeFileSync(path.join(badLayoutsBundle, 'content', 'data', 'editor-layouts', 'default.layout.json'), '{"dock":1}\n', 'utf8');
+    const layoutsReport = auditReleaseBundle({ bundleDirectory: badLayoutsBundle, targetPlatform: 'web' });
+    assert.equal(layoutsReport.passed, false);
+    assert.equal(layoutsReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'editor-layouts-leftover'), true);
+
+    // 3. 空的 content/data/editor-layouts/ 目录残留也必须报 ERROR 阻断
+    fs.mkdirSync(path.join(badEmptyLayoutBundle, 'content', 'data', 'editor-layouts'), { recursive: true });
+    fs.writeFileSync(path.join(badEmptyLayoutBundle, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    const emptyLayoutReport = auditReleaseBundle({ bundleDirectory: badEmptyLayoutBundle, targetPlatform: 'web' });
+    assert.equal(emptyLayoutReport.passed, false);
+    assert.equal(emptyLayoutReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'editor-layouts-leftover'), true);
+
+    // 4. 正式包脚本或 HTML 含 ftInspector / __ftEditor 开发态入口引用必须报 ERROR 阻断
+    fs.mkdirSync(path.join(badDevRefBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badDevRefBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script><script>window.ftInspector = true;</script>', 'utf8');
+    fs.writeFileSync(path.join(badDevRefBundle, 'src', 'main.js'), 'globalThis.__ftEditor?.open();\n', 'utf8');
+    const devRefReport = auditReleaseBundle({ bundleDirectory: badDevRefBundle, targetPlatform: 'capacitor' });
+    assert.equal(devRefReport.passed, false);
+    const devRefIssues = devRefReport.issues.filter((item) => item.severity === 'ERROR' && item.category === 'ft-editor-dev-reference-leftover');
+    assert.equal(devRefIssues.length, 2);
+  } finally {
+    fs.rmSync(cleanBundle, { recursive: true, force: true });
+    fs.rmSync(badLayoutsBundle, { recursive: true, force: true });
+    fs.rmSync(badEmptyLayoutBundle, { recursive: true, force: true });
+    fs.rmSync(badDevRefBundle, { recursive: true, force: true });
+  }
+});

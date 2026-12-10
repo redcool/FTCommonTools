@@ -11,11 +11,28 @@ import process from 'node:process';
 export const EDITOR_SAVE_ENDPOINT_PATH = '/__ft-editor/save';
 export const EDITOR_HEALTH_ENDPOINT_PATH = '/__ft-editor/health';
 
-/** 默认允许写入的项目相对目录前缀白名单。 */
-export const DEFAULT_EDITOR_SAVE_PREFIXES = Object.freeze([
-  'content/data/prefabs/',
+/** 默认允许写入的 9 类运行期声明式 JSON 目录前缀白名单（正式包完整保留）。 */
+export const DEFAULT_RUNTIME_JSON_SAVE_PREFIXES = Object.freeze([
+  'content/data/worlds/',
   'content/data/scenes/',
+  'content/data/prefabs/',
   'content/data/stories/',
+  'content/data/animations/',
+  'content/data/vfx/',
+  'content/data/weather/',
+  'content/data/daytime/',
+  'content/data/audio/',
+]);
+
+/** 仅开发态允许写入的编辑器布局目录前缀（正式包 0 KB 强制剥离）。 */
+export const DEFAULT_DEV_ONLY_SAVE_PREFIXES = Object.freeze([
+  'content/data/editor-layouts/',
+]);
+
+/** 默认允许写入的项目相对目录前缀白名单（全 10 前缀：9 类运行期声明式 JSON + 1 类开发期布局预设）。 */
+export const DEFAULT_EDITOR_SAVE_PREFIXES = Object.freeze([
+  ...DEFAULT_RUNTIME_JSON_SAVE_PREFIXES,
+  ...DEFAULT_DEV_ONLY_SAVE_PREFIXES,
 ]);
 
 /** 默认请求体与 JSON 体积上限（2 MB）。 */
