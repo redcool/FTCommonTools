@@ -274,6 +274,7 @@ test('WebBundlePackager preserves all 9 runtime declarative JSON directories whi
     fs.writeFileSync(path.join(projectDirectory, 'content', 'data', 'editor-layouts', 'unreal.layout.json'), '{"dock":"left"}\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'boot.ft-editor.dev.js'), 'export const devOnly = true;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'ft-editor', 'FtEditorWorkbench.js'), 'export const ui = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', '.ft-engine-sync-lock.json'), '{"engineVersion":"0.0.1.28"}\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor', 'mountFtEditorIfDev.js'), 'export const mount = 1;\n', 'utf8');
     fs.writeFileSync(path.join(projectDirectory, 'src', 'ft-editor', 'nested.js'), 'export const nested = 1;\n', 'utf8');
 
@@ -302,6 +303,7 @@ test('WebBundlePackager preserves all 9 runtime declarative JSON directories whi
         `9 类运行期声明式 JSON 必须完整保留：${relPath}`
       );
     }
+    assert.equal(fs.existsSync(path.join(distWebDirectory, 'vendor', 'FTEngine', '.ft-engine-sync-lock.json')), true);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'content', 'data', 'editor-layouts')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'ft-editor')), false);
     assert.equal(fs.existsSync(path.join(distWebDirectory, 'vendor', 'FTEngine', 'ft-editor')), false);

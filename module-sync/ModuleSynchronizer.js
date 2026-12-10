@@ -14,6 +14,7 @@ export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'hlod-bake-pipeline',
   'qa-automation-toolkit',
   'cross-platform-shell',
+  'sync-ft-engine',
   'module-sync',
   'examples',
   'Human_AI_Sync_Info',

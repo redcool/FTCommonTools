@@ -1,0 +1,21 @@
+// index.js — sync-ft-engine 模块统一导出入口。
+
+export {
+  DEFAULT_LOCK_FILE_NAME,
+  DEFAULT_SYNC_MANIFEST_NAME,
+  DEFAULT_TARGET_DIRECTORY,
+  SYNC_LOCK_SCHEMA_VERSION,
+  computeAggregateContentSha256,
+  computeBufferSha256,
+  discoverAvailableEngineModules,
+  extractCrossModuleDependenciesFromSource,
+  formatSyncReportText,
+  isValidEngineModuleName,
+  loadSyncManifest,
+  readEnginePackageVersion,
+  resolveModuleDependencyClosure,
+  shouldIncludeEngineFile,
+  syncFtEngineToProject,
+} from './SyncFtEngineCore.js';
+
+export { parseSyncCliArguments } from './sync-ft-engine.mjs';

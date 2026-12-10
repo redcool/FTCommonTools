@@ -360,8 +360,10 @@ test('ReleaseBundleAuditor allows all 9 runtime declarative JSON dirs while bloc
       ['audio', 'ambience.audio.json'],
     ];
     fs.mkdirSync(path.join(cleanBundle, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(cleanBundle, 'vendor', 'FTEngine'), { recursive: true });
     fs.writeFileSync(path.join(cleanBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
     fs.writeFileSync(path.join(cleanBundle, 'src', 'main.js'), 'export const runtimeReady = true;\n', 'utf8');
+    fs.writeFileSync(path.join(cleanBundle, 'vendor', 'FTEngine', '.ft-engine-sync-lock.json'), '{"engineVersion":"0.0.1.28"}\n', 'utf8');
     for (const [dirName, fileName] of runtimeNineDirs) {
       const targetDir = path.join(cleanBundle, 'content', 'data', dirName);
       fs.mkdirSync(targetDir, { recursive: true });
