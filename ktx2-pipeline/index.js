@@ -42,3 +42,17 @@ export {
   packTexturesBatch,
   resolveChannelContract,
 } from './Ktx2TexturePacker.js';
+
+export {
+  DEFAULT_WASTELAND_SPLAT_LAYERS,
+  TERRAIN_LOW_POWER_VRAM_BUDGET_BYTES,
+  TERRAIN_ORM_CHANNEL_ORDER,
+  TERRAIN_SPLAT_LAYER_COUNT,
+  assertTerrainOrmChannelOrder,
+  assertTerrainWeightProfile,
+  generateProceduralBaseAndWeightMaps,
+  generateProceduralTerrainLayerTextures,
+  generateSharedMicroNoiseTextures,
+  normalizeAndValidateSplatWeights,
+  packTerrainSplatSet,
+} from './TerrainSplatPacker.js';

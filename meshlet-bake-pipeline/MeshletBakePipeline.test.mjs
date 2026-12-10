@@ -31,7 +31,16 @@ import { bakeMeshletsBatch } from './bake-meshlets.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(THIS_DIR, '..', '..');
-const FTENGINE_GPU_DRIVEN_INDEX = path.join(WORKSPACE_ROOT, 'FTEngine', 'gpu-driven-render', 'index.js');
+const FTENGINE_MESHLET_BUILDER = path.join(WORKSPACE_ROOT, 'FTEngine', 'gpu-driven-render', 'MeshletBuilder.js');
+const FTENGINE_GPU_CONTRACTS = path.join(WORKSPACE_ROOT, 'FTEngine', 'gpu-driven-render', 'GpuDrivenContracts.js');
+
+async function loadFtEngineMeshletApi() {
+  const [builderMod, contractsMod] = await Promise.all([
+    import(pathToFileURL(FTENGINE_MESHLET_BUILDER).href),
+    import(pathToFileURL(FTENGINE_GPU_CONTRACTS).href),
+  ]);
+  return { ...contractsMod, ...builderMod };
+}
 
 /**
  * 构造确定性 UV 球体并打包成标准合法 GLB 2.0 二进制缓冲，支持节点平移/缩放与材质选项。
@@ -194,8 +203,8 @@ test('GLB 解析器正确应用节点 TRS 变换、识别材质分桶并生成�
 });
 
 test('离线 .mlet.bin 与 FTEngine/gpu-driven-render decodeMeshletAssetBinary 100% 无损往返且逐字节一致', async () => {
-  assert.equal(existsSync(FTENGINE_GPU_DRIVEN_INDEX), true, `未找到 FTEngine 模块：${FTENGINE_GPU_DRIVEN_INDEX}`);
-  const ftEngine = await import(pathToFileURL(FTENGINE_GPU_DRIVEN_INDEX).href);
+  assert.equal(existsSync(FTENGINE_MESHLET_BUILDER), true, `未找到 FTEngine 模块：${FTENGINE_MESHLET_BUILDER}`);
+  const ftEngine = await loadFtEngineMeshletApi();
 
   const { glbBytes, expectedTriangles, expectedVertices } = buildSyntheticGlb({
     widthSegments: 20,
@@ -306,10 +315,10 @@ test('批处理 --skip-existing 查库跳过幂等更新并正确回写 catalog.
 
 test('SharedAssets/meshlets 真实预切 .mlet.bin 全部通过 FTEngine decodeMeshletAssetBinary 无损往返校验', async () => {
   const sharedCatalogPath = path.join(WORKSPACE_ROOT, 'SharedAssets', 'catalog.json');
-  if (!existsSync(sharedCatalogPath) || !existsSync(FTENGINE_GPU_DRIVEN_INDEX)) {
+  if (!existsSync(sharedCatalogPath) || !existsSync(FTENGINE_MESHLET_BUILDER)) {
     return;
   }
-  const ftEngine = await import(pathToFileURL(FTENGINE_GPU_DRIVEN_INDEX).href);
+  const ftEngine = await loadFtEngineMeshletApi();
   const catalog = JSON.parse(await readFile(sharedCatalogPath, 'utf8'));
   const meshletEntries = (catalog.entries || []).filter((e) => Boolean(e.meshletBin?.path));
   assert.ok(meshletEntries.length >= 20, `期望至少 20 件 .mlet.bin，实测 ${meshletEntries.length}`);
@@ -380,8 +389,8 @@ test('--single-sided 开关可对封闭 doubleSided GLB 强制启用背面法线
     assert.equal((resSingle.results[0].flags & MESHLET_FLAGS.DOUBLE_SIDED) === 0, true);
     assert.ok(resSingle.results[0].cullableConeCount > 0, '单面模式必须产出可剔除背面法线锥');
 
-    if (existsSync(FTENGINE_GPU_DRIVEN_INDEX)) {
-      const ftEngine = await import(pathToFileURL(FTENGINE_GPU_DRIVEN_INDEX).href);
+    if (existsSync(FTENGINE_MESHLET_BUILDER)) {
+      const ftEngine = await loadFtEngineMeshletApi();
       const binBytes = await readFile(resSingle.results[0].meshletPath);
       const decoded = ftEngine.decodeMeshletAssetBinary(binBytes);
       assert.equal(decoded.triangleCount, expectedTriangles);

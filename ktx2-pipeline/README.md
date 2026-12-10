@@ -14,8 +14,11 @@
 | `Ktx2ContainerCodec.js` | 严格符合 Khronos KTX2 v2.0 规范的二进制编解码器（12B 魔数、80B Header、Level Index、Basic DFD、按字节序排列的 KVD 元数据与 ZLIB 超压缩往返）及 `validateKtx2Buffer` 完整性校验器 |
 | `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、`toktx`/`basisu` 双后端探测与纯 JS 确定性回退、单文件/目录批处理、`--skip-existing` 增量跳过与 `ktx2-manifest.json` 显存预算清单生成 |
 | `pack-ktx2.mjs` | 离线命令行打包 CLI 入口 |
+| `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包器：强制锁死 `ORM`（拒 `ROM`）、强制 `splat_weight` 仅 `uastc` 且逐像素归一化 `R+G+B+A === 255`、输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
+| `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
 | `index.js` | 统一 ESM 导出入口 |
-| `tests/Ktx2Pipeline.test.mjs` | 完整 Node 单元测试套件 |
+| `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / 隔离门禁单元测试 |
+| `tests/TerrainSplatPacker.test.mjs` | Phase F1 地形套图 ORM/权重硬门禁、双档显存预算与跨仓兼容单元测试 |
 
 ---
 
@@ -55,6 +58,14 @@ node ./ktx2-pipeline/pack-ktx2.mjs \
   --type auto \
   --skip-existing \
   --manifest ./tmp/pbr-ktx2/ktx2-manifest.json
+# Phase F1 地形 BaseMap + 4-Splat 双档套图打包（强制 ORM + uastc 权重归一化）
+node ./ktx2-pipeline/pack-terrain-splat.mjs \
+  --biome wasteland_steelbone \
+  --output ./tmp/terrain-ktx2/wasteland_steelbone \
+  --tier both \
+  --base-size 512 \
+  --splat-size 512 \
+  --skip-existing
 ```
 
 ---
@@ -62,5 +73,5 @@ node ./ktx2-pipeline/pack-ktx2.mjs \
 ## 4. 验证方式
 
 ```bash
-node --test ./ktx2-pipeline/tests/Ktx2Pipeline.test.mjs
+node --test ./ktx2-pipeline/tests/Ktx2Pipeline.test.mjs ./ktx2-pipeline/tests/TerrainSplatPacker.test.mjs
 ```
