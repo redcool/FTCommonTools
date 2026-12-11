@@ -374,3 +374,47 @@ test('WebBundlePackager strips dual-track editor/ + ft-editor/ + *.editor.dev.js
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('TauriTemplateGenerator CSP allows worker-src self blob and CapacitorTemplateGenerator documents Transferable Module Worker rules', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-worker-csp-'));
+  try {
+    const projectDirectory = path.join(tempRoot, 'FeiTuWorkerCspSample');
+    fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    const shellConfig = buildDefaultShellConfigTemplate({
+      projectId: 'FeiTuWorkerCspSample',
+      productName: 'Worker CSP 样本',
+      version: '0.1.0.0',
+    });
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(shellConfig), 'utf8');
+
+    const report = await runCrossPlatformShellOrchestrator({
+      action: 'build-all',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: path.join(projectDirectory, 'tmp', 'dist-worker-csp'),
+    });
+    assert.equal(report.ok, true);
+
+    const tauriConf = JSON.parse(
+      fs.readFileSync(path.join(report.tauri.tauriDirectory, 'src-tauri', 'tauri.conf.json'), 'utf8')
+    );
+    assert.match(tauriConf.app.security.csp, /worker-src\s+'self'\s+blob:/);
+
+    const capConf = JSON.parse(
+      fs.readFileSync(path.join(report.capacitor.capacitorDirectory, 'capacitor.config.json'), 'utf8')
+    );
+    assert.equal(capConf.server.androidScheme, 'https');
+    assert.equal(capConf.server.iosScheme, 'capacitor');
+
+    const mobileGuide = fs.readFileSync(
+      path.join(report.capacitor.capacitorDirectory, 'MOBILE_BUILD.md'),
+      'utf8'
+    );
+    assert.match(mobileGuide, /Transferable/);
+    assert.match(mobileGuide, /SharedArrayBuffer/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

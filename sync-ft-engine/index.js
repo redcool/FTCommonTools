@@ -9,6 +9,7 @@ export {
   computeBufferSha256,
   discoverAvailableEngineModules,
   extractCrossModuleDependenciesFromSource,
+  extractRelativeWorkerUrlSpecifiers,
   formatSyncReportText,
   isValidEngineModuleName,
   loadSyncManifest,

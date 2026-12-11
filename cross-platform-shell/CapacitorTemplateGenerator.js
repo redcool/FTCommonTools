@@ -18,6 +18,7 @@ export function buildCapacitorConfigObject(shellConfig, webDir = '../dist-web') 
     webDir,
     bundledWebRuntime: false,
     server: {
+      // Android 采用 https://localhost、iOS 采用 capacitor://localhost 同源离线协议，保障无 COOP/COEP 纯 Transferable ESM Module Worker（new Worker(new URL(..., import.meta.url), { type: 'module' })）同源加载不触发 file:// SecurityError
       androidScheme: 'https',
       iosScheme: 'capacitor',
     },
@@ -76,6 +77,12 @@ export async function generateCapacitorShellSkeleton(options) {
     `- **版本**：\`${shellConfig.version}\`（SemVer \`${shellConfig.semverVersion}\`）`,
     `- **方向锁定建议**：\`${shellConfig.mobile?.orientation || 'landscape'}\``,
     `- **安全区适配**：保持 HTML \`viewport-fit=cover\` 与 CSS \`env(safe-area-inset-*)\``,
+    '',
+    '## Web Worker 与离线资源兼容约束（Android WebView / iOS WKWebView）',
+    '',
+    '- 移动端离线壳采用 `https://localhost`（Android）与 `capacitor://localhost`（iOS），默认不开启 COOP/COEP 响应头；',
+    '- `FTEngine` `WorkerJobSystem` 必须严格使用 `Transferable`（`ArrayBuffer` 归还池），严禁强依赖 `SharedArrayBuffer`；',
+    '- Worker 脚本严禁出现 bare specifier（如 `import ... from \'three\'`，WebView Module Worker 不继承主页面 `importmap`），并在低版本 WebView 构造受限时无缝回退主线程执行。',
     '',
     '## 首包构建命令',
     '',

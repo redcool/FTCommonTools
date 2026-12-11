@@ -69,6 +69,31 @@ const DEV_EDITOR_TOP_DIRS = new Set(['editor', 'ft-editor']);
 const SAFE_MODULE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const RELATIVE_IMPORT_SPECIFIER_PATTERN =
   /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const RELATIVE_WORKER_URL_PATTERNS = Object.freeze([
+  /\bnew\s+URL\s*\(\s*['"]([^'"]+\.worker\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+]);
+
+/**
+ * 从脚本源代码中提取相对路径 Worker 脚本引用（new URL('./...worker.js', import.meta.url) 或 new Worker(new URL(..., import.meta.url))）。
+ * @param {string} sourceText - JS/MJS 源码文本。
+ * @returns {string[]} 去重排序后的相对 Worker 脚本路径数组（已去除 query/hash）。
+ */
+export function extractRelativeWorkerUrlSpecifiers(sourceText) {
+  const results = new Set();
+  const text = String(sourceText || '');
+  for (const pattern of RELATIVE_WORKER_URL_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const rawSpecifier = String(match[1] || '').trim().split(/[?#]/)[0];
+      if (rawSpecifier && rawSpecifier.startsWith('.')) {
+        results.add(rawSpecifier);
+      }
+    }
+  }
+  return Array.from(results).sort();
+}
 
 /**
  * 计算 Buffer 的 SHA-256 十六进制摘要。
@@ -378,11 +403,20 @@ export function extractCrossModuleDependenciesFromSource(
   const virtualFilePath = `/${normalizedCurrent}/${toPosixPath(fileRelativeInsideModule)}`;
   const virtualDir = path.posix.dirname(virtualFilePath);
 
+  const rawSpecifiers = [];
   RELATIVE_IMPORT_SPECIFIER_PATTERN.lastIndex = 0;
   let match;
   while ((match = RELATIVE_IMPORT_SPECIFIER_PATTERN.exec(String(sourceText || ''))) !== null) {
-    const specifier = String(match[1] || match[2] || '').trim();
-    if (!specifier || !specifier.startsWith('.')) continue;
+    const specifier = String(match[1] || match[2] || '').trim().split(/[?#]/)[0];
+    if (specifier && specifier.startsWith('.')) {
+      rawSpecifiers.push(specifier);
+    }
+  }
+  for (const workerSpecifier of extractRelativeWorkerUrlSpecifiers(sourceText)) {
+    rawSpecifiers.push(workerSpecifier);
+  }
+
+  for (const specifier of rawSpecifiers) {
     const resolvedPosix = path.posix.normalize(path.posix.join(virtualDir, specifier));
     const segments = resolvedPosix.replace(/^\/+/, '').split('/').filter(Boolean);
     if (segments.length === 0) continue;

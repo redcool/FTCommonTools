@@ -17,12 +17,19 @@ import {
   analyzeMemoryGrowthSeries,
   buildBrowserProbeInjectionScript,
   createStandardQaProbe,
+  normalizeFtProfilerSnapshot,
   normalizeProbeMetrics,
 } from './QaProbeProtocol.js';
-import { auditReleaseBundle } from './ReleaseBundleAuditor.js';
+import {
+  auditJsOfflineWorkerReferences,
+  auditReleaseBundle,
+  auditWorkerScriptBareSpecifiers,
+} from './ReleaseBundleAuditor.js';
 import {
   evaluateEditorDomInspection,
+  FALLBACK_MIME_TYPES,
   isEditorAssetRequestUrl,
+  startFallbackStaticServer,
 } from './HeadlessSmokeRunner.js';
 import { formatQaReportMarkdown } from './QaSuiteOrchestrator.js';
 import { runRepositorySyntaxAndTests } from './WorkspaceTestRunner.js';
@@ -541,4 +548,191 @@ test('HeadlessSmokeRunner --editor-check evaluator asserts 0 normal editor reque
   });
   assert.equal(agentFail.passed, false);
   assert.equal(agentFail.failures.length, 3);
+});
+
+test('QaProbeProtocol prefers window.__ftProfiler.getSnapshot() 6-group frozen contract, feeds analyzeMemoryGrowthSeries, and smoothly falls back when absent', () => {
+  const sampleProfilerSnapshot = {
+    schemaVersion: '2.0.0',
+    backend: 'webgl2',
+    qualityPreset: 'high',
+    drsScale: 0.875,
+    fps: 58.6,
+    frameTimeMs: { avg: 17.06, p95: 19.4 },
+    drawCalls: 94,
+    triangles: 48200,
+    memory: { jsHeapMb: 42.5 },
+    gpuMemory: { geometries: 31, textures: 14, textureSlotsUsed: 14 },
+    soakDelta: { geometries: 0, textures: 0 },
+    viewport: { width: 1280, height: 800, canvasAreaRatio: 1 },
+    streaming: { pendingJobs: 1, mainThreadUploadMs: 1.2 },
+    ai: { activeAgents: 40, flowFieldWorkerMs: 0.8 },
+    domains: { renderMs: 9.2, physicsMs: 2.1, aiMs: 1.4, audioMs: 0.3 },
+    contextLostCount: 0,
+    contextRestoredCount: 0,
+    errorCount: 0,
+  };
+
+  // 1. normalizeFtProfilerSnapshot 与 normalizeProbeMetrics 完整保留全部 6 组冻结字段并映射标准指标
+  const extracted = normalizeFtProfilerSnapshot(sampleProfilerSnapshot);
+  assert.equal(extracted.schemaVersion, '2.0.0');
+  assert.equal(extracted.backend, 'webgl2');
+  assert.equal(extracted.qualityPreset, 'high');
+  assert.equal(extracted.drsScale, 0.875);
+  assert.deepEqual(extracted.gpuMemory, { geometries: 31, textures: 14, textureSlotsUsed: 14 });
+  assert.deepEqual(extracted.domains, { renderMs: 9.2, physicsMs: 2.1, aiMs: 1.4, audioMs: 0.3 });
+
+  const normalized = normalizeProbeMetrics(sampleProfilerSnapshot);
+  assert.equal(normalized.adapterSource, 'ft-profiler');
+  assert.equal(normalized.fps, 58.6);
+  assert.equal(normalized.drawCalls, 94);
+  assert.equal(normalized.triangles, 48200);
+  assert.equal(normalized.renderer.info.memory.geometries, 31);
+  assert.equal(normalized.renderer.info.memory.textures, 14);
+  assert.equal(normalized.profiler.qualityPreset, 'high');
+  assert.equal(normalized.profiler.contextLostCount, 0);
+
+  // 2. analyzeMemoryGrowthSeries 直接无缝消费 __ftProfiler 快照序列
+  const profilerSoakStable = analyzeMemoryGrowthSeries([
+    { gpuMemory: { geometries: 31, textures: 14 } },
+    { gpuMemory: { geometries: 31, textures: 14 } },
+    { gpuMemory: { geometries: 31, textures: 14 } },
+    { gpuMemory: { geometries: 31, textures: 14 } },
+  ]);
+  assert.equal(profilerSoakStable.leaked, false);
+  assert.equal(profilerSoakStable.geometriesDelta, 0);
+
+  const profilerSoakLeak = analyzeMemoryGrowthSeries([
+    { gpuMemory: { geometries: 30, textures: 14 } },
+    { gpuMemory: { geometries: 35, textures: 14 } },
+    { gpuMemory: { geometries: 40, textures: 14 } },
+    { gpuMemory: { geometries: 45, textures: 14 } },
+    { gpuMemory: { geometries: 50, textures: 14 } },
+  ]);
+  assert.equal(profilerSoakLeak.leaked, true);
+  assert.equal(profilerSoakLeak.geometriesDelta, 20);
+
+  // 3. 在沙盒模拟浏览器环境中验证注入脚本优先读取 __ftProfiler，缺失时平滑降级 legacy/__FEITU_DEBUG__
+  const runInjectionWithWindow = (mockWin) => {
+    const mockDoc = { addEventListener() {} };
+    const fn = new Function('window', 'document', buildBrowserProbeInjectionScript());
+    fn(mockWin, mockDoc);
+    return mockWin.__FT_QA_PROBE__.getMetrics();
+  };
+
+  const withProfilerWin = {
+    addEventListener() {},
+    requestAnimationFrame() {},
+    __ftProfiler: { getSnapshot: () => sampleProfilerSnapshot },
+    __FEITU_DEBUG__: { fps: 12, drawCalls: 999 },
+  };
+  const mProfiler = runInjectionWithWindow(withProfilerWin);
+  assert.equal(mProfiler.adapterSource, 'ft-profiler');
+  assert.equal(mProfiler.fps, 58.6);
+  assert.equal(mProfiler.drawCalls, 94);
+  assert.equal(mProfiler.renderer.info.memory.geometries, 31);
+  assert.equal(mProfiler.profiler.backend, 'webgl2');
+
+  const withoutProfilerWin = {
+    addEventListener() {},
+    requestAnimationFrame() {},
+    __FEITU_DEBUG__: { fps: 47, drawCalls: 66, triangles: 8800 },
+  };
+  const mFallback = runInjectionWithWindow(withoutProfilerWin);
+  assert.equal(mFallback.adapterSource, 'legacy:__FEITU_DEBUG__+webgl-hook');
+  assert.equal(mFallback.fps, 47);
+  assert.equal(mFallback.drawCalls, 66);
+  assert.equal(mFallback.profiler, null);
+});
+
+test('HeadlessSmokeRunner fallback static server serves .wgsl and .ktx2 with accurate MIME types', async () => {
+  assert.equal(FALLBACK_MIME_TYPES['.wgsl'], 'text/plain; charset=utf-8');
+  assert.equal(FALLBACK_MIME_TYPES['.ktx2'], 'image/ktx2');
+
+  const siteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-mime-'));
+  const server = await startFallbackStaticServer(siteDir, false);
+  try {
+    fs.writeFileSync(path.join(siteDir, 'shader.wgsl'), '@vertex fn vs() {}\n', 'utf8');
+    fs.writeFileSync(path.join(siteDir, 'tex.ktx2'), Buffer.from([0xab, 0x4b, 0x54, 0x58]));
+
+    const wgslRes = await fetch(new URL('shader.wgsl', server.url));
+    assert.equal(wgslRes.status, 200);
+    assert.equal(wgslRes.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+    const ktx2Res = await fetch(new URL('tex.ktx2', server.url));
+    assert.equal(ktx2Res.status, 200);
+    assert.equal(ktx2Res.headers.get('content-type'), 'image/ktx2');
+  } finally {
+    await server.close();
+    fs.rmSync(siteDir, { recursive: true, force: true });
+  }
+});
+
+test('ReleaseBundleAuditor audits offline Worker URL existence and blocks bare specifiers (e.g. three) inside Module Worker scripts', () => {
+  const cleanWorkerBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-worker-ok-'));
+  const badWorkerBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-worker-bad-'));
+  try {
+    // 1. 正常离线 Worker 包：目标 worker 存在且仅使用相对 ESM 导入 -> PASS
+    fs.mkdirSync(path.join(cleanWorkerBundle, 'src', 'workers'), { recursive: true });
+    fs.writeFileSync(path.join(cleanWorkerBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanWorkerBundle, 'src', 'main.js'),
+      "const w = new Worker(new URL('./workers/flow.worker.js', import.meta.url), { type: 'module' });\nexport { w };\n",
+      'utf8'
+    );
+    fs.writeFileSync(path.join(cleanWorkerBundle, 'src', 'workers', 'math.js'), 'export const add = (a, b) => a + b;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanWorkerBundle, 'src', 'workers', 'flow.worker.js'),
+      "import { add } from './math.js';\nself.onmessage = (e) => self.postMessage(add(e.data, 1));\n",
+      'utf8'
+    );
+
+    const refCheckOk = auditJsOfflineWorkerReferences(
+      cleanWorkerBundle,
+      'src/main.js',
+      fs.readFileSync(path.join(cleanWorkerBundle, 'src', 'main.js'), 'utf8')
+    );
+    assert.equal(refCheckOk.checkedWorkerReferences, 1);
+    assert.equal(refCheckOk.missingWorkerReferences.length, 0);
+    assert.deepEqual(
+      auditWorkerScriptBareSpecifiers('src/workers/flow.worker.js', "import { add } from './math.js';"),
+      []
+    );
+
+    const okReport = auditReleaseBundle({ bundleDirectory: cleanWorkerBundle, targetPlatform: 'tauri' });
+    assert.equal(okReport.passed, true);
+    assert.equal(okReport.issues.length, 0);
+
+    // 2. 故障离线 Worker 包：缺失 worker.mjs（404） + 另一个 worker 脚本含 bare specifier 'three' -> 双双 ERROR 阻断
+    fs.mkdirSync(path.join(badWorkerBundle, 'src', 'workers'), { recursive: true });
+    fs.writeFileSync(path.join(badWorkerBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(badWorkerBundle, 'src', 'main.js'),
+      [
+        "const missingUrl = new URL('./workers/missing.worker.mjs', import.meta.url);",
+        "const badWorker = new Worker(new URL('./workers/bad-job.js', import.meta.url), { type: 'module' });",
+        'export { missingUrl, badWorker };',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(badWorkerBundle, 'src', 'workers', 'bad-job.js'),
+      "import * as THREE from 'three';\n// import 'commented-out-should-ignore';\nself.onmessage = () => THREE.Vector3;\n",
+      'utf8'
+    );
+
+    const badReport = auditReleaseBundle({ bundleDirectory: badWorkerBundle, targetPlatform: 'tauri' });
+    assert.equal(badReport.passed, false);
+    assert.equal(
+      badReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'broken-offline-worker-reference'),
+      true
+    );
+    const bareIssues = badReport.issues.filter(
+      (item) => item.severity === 'ERROR' && item.category === 'worker-bare-specifier-forbidden'
+    );
+    assert.equal(bareIssues.length, 1);
+    assert.match(bareIssues[0].detail, /three/);
+  } finally {
+    fs.rmSync(cleanWorkerBundle, { recursive: true, force: true });
+    fs.rmSync(badWorkerBundle, { recursive: true, force: true });
+  }
 });

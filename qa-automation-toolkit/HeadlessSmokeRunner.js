@@ -179,18 +179,20 @@ const COMMERCIAL_BLOCK_PATTERNS = Object.freeze([
   '*://127.0.0.1:*/assets/audio/commercial/*',
 ]);
 
-const FALLBACK_MIME_TYPES = Object.freeze({
+export const FALLBACK_MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.wgsl': 'text/plain; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8',
   '.bin': 'application/octet-stream',
   '.glb': 'model/gltf-binary',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.ktx2': 'image/ktx2',
   '.svg': 'image/svg+xml',
   '.wav': 'audio/wav',
   '.ogg': 'audio/ogg',
@@ -713,6 +715,18 @@ export async function runHeadlessBrowserSmoke(options) {
         await cdp.send('Page.reload', { ignoreCache: true });
         await sleepMilliseconds(1200);
         const rawSample = await cdp.evaluate(`(() => {
+          const p = window.__ftProfiler && typeof window.__ftProfiler.getSnapshot === 'function'
+            ? window.__ftProfiler.getSnapshot()
+            : null;
+          if (p && typeof p === 'object') {
+            const mem = p.gpuMemory || p.memory || (p.renderer && p.renderer.info && p.renderer.info.memory) || {};
+            return {
+              geometries: Number(mem.geometries) || 0,
+              textures: Number(mem.textures) || 0,
+              drawCalls: Number(p.drawCalls) || 0,
+              fps: Number(p.fps) || 0
+            };
+          }
           const m = window.__FT_QA_PROBE__ && window.__FT_QA_PROBE__.getMetrics ? window.__FT_QA_PROBE__.getMetrics() : null;
           return m ? {
             geometries: m.renderer && m.renderer.info && m.renderer.info.memory ? m.renderer.info.memory.geometries : 0,

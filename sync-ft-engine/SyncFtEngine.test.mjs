@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_LOCK_FILE_NAME,
+  extractRelativeWorkerUrlSpecifiers,
   resolveModuleDependencyClosure,
   shouldIncludeEngineFile,
   syncFtEngineToProject,
@@ -329,6 +330,59 @@ test('5. sync-ft-engine v2 双轨 includeDevEditor（editor/ + ft-editor/）与 
         }),
       /禁止依赖开发期编辑器模块/
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('6. sync-ft-engine v2 离线 Worker URL 依赖闭合：自动识别 new URL(...worker.js, import.meta.url) 跨子域引用且不拉爆无关域', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-v2-worker-'));
+  try {
+    const engineDir = path.join(root, 'FTEngine');
+    const projectDir = path.join(root, 'WorkerGame');
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    writeTextFile(path.join(engineDir, 'package.json'), JSON.stringify({ name: 'ft-engine', version: '0.1.0.0' }, null, 2));
+
+    // core 含共享 worker 脚本；rendering/{terrain, pipeline} 为独立 2 段子域
+    writeTextFile(path.join(engineDir, 'core', 'index.js'), 'export const Core = true;\n');
+    writeTextFile(path.join(engineDir, 'core', 'workers', 'flowfield.worker.js'), 'self.onmessage = () => {};\n');
+    writeTextFile(path.join(engineDir, 'rendering', 'terrain', 'index.js'), 'export const Terrain = true;\n');
+    writeTextFile(path.join(engineDir, 'rendering', 'terrain', 'height.worker.mjs'), 'self.onmessage = () => {};\n');
+    writeTextFile(path.join(engineDir, 'rendering', 'pipeline', 'index.js'), 'export const Pipeline = true;\n');
+
+    // ai 通过 new URL(..., import.meta.url) 跨模块引用 core 与 rendering/terrain 的 Worker 脚本
+    const aiSource = [
+      "const flowWorkerUrl = new URL('../core/workers/flowfield.worker.js', import.meta.url);",
+      "const terrainWorker = new Worker(new URL('../rendering/terrain/height.worker.mjs', import.meta.url), { type: 'module' });",
+      'export { flowWorkerUrl, terrainWorker };',
+    ].join('\n');
+    writeTextFile(path.join(engineDir, 'ai', 'index.js'), aiSource);
+
+    const extracted = extractRelativeWorkerUrlSpecifiers(aiSource);
+    assert.deepEqual(extracted, [
+      '../core/workers/flowfield.worker.js',
+      '../rendering/terrain/height.worker.mjs',
+    ]);
+
+    const closure = await resolveModuleDependencyClosure(engineDir, ['ai']);
+    assert.deepEqual([...closure.resolvedModules].sort(), ['ai', 'core', 'rendering/terrain']);
+    assert.equal(closure.resolvedModules.includes('rendering'), false);
+    assert.equal(closure.resolvedModules.includes('rendering/pipeline'), false);
+
+    const report = await syncFtEngineToProject({
+      projectRootDirectory: projectDir,
+      manifestOverride: {
+        enginePath: '../FTEngine',
+        targetDir: 'vendor/FTEngine',
+        modules: ['ai'],
+        includeDevEditor: false,
+      },
+    });
+    assert.equal(report.ok, true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'core', 'workers', 'flowfield.worker.js')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'terrain', 'height.worker.mjs')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'pipeline')), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

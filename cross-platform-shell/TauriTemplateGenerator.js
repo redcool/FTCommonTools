@@ -49,7 +49,8 @@ export function buildTauriConfigObject(shellConfig, relativeFrontendDistPath = '
         },
       ],
       security: {
-        csp: "default-src 'self' asset: https://asset.localhost; img-src 'self' data: blob: asset:; media-src 'self' data: blob: asset:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+        // 显式放行 worker-src 'self' blob:，确保 FTEngine WorkerJobSystem 的 ESM Module Worker 在离线桌面壳中正常启动且无需 COOP/COEP
+        csp: "default-src 'self' asset: https://asset.localhost; img-src 'self' data: blob: asset:; media-src 'self' data: blob: asset:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:",
       },
     },
     bundle: {

@@ -1,11 +1,74 @@
-// QaProbeProtocol.js — 统一只读 QA 探针协议（window.__FT_QA_PROBE__）、CDP 零侵入注入脚本与显存单调增长分析器。
+// QaProbeProtocol.js — 统一只读 QA 探针协议（首选 window.__ftProfiler.getSnapshot() 桥接，平滑降级 window.__FT_QA_PROBE__ / 历史调试钩子 / WebGL Hook）、CDP 零侵入注入脚本与显存单调增长分析器。
 // 纯计算与协议定义独立成文件，零渲染引擎强耦合，可在 Node 与浏览器两侧复用。
 
-export const QA_PROBE_PROTOCOL_VERSION = '1.0.0';
+export const QA_PROBE_PROTOCOL_VERSION = '1.1.0';
 
 /**
- * 校验并归一化一条 QA 探针指标快照，确保跨 5 个游戏项目字段结构完全一致。
- * @param {Record<string, unknown>} rawMetrics - 原始采集数据。
+ * 判断并提取 window.__ftProfiler.getSnapshot() 六组冻结标准字段，返回归一化结构（若非 profiler 快照则返回 null）。
+ * @param {Record<string, unknown>} rawSource - 原始采集对象或 __ftProfiler 快照。
+ * @returns {Record<string, unknown> | null} 归一化后的 profiler 扩展字段对象。
+ */
+export function normalizeFtProfilerSnapshot(rawSource) {
+  const source = rawSource && typeof rawSource === 'object' ? rawSource : null;
+  if (!source) return null;
+  const candidate =
+    source.profiler && typeof source.profiler === 'object'
+      ? source.profiler
+      : source;
+
+  const hasProfilerSignal =
+    candidate.schemaVersion !== undefined ||
+    candidate.backend !== undefined ||
+    candidate.qualityPreset !== undefined ||
+    candidate.drsScale !== undefined ||
+    candidate.resolutionScale !== undefined ||
+    candidate.frameTimeMs !== undefined ||
+    candidate.gpuMemory !== undefined ||
+    candidate.soakDelta !== undefined ||
+    candidate.viewport !== undefined ||
+    candidate.streaming !== undefined ||
+    candidate.ai !== undefined ||
+    candidate.domains !== undefined ||
+    candidate.contextLostCount !== undefined ||
+    candidate.contextRestoredCount !== undefined;
+
+  if (!hasProfilerSignal) return null;
+
+  const toFiniteNumber = (value, fallback = 0) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const toNonNegativeInt = (value) => Math.max(0, Math.round(toFiniteNumber(value, 0)));
+  const clonePlainObject = (value) =>
+    value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : null;
+
+  const rawDrs =
+    candidate.drsScale !== undefined ? candidate.drsScale : candidate.resolutionScale;
+
+  return {
+    schemaVersion: String(candidate.schemaVersion || '1.0.0'),
+    backend: String(candidate.backend || 'unknown'),
+    qualityPreset: String(candidate.qualityPreset || 'unknown'),
+    drsScale: rawDrs !== undefined ? Number(toFiniteNumber(rawDrs, 1).toFixed(3)) : 1,
+    frameTimeMs:
+      candidate.frameTimeMs && typeof candidate.frameTimeMs === 'object'
+        ? { ...candidate.frameTimeMs }
+        : Number(toFiniteNumber(candidate.frameTimeMs, 0).toFixed(2)),
+    memory: clonePlainObject(candidate.memory),
+    gpuMemory: clonePlainObject(candidate.gpuMemory),
+    soakDelta: clonePlainObject(candidate.soakDelta),
+    viewport: clonePlainObject(candidate.viewport),
+    streaming: clonePlainObject(candidate.streaming),
+    ai: clonePlainObject(candidate.ai),
+    domains: clonePlainObject(candidate.domains),
+    contextLostCount: toNonNegativeInt(candidate.contextLostCount),
+    contextRestoredCount: toNonNegativeInt(candidate.contextRestoredCount),
+  };
+}
+
+/**
+ * 校验并归一化一条 QA 探针指标快照（同时兼容 window.__ftProfiler.getSnapshot() 6 组冻结字段与既有 __FT_QA_PROBE__ 结构），确保跨 5 个游戏项目字段结构完全一致。
+ * @param {Record<string, unknown>} rawMetrics - 原始采集数据或 __ftProfiler 快照。
  * @returns {{
  *   protocolVersion: string,
  *   fps: number,
@@ -16,6 +79,7 @@ export const QA_PROBE_PROTOCOL_VERSION = '1.0.0';
  *   errorCount: number,
  *   adapterSource: string,
  *   activeKeysAfterBlur: number | null,
+ *   profiler: Record<string, unknown> | null,
  *   timestampMs: number
  * }} 标准化指标对象。
  */
@@ -28,26 +92,57 @@ export function normalizeProbeMetrics(rawMetrics) {
     typeof source.renderer.info === 'object'
       ? source.renderer.info
       : {};
+  const gpuMemoryInfo =
+    source.gpuMemory && typeof source.gpuMemory === 'object'
+      ? source.gpuMemory
+      : source.profiler && source.profiler.gpuMemory && typeof source.profiler.gpuMemory === 'object'
+        ? source.profiler.gpuMemory
+        : null;
   const memoryInfo =
     rendererInfo.memory && typeof rendererInfo.memory === 'object'
       ? rendererInfo.memory
-      : source.memory && typeof source.memory === 'object'
-        ? source.memory
-        : {};
+      : gpuMemoryInfo ||
+        (source.memory && typeof source.memory === 'object'
+          ? source.memory
+          : source.profiler && source.profiler.memory && typeof source.profiler.memory === 'object'
+            ? source.profiler.memory
+            : {});
 
   const toNonNegativeNumber = (value) => {
     const parsed = Number(value);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   };
 
-  const geometries = Math.round(toNonNegativeNumber(memoryInfo.geometries));
-  const textures = Math.round(toNonNegativeNumber(memoryInfo.textures));
+  const geometries = Math.round(
+    toNonNegativeNumber(
+      memoryInfo.geometries !== undefined ? memoryInfo.geometries : gpuMemoryInfo?.geometries
+    )
+  );
+  const textures = Math.round(
+    toNonNegativeNumber(
+      memoryInfo.textures !== undefined ? memoryInfo.textures : gpuMemoryInfo?.textures
+    )
+  );
+
+  const normalizedProfiler = normalizeFtProfilerSnapshot(source);
+  const rawDrawCalls =
+    source.drawCalls !== undefined
+      ? source.drawCalls
+      : source.render && typeof source.render === 'object'
+        ? source.render.drawCalls
+        : 0;
+  const rawTriangles =
+    source.triangles !== undefined
+      ? source.triangles
+      : source.render && typeof source.render === 'object'
+        ? source.render.triangles
+        : 0;
 
   return {
     protocolVersion: QA_PROBE_PROTOCOL_VERSION,
     fps: Number(toNonNegativeNumber(source.fps).toFixed(1)),
-    drawCalls: Math.round(toNonNegativeNumber(source.drawCalls)),
-    triangles: Math.round(toNonNegativeNumber(source.triangles)),
+    drawCalls: Math.round(toNonNegativeNumber(rawDrawCalls)),
+    triangles: Math.round(toNonNegativeNumber(rawTriangles)),
     renderer: {
       info: {
         memory: {
@@ -56,11 +151,12 @@ export function normalizeProbeMetrics(rawMetrics) {
         },
       },
     },
-    assetMode: String(source.assetMode || 'unknown'),
+    assetMode: String(source.assetMode || (normalizedProfiler ? `profiler:${normalizedProfiler.backend}` : 'unknown')),
     errorCount: Math.round(toNonNegativeNumber(source.errorCount)),
-    adapterSource: String(source.adapterSource || 'unknown'),
+    adapterSource: String(source.adapterSource || (normalizedProfiler ? 'ft-profiler' : 'unknown')),
     activeKeysAfterBlur:
       typeof source.activeKeysAfterBlur === 'number' ? source.activeKeysAfterBlur : null,
+    profiler: normalizedProfiler,
     timestampMs: Number(source.timestampMs) || Date.now(),
   };
 }
@@ -157,8 +253,30 @@ export function analyzeMemoryGrowthSeries(samples, thresholds = {}) {
     return bestStreak;
   }
 
-  const geometryValues = list.map((sample) => Number(sample.geometries) || 0);
-  const textureValues = list.map((sample) => Number(sample.textures) || 0);
+  function readSampleGeometryCount(sample) {
+    if (!sample || typeof sample !== 'object') return 0;
+    if (sample.geometries !== undefined) return Number(sample.geometries) || 0;
+    if (sample.gpuMemory && sample.gpuMemory.geometries !== undefined) return Number(sample.gpuMemory.geometries) || 0;
+    if (sample.memory && sample.memory.geometries !== undefined) return Number(sample.memory.geometries) || 0;
+    if (sample.renderer && sample.renderer.info && sample.renderer.info.memory) {
+      return Number(sample.renderer.info.memory.geometries) || 0;
+    }
+    return 0;
+  }
+
+  function readSampleTextureCount(sample) {
+    if (!sample || typeof sample !== 'object') return 0;
+    if (sample.textures !== undefined) return Number(sample.textures) || 0;
+    if (sample.gpuMemory && sample.gpuMemory.textures !== undefined) return Number(sample.gpuMemory.textures) || 0;
+    if (sample.memory && sample.memory.textures !== undefined) return Number(sample.memory.textures) || 0;
+    if (sample.renderer && sample.renderer.info && sample.renderer.info.memory) {
+      return Number(sample.renderer.info.memory.textures) || 0;
+    }
+    return 0;
+  }
+
+  const geometryValues = list.map(readSampleGeometryCount);
+  const textureValues = list.map(readSampleTextureCount);
   const geometriesDelta = geometryValues[geometryValues.length - 1] - geometryValues[0];
   const texturesDelta = textureValues[textureValues.length - 1] - textureValues[0];
   const geometriesMonotonicStreak = computeMaxIncreasingStreak(geometryValues);
@@ -330,6 +448,65 @@ export function buildBrowserProbeInjectionScript() {
     return Number((((stats.frameTimestamps.length - 1) * 1000) / spanMs).toFixed(1));
   }
 
+  function readFtProfilerSnapshot() {
+    try {
+      if (window.__ftProfiler && typeof window.__ftProfiler.getSnapshot === 'function') {
+        const snap = window.__ftProfiler.getSnapshot();
+        if (snap && typeof snap === 'object') {
+          const gpuMem = snap.gpuMemory && typeof snap.gpuMemory === 'object' ? snap.gpuMemory : null;
+          const mem = snap.memory && typeof snap.memory === 'object' ? snap.memory : null;
+          const rendererMem =
+            snap.renderer && snap.renderer.info && snap.renderer.info.memory
+              ? snap.renderer.info.memory
+              : null;
+          const geometries =
+            gpuMem && typeof gpuMem.geometries === 'number'
+              ? gpuMem.geometries
+              : mem && typeof mem.geometries === 'number'
+                ? mem.geometries
+                : rendererMem && typeof rendererMem.geometries === 'number'
+                  ? rendererMem.geometries
+                  : undefined;
+          const textures =
+            gpuMem && typeof gpuMem.textures === 'number'
+              ? gpuMem.textures
+              : mem && typeof mem.textures === 'number'
+                ? mem.textures
+                : rendererMem && typeof rendererMem.textures === 'number'
+                  ? rendererMem.textures
+                  : undefined;
+          return {
+            adapterSource: 'ft-profiler',
+            fps: typeof snap.fps === 'number' ? snap.fps : 0,
+            drawCalls: typeof snap.drawCalls === 'number' ? snap.drawCalls : 0,
+            triangles: typeof snap.triangles === 'number' ? snap.triangles : 0,
+            geometries: geometries,
+            textures: textures,
+            assetMode: snap.assetMode || (snap.backend ? ('profiler:' + snap.backend) : 'profiler'),
+            errorCount: typeof snap.errorCount === 'number' ? snap.errorCount : 0,
+            profiler: {
+              schemaVersion: snap.schemaVersion || '1.0.0',
+              backend: snap.backend || 'unknown',
+              qualityPreset: snap.qualityPreset || 'unknown',
+              drsScale: snap.drsScale !== undefined ? snap.drsScale : (snap.resolutionScale !== undefined ? snap.resolutionScale : 1),
+              frameTimeMs: snap.frameTimeMs !== undefined ? snap.frameTimeMs : 0,
+              memory: mem,
+              gpuMemory: gpuMem,
+              soakDelta: snap.soakDelta || null,
+              viewport: snap.viewport || null,
+              streaming: snap.streaming || null,
+              ai: snap.ai || null,
+              domains: snap.domains || null,
+              contextLostCount: typeof snap.contextLostCount === 'number' ? snap.contextLostCount : 0,
+              contextRestoredCount: typeof snap.contextRestoredCount === 'number' ? snap.contextRestoredCount : 0,
+            },
+          };
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
   function readLegacyDebugMetrics() {
     try {
       if (window.__feituTeamDebug && typeof window.__feituTeamDebug.getStateSnapshot === 'function') {
@@ -384,12 +561,15 @@ export function buildBrowserProbeInjectionScript() {
     window.__FT_QA_PROBE__ = {
       protocolVersion: '${QA_PROBE_PROTOCOL_VERSION}',
       getMetrics: function () {
-        const legacy = readLegacyDebugMetrics();
-        const fps = (legacy && legacy.fps > 0) ? legacy.fps : computeMeasuredFps();
-        const drawCalls = (legacy && legacy.drawCalls > 0) ? legacy.drawCalls : stats.lastFrameDrawCalls;
-        const triangles = (legacy && legacy.triangles > 0) ? legacy.triangles : stats.lastFrameTriangles;
-        const geometries = (legacy && typeof legacy.geometries === 'number') ? legacy.geometries : stats.activeBuffers;
-        const textures = (legacy && typeof legacy.textures === 'number') ? legacy.textures : stats.activeTextures;
+        const ftProfiler = readFtProfilerSnapshot();
+        const legacy = ftProfiler ? null : readLegacyDebugMetrics();
+        const primary = ftProfiler || legacy;
+        const fps = (primary && primary.fps > 0) ? primary.fps : computeMeasuredFps();
+        const drawCalls = (primary && primary.drawCalls > 0) ? primary.drawCalls : stats.lastFrameDrawCalls;
+        const triangles = (primary && primary.triangles > 0) ? primary.triangles : stats.lastFrameTriangles;
+        const geometries = (primary && typeof primary.geometries === 'number') ? primary.geometries : stats.activeBuffers;
+        const textures = (primary && typeof primary.textures === 'number') ? primary.textures : stats.activeTextures;
+        const mergedErrors = Math.max(stats.errorCount, (primary && typeof primary.errorCount === 'number') ? primary.errorCount : 0);
         return {
           protocolVersion: '${QA_PROBE_PROTOCOL_VERSION}',
           fps: fps,
@@ -403,9 +583,12 @@ export function buildBrowserProbeInjectionScript() {
               },
             },
           },
-          assetMode: (legacy && legacy.assetMode) ? legacy.assetMode : 'webgl-observed',
-          errorCount: stats.errorCount,
-          adapterSource: (legacy && legacy.adapterSource) ? (legacy.adapterSource + '+webgl-hook') : 'webgl-hook',
+          assetMode: (primary && primary.assetMode) ? primary.assetMode : 'webgl-observed',
+          errorCount: mergedErrors,
+          adapterSource: ftProfiler
+            ? 'ft-profiler'
+            : ((legacy && legacy.adapterSource) ? (legacy.adapterSource + '+webgl-hook') : 'webgl-hook'),
+          profiler: ftProfiler ? ftProfiler.profiler : null,
           blurGuardInstalled: stats.blurListenerCount > 0 || stats.visibilityListenerCount > 0,
           blurListenerCount: stats.blurListenerCount,
           visibilityListenerCount: stats.visibilityListenerCount,

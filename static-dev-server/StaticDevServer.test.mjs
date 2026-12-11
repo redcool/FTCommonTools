@@ -500,3 +500,28 @@ test('POST /__ft-editor/save 全 10 目录白名单（9 类运行期 JSON + edit
     await rm(rootDirectory, { recursive: true, force: true });
   }
 });
+
+test('StaticDevServer 为 .wgsl 与 .ktx2 返回正确 MIME（Stage R2 WebGPU/KTX2 静态服务校验）', async () => {
+  const rootDirectory = await createFixtureSite();
+  await mkdir(path.join(rootDirectory, 'shaders'), { recursive: true });
+  await writeFile(path.join(rootDirectory, 'shaders', 'pbr.wgsl'), '@compute fn main() {}\n', 'utf8');
+  await writeFile(path.join(rootDirectory, 'assets', 'albedo.ktx2'), Buffer.from([0xab, 0x4b, 0x54, 0x58]));
+
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4390,
+    onReady: () => {},
+  });
+  try {
+    const wgslRes = await fetch(new URL('shaders/pbr.wgsl', server.url));
+    assert.equal(wgslRes.status, 200);
+    assert.equal(wgslRes.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+    const ktx2Res = await fetch(new URL('assets/albedo.ktx2', server.url));
+    assert.equal(ktx2Res.status, 200);
+    assert.equal(ktx2Res.headers.get('content-type'), 'image/ktx2');
+  } finally {
+    await server.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});

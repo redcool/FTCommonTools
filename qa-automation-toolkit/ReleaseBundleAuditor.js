@@ -32,6 +32,14 @@ const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.m
 const HTML_RESOURCE_ATTR_PATTERN = /(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
 const EXTERNAL_URL_PATTERN = /^https?:\/\//i;
 const IGNORED_URI_PREFIX_PATTERN = /^(?:data:|mailto:|tel:|javascript:|blob:|#)/i;
+const WORKER_SCRIPT_FILENAME_PATTERN = /\.worker\.(?:js|mjs)$/i;
+const JS_OFFLINE_WORKER_URL_PATTERNS = Object.freeze([
+  /\bnew\s+URL\s*\(\s*['"]([^'"]+\.worker\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+]);
+const WORKER_MODULE_IMPORT_PATTERN =
+  /(?:^|[\r\n;])\s*(?:import|export)\s+(?:[^'"\r\n]*?\s+from\s+)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const NON_BARE_SPECIFIER_PATTERN = /^(?:\.\.?\/|\/|https?:\/\/|data:|blob:)/i;
 
 /**
  * 递归枚举发行产物目录中的所有文件（返回相对 POSIX 路径）。
@@ -135,6 +143,83 @@ export function auditHtmlOfflineReferences(bundleRootDirectory, htmlRelativePath
   }
 
   return { checkedReferences, missingReferences, externalUrls };
+}
+
+/**
+ * 审计离线发行包中 JS/MJS 源码引用的相对 Worker URL（new URL('./...worker.js', import.meta.url) 或 new Worker(new URL(..., import.meta.url))），
+ * 确保目标 Worker 脚本实际存在于产物包内，杜绝运行期 Worker 404。
+ * @param {string} bundleRootDirectory - 产物根目录。
+ * @param {string} scriptRelativePath - 脚本相对路径（POSIX）。
+ * @param {string} scriptContent - 脚本源码文本。
+ * @returns {{
+ *   checkedWorkerReferences: number,
+ *   resolvedWorkerRelativePaths: string[],
+ *   missingWorkerReferences: Array<{ script: string, reference: string }>
+ * }} 校验结果。
+ */
+export function auditJsOfflineWorkerReferences(bundleRootDirectory, scriptRelativePath, scriptContent) {
+  const resolvedRoot = path.resolve(bundleRootDirectory);
+  const scriptDirectory = path.dirname(path.join(resolvedRoot, scriptRelativePath));
+  const seenReferences = new Set();
+  const resolvedWorkerRelativePaths = [];
+  const missingWorkerReferences = [];
+  let checkedWorkerReferences = 0;
+
+  const text = String(scriptContent || '');
+  for (const pattern of JS_OFFLINE_WORKER_URL_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const rawReference = String(match[1] || '').trim().split(/[?#]/)[0];
+      if (!rawReference || !rawReference.startsWith('.') || seenReferences.has(rawReference)) {
+        continue;
+      }
+      seenReferences.add(rawReference);
+      checkedWorkerReferences += 1;
+
+      const candidatePath = path.resolve(scriptDirectory, rawReference);
+      const withinBundle =
+        candidatePath === resolvedRoot || candidatePath.startsWith(`${resolvedRoot}${path.sep}`);
+      if (!withinBundle || !fs.existsSync(candidatePath) || !fs.statSync(candidatePath).isFile()) {
+        missingWorkerReferences.push({ script: scriptRelativePath, reference: rawReference });
+      } else {
+        resolvedWorkerRelativePaths.push(path.relative(resolvedRoot, candidatePath).replace(/\\/g, '/'));
+      }
+    }
+  }
+
+  return {
+    checkedWorkerReferences,
+    resolvedWorkerRelativePaths,
+    missingWorkerReferences,
+  };
+}
+
+/**
+ * 审计 Module Worker 脚本源码，严禁出现 bare specifier（例如 import ... from 'three'），
+ * 因浏览器 Module Worker 不继承主页面 <script type="importmap">，bare specifier 会在运行期直接抛 TypeError。
+ * @param {string} scriptRelativePath - Worker 脚本相对路径。
+ * @param {string} scriptContent - Worker 脚本源码文本。
+ * @returns {Array<{ script: string, specifier: string }>} 违规 bare specifier 列表。
+ */
+export function auditWorkerScriptBareSpecifiers(scriptRelativePath, scriptContent) {
+  const violations = [];
+  const seen = new Set();
+  const text = String(scriptContent || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
+
+  WORKER_MODULE_IMPORT_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = WORKER_MODULE_IMPORT_PATTERN.exec(text)) !== null) {
+    const specifier = String(match[1] || match[2] || '').trim();
+    if (!specifier || NON_BARE_SPECIFIER_PATTERN.test(specifier)) continue;
+    if (!seen.has(specifier)) {
+      seen.add(specifier);
+      violations.push({ script: scriptRelativePath, specifier });
+    }
+  }
+  return violations;
 }
 
 /**
@@ -293,6 +378,9 @@ export function auditReleaseBundle(options) {
     }
   }
 
+  const discoveredWorkerPaths = new Set();
+  const scriptContentsByPath = new Map();
+
   for (const relativePath of files) {
     const absolutePath = path.join(bundleDirectory, relativePath);
     try {
@@ -340,6 +428,27 @@ export function auditReleaseBundle(options) {
       }
     }
 
+    if (lowerExt === '.js' || lowerExt === '.mjs') {
+      const jsContent = textContent !== null ? textContent : fs.readFileSync(absolutePath, 'utf8');
+      scriptContentsByPath.set(relativePath, jsContent);
+      if (WORKER_SCRIPT_FILENAME_PATTERN.test(relativePath)) {
+        discoveredWorkerPaths.add(relativePath);
+      }
+      const workerRefResult = auditJsOfflineWorkerReferences(bundleDirectory, relativePath, jsContent);
+      checkedReferenceCount += workerRefResult.checkedWorkerReferences;
+      for (const resolvedWorker of workerRefResult.resolvedWorkerRelativePaths) {
+        discoveredWorkerPaths.add(resolvedWorker);
+      }
+      for (const missingWorker of workerRefResult.missingWorkerReferences) {
+        issues.push({
+          severity: 'ERROR',
+          category: 'broken-offline-worker-reference',
+          file: missingWorker.script,
+          detail: `离线包 Worker 脚本引用缺失（将导致运行期 404）：${missingWorker.reference}`,
+        });
+      }
+    }
+
     if (lowerExt === '.html') {
       const htmlContent = textContent !== null ? textContent : fs.readFileSync(absolutePath, 'utf8');
       const refResult = auditHtmlOfflineReferences(bundleDirectory, relativePath, htmlContent);
@@ -360,6 +469,21 @@ export function auditReleaseBundle(options) {
           detail: `离线发行包包含外部 CDN 链接：${external.url}`,
         });
       }
+    }
+  }
+
+  // 对全部已识别的 Worker 脚本（*.worker.js/mjs 或被 new Worker(new URL(...)) 指向的脚本）审计严禁 bare specifier
+  for (const workerRelPath of Array.from(discoveredWorkerPaths).sort()) {
+    const workerSource = scriptContentsByPath.get(workerRelPath);
+    if (workerSource === undefined) continue;
+    const bareViolations = auditWorkerScriptBareSpecifiers(workerRelPath, workerSource);
+    for (const violation of bareViolations) {
+      issues.push({
+        severity: 'ERROR',
+        category: 'worker-bare-specifier-forbidden',
+        file: violation.script,
+        detail: `Module Worker 脚本严禁使用 bare specifier（浏览器 Worker 不继承 importmap）：${violation.specifier}`,
+      });
     }
   }
 
