@@ -1,8 +1,8 @@
-# FTCommonTools
+# FTCommonTools (`v0.0.1.28`)
 
 Reusable, framework-free modules shared by our game projects (mobile + Steam).
 
-通用模块库：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+通用模块库（当前基线 **`v0.0.1.28`** · 共 **24 个独立模块** · **27 套 / 139 条零依赖 Node 单测全绿**）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
 
 ---
 
