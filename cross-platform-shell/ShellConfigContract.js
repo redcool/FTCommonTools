@@ -115,6 +115,9 @@ export function validateAndNormalizeShellConfig(rawConfig) {
       includeLocalAssetsDirs: Array.isArray(rawConfig.includeLocalAssetsDirs)
         ? rawConfig.includeLocalAssetsDirs.map((d) => String(d || '').trim()).filter(Boolean)
         : [],
+      enabledPlugins: Array.isArray(rawConfig.enabledPlugins)
+        ? rawConfig.enabledPlugins.map((p) => String(p || '').trim()).filter(Boolean)
+        : [],
       desktop: {
         width: Math.round(windowWidth),
         height: Math.round(windowHeight),

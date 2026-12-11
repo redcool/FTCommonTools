@@ -20,6 +20,10 @@ import {
   normalizeProbeMetrics,
 } from './QaProbeProtocol.js';
 import { auditReleaseBundle } from './ReleaseBundleAuditor.js';
+import {
+  evaluateEditorDomInspection,
+  isEditorAssetRequestUrl,
+} from './HeadlessSmokeRunner.js';
 import { formatQaReportMarkdown } from './QaSuiteOrchestrator.js';
 import { runRepositorySyntaxAndTests } from './WorkspaceTestRunner.js';
 
@@ -402,4 +406,139 @@ test('ReleaseBundleAuditor allows all 9 runtime declarative JSON dirs while bloc
     fs.rmSync(badEmptyLayoutBundle, { recursive: true, force: true });
     fs.rmSync(badDevRefBundle, { recursive: true, force: true });
   }
+});
+
+test('ComplianceGateScanner gpl-forma-contamination enforces word/path boundaries (zero false positive on DeformableHeightField/Format/Performance while blocking real Forma imports)', () => {
+  // 正向放行：含 forma 子串的合法英文命名绝不能触发误报
+  const safeSources = [
+    "import { DeformableHeightField } from './DeformableHeightField.js';",
+    "import { PerformanceMonitor } from '../core/PerformanceMonitor.js';",
+    "import { FormatHelper, formatDate } from './FormatHelper.js';",
+    "import { InformationPanel } from './InformationPanel.js';",
+    "const cfg = require('./format.js');",
+  ];
+  for (const sourceText of safeSources) {
+    const findings = scanRuntimeSourceText('src/terrain.js', sourceText);
+    assert.equal(
+      findings.some((item) => item.category === 'gpl-forma-contamination'),
+      false,
+      `不应误报合法代码：${sourceText}`
+    );
+  }
+
+  // 反向严防：真实 GPL Forma 模块/路径/WASM 引入必须 100% 拦截
+  const contaminatedSources = [
+    'import { buildMesh } from "../../Forma/runtime.js";',
+    'const forma = require("forma");',
+    'import "../vendor/forma-bridge.mjs";',
+    'const m = await import("./FormaRuntime.js");',
+    'const wasmPath = "/forma/mesh-kernel.wasm";',
+  ];
+  for (const badSource of contaminatedSources) {
+    const findings = scanRuntimeSourceText('src/bad.js', badSource);
+    assert.equal(
+      findings.some((item) => item.category === 'gpl-forma-contamination'),
+      true,
+      `必须拦截真实 Forma 污染：${badSource}`
+    );
+  }
+});
+
+test('ReleaseBundleAuditor blocks dual-track editor/ (files + empty dir), *.editor.dev.mjs, and undeclared Plugins/ while allowing declared Plugins', () => {
+  const badEditorBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-new-editor-'));
+  const badEmptyEditorBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-empty-editor-'));
+  const pluginBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-plugin-bundle-'));
+  try {
+    // 1. 新版 editor/ 文件与 *.editor.dev.mjs 残留必须报 ERROR
+    fs.mkdirSync(path.join(badEditorBundle, 'vendor', 'FTEngine', 'editor'), { recursive: true });
+    fs.mkdirSync(path.join(badEditorBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(badEditorBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(badEditorBundle, 'src', 'main.js'), 'export const ok = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(badEditorBundle, 'src', 'host.editor.dev.mjs'), 'export {};\n', 'utf8');
+    fs.writeFileSync(path.join(badEditorBundle, 'vendor', 'FTEngine', 'editor', 'index.js'), 'export {};\n', 'utf8');
+
+    const editorReport = auditReleaseBundle({ bundleDirectory: badEditorBundle, targetPlatform: 'tauri' });
+    assert.equal(editorReport.passed, false);
+    assert.equal(editorReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'editor-leftover'), true);
+    assert.equal(editorReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-dev-script-leftover'), true);
+
+    // 2. 空的 editor/ 目录残留也必须报 ERROR
+    fs.mkdirSync(path.join(badEmptyEditorBundle, 'vendor', 'FTEngine', 'editor'), { recursive: true });
+    fs.writeFileSync(path.join(badEmptyEditorBundle, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    const emptyEditorReport = auditReleaseBundle({ bundleDirectory: badEmptyEditorBundle, targetPlatform: 'web' });
+    assert.equal(emptyEditorReport.passed, false);
+    assert.equal(emptyEditorReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'editor-leftover'), true);
+
+    // 3. 未声明 Plugins/rapier3d/ 必须报 ERROR；在 build-manifest.json 或 allowedPlugins 声明后精准放行
+    fs.mkdirSync(path.join(pluginBundle, 'vendor', 'FTEngine', 'Plugins', 'rapier3d'), { recursive: true });
+    fs.writeFileSync(path.join(pluginBundle, 'index.html'), '<!doctype html><div>ok</div>', 'utf8');
+    fs.writeFileSync(path.join(pluginBundle, 'vendor', 'FTEngine', 'Plugins', 'rapier3d', 'index.js'), 'export const rapier = 1;\n', 'utf8');
+
+    const undeclaredPluginReport = auditReleaseBundle({ bundleDirectory: pluginBundle, targetPlatform: 'tauri' });
+    assert.equal(undeclaredPluginReport.passed, false);
+    assert.equal(undeclaredPluginReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'undeclared-plugin-leftover'), true);
+
+    const allowedPluginReport = auditReleaseBundle({
+      bundleDirectory: pluginBundle,
+      targetPlatform: 'tauri',
+      allowedPlugins: ['rapier3d'],
+    });
+    assert.equal(allowedPluginReport.passed, true);
+    assert.equal(allowedPluginReport.issues.length, 0);
+
+    // 通过 build-manifest.json 声明 enabledPlugins 也自动放行
+    fs.writeFileSync(path.join(pluginBundle, 'build-manifest.json'), JSON.stringify({ enabledPlugins: ['rapier3d'] }), 'utf8');
+    const manifestAllowedReport = auditReleaseBundle({ bundleDirectory: pluginBundle, targetPlatform: 'tauri' });
+    assert.equal(manifestAllowedReport.passed, true);
+  } finally {
+    fs.rmSync(badEditorBundle, { recursive: true, force: true });
+    fs.rmSync(badEmptyEditorBundle, { recursive: true, force: true });
+    fs.rmSync(pluginBundle, { recursive: true, force: true });
+  }
+});
+
+test('HeadlessSmokeRunner --editor-check evaluator asserts 0 normal editor requests, #ftEdCanvas >= 0.80 agent ratio, 1:1 pixel ratio, and __ftEditor.commandBridge', () => {
+  assert.equal(isEditorAssetRequestUrl('http://127.0.0.1:4180/vendor/FTEngine/editor/index.js'), true);
+  assert.equal(isEditorAssetRequestUrl('http://127.0.0.1:4180/vendor/FTEngine/ft-editor/Workbench.js'), true);
+  assert.equal(isEditorAssetRequestUrl('http://127.0.0.1:4180/src/host.ft-editor.dev.js'), true);
+  assert.equal(isEditorAssetRequestUrl('http://127.0.0.1:4180/src/main.js'), false);
+
+  // 1. 普通 URL：0 条编辑器请求 PASS，出现任意 editor/ 请求 FAIL
+  const normalClean = evaluateEditorDomInspection({
+    mode: 'normal',
+    editorRequestUrls: ['http://127.0.0.1:4180/src/main.js'],
+  });
+  assert.equal(normalClean.passed, true);
+  assert.equal(normalClean.editorRequestCount, 0);
+
+  const normalLeaked = evaluateEditorDomInspection({
+    mode: 'normal',
+    editorRequestUrls: ['http://127.0.0.1:4180/vendor/FTEngine/editor/index.js'],
+  });
+  assert.equal(normalLeaked.passed, false);
+  assert.equal(normalLeaked.editorRequestCount, 1);
+
+  // 2. ?ftEditor=1&layout=agent 达标（占比 84.38% >= 80%，DPR 2x 严格 1:1，commandBridge 存活）
+  const agentPass = evaluateEditorDomInspection({
+    mode: 'editor-agent',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    canvas: { found: true, rectWidth: 1200, rectHeight: 720, bufferWidth: 2400, bufferHeight: 1440 },
+    editorBridge: { hasFtEditor: true, hasCommandBridge: true, commandBridgeMethods: ['selectEntity', 'setCamera'] },
+    editorRequestUrls: ['http://127.0.0.1:4180/vendor/FTEngine/editor/index.js'],
+  });
+  assert.equal(agentPass.passed, true);
+  assert.ok(agentPass.areaRatio >= 0.8);
+  assert.equal(agentPass.aspectRatioError, 0);
+
+  // 3. 复现 SP-28 / BUG-V26-02：Agent 模式占比不足 0.80、画布拉伸误差 > 0.02、缺少 commandBridge 全部阻断
+  const agentFail = evaluateEditorDomInspection({
+    mode: 'editor-agent',
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    canvas: { found: true, rectWidth: 900, rectHeight: 600, bufferWidth: 900, bufferHeight: 700 },
+    editorBridge: { hasFtEditor: true, hasCommandBridge: false, commandBridgeMethods: [] },
+  });
+  assert.equal(agentFail.passed, false);
+  assert.equal(agentFail.failures.length, 3);
 });

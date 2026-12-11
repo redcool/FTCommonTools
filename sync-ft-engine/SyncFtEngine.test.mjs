@@ -215,3 +215,121 @@ test('3. 路径穿越 targetDir 拦截与真实 FTEngine 只读 --dry-run 兼容
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('4. sync-ft-engine v2 两段子域闭合：旧薄壳 box-render -> ../rendering/box-render 精准闭合且绝不拉爆 rendering/pipeline 与其他域', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-v2-subdomain-'));
+  try {
+    const engineDir = path.join(root, 'FTEngine');
+    const projectDir = path.join(root, 'MiniGame');
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    writeTextFile(path.join(engineDir, 'package.json'), JSON.stringify({ name: 'ft-engine', version: '0.0.1.33' }, null, 2));
+
+    // 1 段顶级域 core / physics / ai
+    writeTextFile(path.join(engineDir, 'core', 'index.js'), 'export const CoreBus = {};\n');
+    writeTextFile(path.join(engineDir, 'physics', 'index.js'), 'export const PhysicsWorld = {};\n');
+    writeTextFile(path.join(engineDir, 'ai', 'index.js'), 'export const AiBrain = {};\n');
+
+    // 2 段多子域容器 rendering/{box-render, sky, pipeline}，其中 pipeline(L3) 引用 physics 与 ai
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'box-render', 'index.js'),
+      "import { CoreBus } from '../../core/index.js';\nexport const BoxLight = { CoreBus };\n"
+    );
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'sky', 'index.js'),
+      "import { BoxLight } from '../box-render/index.js';\nexport const SkyDome = { BoxLight };\n"
+    );
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'pipeline', 'index.js'),
+      "import { PhysicsWorld } from '../../physics/index.js';\nimport { AiBrain } from '../../ai/index.js';\nexport const FtWorldRenderPipeline = { PhysicsWorld, AiBrain };\n"
+    );
+
+    // 旧目录薄兼容重导出壳 box-render -> ../rendering/box-render/index.js
+    writeTextFile(
+      path.join(engineDir, 'box-render', 'index.js'),
+      "export * from '../rendering/box-render/index.js';\n"
+    );
+
+    // a. 请求旧薄壳 box-render：仅闭合 rendering/box-render + core，绝不拉入 rendering/、rendering/pipeline、rendering/sky、physics、ai
+    const closureViaShell = await resolveModuleDependencyClosure(engineDir, ['box-render']);
+    assert.deepEqual([...closureViaShell.resolvedModules].sort(), ['box-render', 'core', 'rendering/box-render']);
+    assert.equal(closureViaShell.resolvedModules.includes('rendering'), false);
+    assert.equal(closureViaShell.resolvedModules.includes('rendering/pipeline'), false);
+    assert.equal(closureViaShell.resolvedModules.includes('rendering/sky'), false);
+    assert.equal(closureViaShell.resolvedModules.includes('physics'), false);
+    assert.equal(closureViaShell.resolvedModules.includes('ai'), false);
+
+    // b. 直接按 2 段子域请求 rendering/sky + 1 段 physics：自动闭合兄弟子域 rendering/box-render 与 core，仍不拉入 pipeline/ai
+    writeTextFile(
+      path.join(projectDir, 'ft-engine.sync.json'),
+      JSON.stringify({
+        enginePath: '../FTEngine',
+        targetDir: 'vendor/FTEngine',
+        modules: ['rendering/sky', 'physics'],
+        includeDevEditor: false,
+      })
+    );
+    const syncReport = await syncFtEngineToProject({ projectRootDirectory: projectDir });
+    assert.equal(syncReport.ok, true);
+    assert.deepEqual([...syncReport.syncedModules].sort(), ['core', 'physics', 'rendering/box-render', 'rendering/sky']);
+    const vendorDir = path.join(projectDir, 'vendor', 'FTEngine');
+    assert.equal(fs.existsSync(path.join(vendorDir, 'rendering', 'sky', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(vendorDir, 'rendering', 'box-render', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(vendorDir, 'rendering', 'pipeline')), false);
+    assert.equal(fs.existsSync(path.join(vendorDir, 'ai')), false);
+
+    const checkReport = await syncFtEngineToProject({ projectRootDirectory: projectDir, check: true });
+    assert.equal(checkReport.ok, true);
+    assert.equal(checkReport.exitCode, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('5. sync-ft-engine v2 双轨 includeDevEditor（editor/ + ft-editor/）与 includeDevEditor=false 隔离拦截', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-v2-editor-'));
+  try {
+    const engineDir = path.join(root, 'FTEngine');
+    const projectDir = path.join(root, 'DualEditorGame');
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    writeTextFile(path.join(engineDir, 'package.json'), JSON.stringify({ name: 'ft-engine', version: '0.0.1.33' }, null, 2));
+    writeTextFile(path.join(engineDir, 'core', 'index.js'), 'export const Core = 1;\n');
+    writeTextFile(path.join(engineDir, 'editor', 'index.js'), 'export const EditorV2 = true;\n');
+    writeTextFile(path.join(engineDir, 'ft-editor', 'index.js'), "export * from '../editor/index.js';\n");
+    writeTextFile(path.join(engineDir, 'bad-runtime', 'index.js'), "import { EditorV2 } from '../editor/index.js';\nexport { EditorV2 };\n");
+
+    // a. includeDevEditor=true 时双轨并存同步 editor/ 与过渡薄壳 ft-editor/
+    const dualDry = await syncFtEngineToProject({
+      projectRootDirectory: projectDir,
+      manifestOverride: {
+        enginePath: '../FTEngine',
+        targetDir: 'vendor/FTEngine',
+        modules: ['core'],
+        includeDevEditor: true,
+      },
+      dryRun: true,
+    });
+    assert.equal(dualDry.ok, true);
+    assert.ok(dualDry.syncedModules.includes('editor'));
+    assert.ok(dualDry.syncedModules.includes('ft-editor'));
+
+    // b. includeDevEditor=false 且运行期模块违规 import ../editor/ 时必须抛错阻断
+    await assert.rejects(
+      () =>
+        syncFtEngineToProject({
+          projectRootDirectory: projectDir,
+          manifestOverride: {
+            enginePath: '../FTEngine',
+            targetDir: 'vendor/FTEngine',
+            modules: ['bad-runtime'],
+            includeDevEditor: false,
+          },
+          dryRun: true,
+        }),
+      /禁止依赖开发期编辑器模块/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

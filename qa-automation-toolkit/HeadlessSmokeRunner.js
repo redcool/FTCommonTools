@@ -18,6 +18,159 @@ export const DEFAULT_SMOKE_VIEWPORTS = Object.freeze([
   { id: 'mobile-portrait', label: '手机竖屏 (390×844)', width: 390, height: 844, deviceScaleFactor: 2, mobile: true },
 ]);
 
+export const DEFAULT_EDITOR_CHECK_THRESHOLDS = Object.freeze({
+  minAgentCanvasAreaRatio: 0.80,
+  maxAspectRatioError: 0.02,
+});
+
+const EDITOR_REQUEST_PATH_PATTERN = /(?:^|\/)(?:ft-editor|editor)(?:\/|$)/i;
+const EDITOR_DEV_SCRIPT_URL_PATTERN = /\.(?:ft-)?editor\.dev\.(?:js|mjs)(?:[?#]|$)/i;
+
+/**
+ * 判断网络请求 URL 是否命中开发期编辑器资源（editor/、ft-editor/ 或 *.ft-editor.dev.js / *.editor.dev.js）。
+ * @param {string} requestUrl - 完整或相对请求 URL。
+ * @returns {boolean} 命中编辑器资源返回 true。
+ */
+export function isEditorAssetRequestUrl(requestUrl) {
+  const raw = String(requestUrl || '').trim();
+  if (!raw) return false;
+  let pathname = raw;
+  try {
+    pathname = new URL(raw).pathname;
+  } catch {
+    pathname = raw.split(/[?#]/)[0];
+  }
+  return EDITOR_REQUEST_PATH_PATTERN.test(pathname) || EDITOR_DEV_SCRIPT_URL_PATTERN.test(raw);
+}
+
+/**
+ * 纯计算评估 `--editor-check` 采集的页面 DOM 与网络快照（无 DOM 依赖，可供单测与无头 CDP 共用）。
+ * 覆盖：
+ * - `normal`：普通 URL 严格 0 条 `editor/` / `ft-editor/` 请求；
+ * - `editor-human`（`?ftEditor=1`）：`#ftEdCanvas` 存在且 1:1 零拉伸（比例误差 <= 0.02）、`window.__ftEditor` 与 `commandBridge` 方法存活；
+ * - `editor-agent`（`?ftEditor=1&layout=agent`）：除上述全部校验外，额外断言 `#ftEdCanvas` 真实 `getBoundingClientRect()` 面积占比 >= 0.80。
+ * @param {object} snapshot - 页面采集快照。
+ * @param {'normal' | 'editor-human' | 'editor-agent'} snapshot.mode - 校验模式。
+ * @param {number} [snapshot.viewportWidth] - 视口逻辑宽度。
+ * @param {number} [snapshot.viewportHeight] - 视口逻辑高度。
+ * @param {{ found?: boolean, rectWidth?: number, rectHeight?: number, bufferWidth?: number, bufferHeight?: number }} [snapshot.canvas] - `#ftEdCanvas` 实测几何尺寸。
+ * @param {{ hasFtEditor?: boolean, hasCommandBridge?: boolean, commandBridgeMethods?: string[] }} [snapshot.editorBridge] - `window.__ftEditor` 桥接探测结果。
+ * @param {string[]} [snapshot.editorRequestUrls] - 该模式下观测到的编辑器资源请求列表。
+ * @param {{ minAgentCanvasAreaRatio?: number, maxAspectRatioError?: number }} [thresholds] - 可选阈值覆盖。
+ * @returns {{
+ *   passed: boolean,
+ *   mode: string,
+ *   areaRatio: number,
+ *   cssAspect: number,
+ *   bufferAspect: number,
+ *   aspectRatioError: number,
+ *   hasFtEditor: boolean,
+ *   hasCommandBridge: boolean,
+ *   commandBridgeMethodCount: number,
+ *   editorRequestCount: number,
+ *   editorRequestUrls: string[],
+ *   failures: string[]
+ * }} 结构化断言结果。
+ */
+export function evaluateEditorDomInspection(snapshot, thresholds = {}) {
+  const mode = String(snapshot?.mode || 'normal');
+  const minAgentCanvasAreaRatio = Number.isFinite(thresholds.minAgentCanvasAreaRatio)
+    ? thresholds.minAgentCanvasAreaRatio
+    : DEFAULT_EDITOR_CHECK_THRESHOLDS.minAgentCanvasAreaRatio;
+  const maxAspectRatioError = Number.isFinite(thresholds.maxAspectRatioError)
+    ? thresholds.maxAspectRatioError
+    : DEFAULT_EDITOR_CHECK_THRESHOLDS.maxAspectRatioError;
+
+  const rawRequestUrls = Array.isArray(snapshot?.editorRequestUrls) ? snapshot.editorRequestUrls : [];
+  const editorRequestUrls = rawRequestUrls.filter((url) => isEditorAssetRequestUrl(url));
+  const failures = [];
+
+  if (mode === 'normal') {
+    if (editorRequestUrls.length > 0) {
+      failures.push(
+        `普通运行 URL 严禁请求开发期编辑器资源，实际命中 ${editorRequestUrls.length} 条：${editorRequestUrls.slice(0, 3).join(', ')}`
+      );
+    }
+    return {
+      passed: failures.length === 0,
+      mode,
+      areaRatio: 0,
+      cssAspect: 0,
+      bufferAspect: 0,
+      aspectRatioError: 0,
+      hasFtEditor: false,
+      hasCommandBridge: false,
+      commandBridgeMethodCount: 0,
+      editorRequestCount: editorRequestUrls.length,
+      editorRequestUrls,
+      failures,
+    };
+  }
+
+  const viewportWidth = Number(snapshot?.viewportWidth) || 0;
+  const viewportHeight = Number(snapshot?.viewportHeight) || 0;
+  const canvas = snapshot?.canvas && typeof snapshot.canvas === 'object' ? snapshot.canvas : {};
+  const rectWidth = Number(canvas.rectWidth) || 0;
+  const rectHeight = Number(canvas.rectHeight) || 0;
+  const bufferWidth = Number(canvas.bufferWidth) || 0;
+  const bufferHeight = Number(canvas.bufferHeight) || 0;
+  const canvasFound = Boolean(canvas.found) && rectWidth > 0 && rectHeight > 0;
+
+  const viewportArea = viewportWidth * viewportHeight;
+  const areaRatio = viewportArea > 0 && canvasFound
+    ? Number(((rectWidth * rectHeight) / viewportArea).toFixed(4))
+    : 0;
+  const cssAspect = rectWidth > 0 && rectHeight > 0 ? Number((rectWidth / rectHeight).toFixed(4)) : 0;
+  const bufferAspect = bufferWidth > 0 && bufferHeight > 0 ? Number((bufferWidth / bufferHeight).toFixed(4)) : 0;
+  const aspectRatioError = cssAspect > 0 && bufferAspect > 0
+    ? Number(Math.abs(bufferAspect / cssAspect - 1).toFixed(4))
+    : 1;
+
+  const bridge = snapshot?.editorBridge && typeof snapshot.editorBridge === 'object' ? snapshot.editorBridge : {};
+  const hasFtEditor = Boolean(bridge.hasFtEditor);
+  const commandBridgeMethods = Array.isArray(bridge.commandBridgeMethods)
+    ? bridge.commandBridgeMethods.map((m) => String(m || '').trim()).filter(Boolean)
+    : [];
+  const hasCommandBridge = Boolean(bridge.hasCommandBridge) && commandBridgeMethods.length > 0;
+
+  if (!canvasFound) {
+    failures.push('#ftEdCanvas 缺失或真实 DOM 尺寸为 0');
+  }
+  if (bufferWidth <= 0 || bufferHeight <= 0) {
+    failures.push(`#ftEdCanvas backing-store 尺寸无效（${bufferWidth}x${bufferHeight}）`);
+  } else if (canvasFound && aspectRatioError > maxAspectRatioError) {
+    failures.push(
+      `#ftEdCanvas 像素比拉伸超限：backing=${bufferWidth}x${bufferHeight} (aspect=${bufferAspect}) vs css=${Math.round(rectWidth)}x${Math.round(rectHeight)} (aspect=${cssAspect})，误差 ${aspectRatioError} > ${maxAspectRatioError}`
+    );
+  }
+  if (mode === 'editor-agent' && areaRatio < minAgentCanvasAreaRatio) {
+    failures.push(
+      `Agent 布局下 #ftEdCanvas 真实 DOM 面积占比不足：${(areaRatio * 100).toFixed(1)}% < ${(minAgentCanvasAreaRatio * 100).toFixed(0)}%`
+    );
+  }
+  if (!hasFtEditor) {
+    failures.push('window.__ftEditor 未挂载');
+  }
+  if (!hasCommandBridge) {
+    failures.push('window.__ftEditor.commandBridge 缺失或无可调用方法');
+  }
+
+  return {
+    passed: failures.length === 0,
+    mode,
+    areaRatio,
+    cssAspect,
+    bufferAspect,
+    aspectRatioError,
+    hasFtEditor,
+    hasCommandBridge,
+    commandBridgeMethodCount: commandBridgeMethods.length,
+    editorRequestCount: editorRequestUrls.length,
+    editorRequestUrls,
+    failures,
+  };
+}
+
 const COMMERCIAL_BLOCK_PATTERNS = Object.freeze([
   '*://127.0.0.1:*/shared-assets/*',
   '*://localhost:*/shared-assets/*',
@@ -328,6 +481,7 @@ async function connectCdpSession(wsUrl) {
  * @param {number} [options.dwellMs] - 每个视口驻留采样毫秒数（默认 5000）。
  * @param {number} [options.memoryRounds] - 连续重开/刷新显存采样轮次（默认 0，设置 10 开启长跑采样）。
  * @param {boolean} [options.simulateNoCommercial] - 是否启用无商业素材回退模拟。
+ * @param {boolean} [options.editorCheck] - 是否启用 `--editor-check` 真实 DOM 与网络隔离断言（校验普通页 0 条编辑器请求，及 `?ftEditor=1` / `?ftEditor=1&layout=agent` 画布占比/像素比/桥接）。
  * @param {string} [options.chromeBin] - 可选浏览器路径。
  * @param {Array<{ id: string, label: string, width: number, height: number, deviceScaleFactor: number, mobile: boolean }>} [options.viewports] - 自定义视口列表。
  * @returns {Promise<Record<string, unknown>>} 完整冒烟与采样报告。
@@ -338,6 +492,7 @@ export async function runHeadlessBrowserSmoke(options) {
   const dwellMs = Math.max(1500, Number(options.dwellMs) || 5000);
   const memoryRounds = Math.max(0, Number(options.memoryRounds) || 0);
   const simulateNoCommercial = Boolean(options.simulateNoCommercial);
+  const editorCheckEnabled = Boolean(options.editorCheck);
   const viewports = Array.isArray(options.viewports) && options.viewports.length > 0
     ? options.viewports
     : DEFAULT_SMOKE_VIEWPORTS;
@@ -414,6 +569,14 @@ export async function runHeadlessBrowserSmoke(options) {
     let currentErrors = [];
     let currentPageErrors = [];
     let currentHttpFailures = [];
+    let currentEditorRequests = [];
+
+    cdp.onEvent('Network.requestWillBeSent', (params) => {
+      const requestUrl = String(params?.request?.url || '');
+      if (isEditorAssetRequestUrl(requestUrl)) {
+        currentEditorRequests.push(requestUrl);
+      }
+    });
 
     cdp.onEvent('Runtime.exceptionThrown', (params) => {
       const details = params.exceptionDetails || {};
@@ -456,11 +619,13 @@ export async function runHeadlessBrowserSmoke(options) {
     });
 
     const viewportReports = [];
+    const normalModeEditorRequests = [];
 
     for (const viewport of viewports) {
       currentErrors = [];
       currentPageErrors = [];
       currentHttpFailures = [];
+      currentEditorRequests = [];
 
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: viewport.width,
@@ -510,6 +675,9 @@ export async function runHeadlessBrowserSmoke(options) {
         currentPageErrors.length === 0 &&
         currentHttpFailures.length === 0 &&
         Boolean(inspection && inspection.hasCanvas);
+      for (const editorReqUrl of currentEditorRequests) {
+        normalModeEditorRequests.push(editorReqUrl);
+      }
 
       viewportReports.push({
         viewportId: viewport.id,
@@ -558,9 +726,112 @@ export async function runHeadlessBrowserSmoke(options) {
       memoryAnalysis = analyzeMemoryGrowthSeries(memorySamples);
     }
 
+    // 可选：--editor-check 真实 DOM 与网络隔离断言（普通页 0 条编辑器请求 + ?ftEditor=1 / ?ftEditor=1&layout=agent）
+    let editorCheckReport = null;
+    if (editorCheckEnabled) {
+      const normalEvaluation = evaluateEditorDomInspection({
+        mode: 'normal',
+        editorRequestUrls: normalModeEditorRequests,
+      });
+
+      const inspectEditorUrl = async (mode, searchParams) => {
+        currentErrors = [];
+        currentPageErrors = [];
+        currentHttpFailures = [];
+        currentEditorRequests = [];
+        const editorWidth = 1280;
+        const editorHeight = 800;
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: editorWidth,
+          height: editorHeight,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        const editorUrl = new URL(targetServer.url);
+        for (const [key, value] of Object.entries(searchParams)) {
+          editorUrl.searchParams.set(key, value);
+        }
+        await cdp.send('Page.navigate', { url: editorUrl.toString() });
+        await sleepMilliseconds(dwellMs);
+
+        const domSnapshot = await cdp.evaluate(`(() => {
+          const canvas = document.getElementById('ftEdCanvas');
+          const rect = canvas ? canvas.getBoundingClientRect() : null;
+          const ftEditor = window.__ftEditor && typeof window.__ftEditor === 'object' ? window.__ftEditor : null;
+          const bridge = ftEditor && ftEditor.commandBridge && typeof ftEditor.commandBridge === 'object'
+            ? ftEditor.commandBridge
+            : null;
+          const bridgeMethods = [];
+          if (bridge) {
+            const seenKeys = new Set();
+            let proto = bridge;
+            while (proto && proto !== Object.prototype) {
+              for (const key of Object.getOwnPropertyNames(proto)) {
+                if (key === 'constructor' || seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                try {
+                  if (typeof bridge[key] === 'function') bridgeMethods.push(key);
+                } catch (e) {}
+              }
+              proto = Object.getPrototypeOf(proto);
+            }
+          }
+          return {
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+            canvas: {
+              found: Boolean(canvas),
+              rectWidth: rect ? rect.width : 0,
+              rectHeight: rect ? rect.height : 0,
+              bufferWidth: canvas && typeof canvas.width === 'number' ? canvas.width : 0,
+              bufferHeight: canvas && typeof canvas.height === 'number' ? canvas.height : 0,
+            },
+            editorBridge: {
+              hasFtEditor: Boolean(ftEditor),
+              hasCommandBridge: Boolean(bridge),
+              commandBridgeMethods: bridgeMethods.sort(),
+            },
+          };
+        })()`);
+
+        const evaluation = evaluateEditorDomInspection({
+          mode,
+          viewportWidth: domSnapshot?.viewportWidth || editorWidth,
+          viewportHeight: domSnapshot?.viewportHeight || editorHeight,
+          canvas: domSnapshot?.canvas || {},
+          editorBridge: domSnapshot?.editorBridge || {},
+          editorRequestUrls: currentEditorRequests.slice(),
+        });
+        const extraFailures = [];
+        if (currentErrors.length > 0) extraFailures.push(`consoleErrors=${currentErrors.length}`);
+        if (currentPageErrors.length > 0) extraFailures.push(`pageErrors=${currentPageErrors.length}`);
+        if (currentHttpFailures.length > 0) extraFailures.push(`httpFailures=${currentHttpFailures.length}`);
+
+        return {
+          url: editorUrl.toString(),
+          passed: evaluation.passed && extraFailures.length === 0,
+          evaluation,
+          consoleErrors: currentErrors.slice(),
+          pageErrors: currentPageErrors.slice(),
+          httpFailures: currentHttpFailures.slice(),
+          failures: [...evaluation.failures, ...extraFailures],
+        };
+      };
+
+      const humanMode = await inspectEditorUrl('editor-human', { ftEditor: '1' });
+      const agentMode = await inspectEditorUrl('editor-agent', { ftEditor: '1', layout: 'agent' });
+      editorCheckReport = {
+        passed: normalEvaluation.passed && humanMode.passed && agentMode.passed,
+        normalMode: normalEvaluation,
+        humanMode,
+        agentMode,
+      };
+    }
+
     const overallPassed =
       viewportReports.every((report) => report.passed) &&
-      (!memoryAnalysis || !memoryAnalysis.leaked);
+      (!memoryAnalysis || !memoryAnalysis.leaked) &&
+      (!editorCheckReport || editorCheckReport.passed);
 
     return {
       repositoryName,
@@ -571,6 +842,7 @@ export async function runHeadlessBrowserSmoke(options) {
       interceptedCommercialCount: interceptedCommercialUrls.length,
       passed: overallPassed,
       viewports: viewportReports,
+      editorCheck: editorCheckReport,
       memorySoak: memoryAnalysis
         ? {
             rounds: memoryRounds,

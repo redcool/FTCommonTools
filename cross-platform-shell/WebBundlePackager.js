@@ -28,6 +28,7 @@ function normalizePosixPath(rawPath) {
 
 const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'simplefilebrain',
+  'editor',
   'ft-editor',
   'editor-layouts',
   '.trash',
@@ -37,17 +38,31 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
 ]);
 
 /**
- * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、ft-editor 开发态编辑器、editor-layouts 开发期布局目录、测试文件、tmp/.trash 与开发工具，同时完整保留 9 类运行期声明式 JSON 资产目录）。
+ * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、editor/ 与旧薄壳 ft-editor/ 开发态编辑器、editor-layouts/ 开发期布局目录、未声明启用的 Plugins/* 扩展插件、测试文件、tmp/.trash 与开发工具，同时完整保留 9 类运行期声明式 JSON 资产目录）。
  * @param {string} sourcePath - 磁盘路径。
+ * @param {{ enabledPlugins?: string[] }} [options] - 可选过滤参数（如显式声明启用的按需插件名列表）。
  * @returns {boolean} 允许打包返回 true。
  */
-export function shouldIncludeInReleaseWebBundle(sourcePath) {
+export function shouldIncludeInReleaseWebBundle(sourcePath, options = {}) {
   const normalized = sourcePath.replace(/\\/g, '/');
   const segments = normalized.split('/').filter(Boolean);
-  for (const segment of segments) {
-    const lowerSegment = segment.toLowerCase();
+  const enabledPlugins = new Set(
+    (Array.isArray(options?.enabledPlugins) ? options.enabledPlugins : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  for (let index = 0; index < segments.length; index += 1) {
+    const lowerSegment = segments[index].toLowerCase();
     if (EXCLUDED_DIRECTORY_SEGMENTS.has(lowerSegment) || lowerSegment.startsWith('simplefilebrain_')) {
       return false;
+    }
+    if (lowerSegment === 'plugins') {
+      const nextSegment = segments[index + 1] ? segments[index + 1].toLowerCase() : '';
+      if (!nextSegment) {
+        if (enabledPlugins.size === 0) return false;
+      } else if (!enabledPlugins.has(nextSegment)) {
+        return false;
+      }
     }
   }
   const baseName = path.posix.basename(normalized);
@@ -56,7 +71,12 @@ export function shouldIncludeInReleaseWebBundle(sourcePath) {
   if (lowerBase.endsWith('.test.mjs') || lowerBase.endsWith('.test.js') || lowerBase.endsWith('.test.cjs')) {
     return false;
   }
-  if (lowerBase.endsWith('.ft-editor.dev.js') || lowerBase.endsWith('.ft-editor.dev.mjs')) {
+  if (
+    lowerBase.endsWith('.ft-editor.dev.js') ||
+    lowerBase.endsWith('.ft-editor.dev.mjs') ||
+    lowerBase.endsWith('.editor.dev.js') ||
+    lowerBase.endsWith('.editor.dev.mjs')
+  ) {
     return false;
   }
   if (lowerBase.endsWith('.unitypackage') || lowerBase.endsWith('.mp4')) {
@@ -196,15 +216,18 @@ export async function packageReleaseWebBundle(options) {
 
   await mkdir(outputDirectory, { recursive: true });
 
-  // 1. 拷贝游戏核心运行期入口与目录（强制跳过 SimpleFileBrain 等内部目录，避免工单与记忆泄漏入玩家包）
+  // 1. 拷贝游戏核心运行期入口与目录（强制跳过 SimpleFileBrain / editor / ft-editor / 未声明 Plugins 等，避免开发态与记忆泄漏入玩家包）
+  const bundleFilterOptions = {
+    enabledPlugins: Array.isArray(shellConfig.enabledPlugins) ? shellConfig.enabledPlugins : [],
+  };
   for (const entryName of shellConfig.runtimeEntries) {
     const sourcePath = path.join(webSourceRoot, entryName);
     if (!existsSync(sourcePath)) continue;
-    if (!shouldIncludeInReleaseWebBundle(sourcePath)) continue;
+    if (!shouldIncludeInReleaseWebBundle(sourcePath, bundleFilterOptions)) continue;
     const destinationPath = path.join(outputDirectory, entryName);
     await cp(sourcePath, destinationPath, {
       recursive: true,
-      filter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath),
+      filter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath, bundleFilterOptions),
     });
   }
 
@@ -223,10 +246,10 @@ export async function packageReleaseWebBundle(options) {
   if (shellConfig.commercialMode === 'commercial-bundled') {
     for (const localAssetDir of shellConfig.includeLocalAssetsDirs || []) {
       const localSource = path.join(webSourceRoot, localAssetDir);
-      if (existsSync(localSource) && shouldIncludeInReleaseWebBundle(localSource)) {
+      if (existsSync(localSource) && shouldIncludeInReleaseWebBundle(localSource, bundleFilterOptions)) {
         await cp(localSource, path.join(outputDirectory, localAssetDir), {
           recursive: true,
-          filter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath),
+          filter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath, bundleFilterOptions),
         });
       }
     }
@@ -278,6 +301,7 @@ export async function packageReleaseWebBundle(options) {
     version: shellConfig.version,
     semverVersion: shellConfig.semverVersion,
     commercialMode: shellConfig.commercialMode,
+    enabledPlugins: bundleFilterOptions.enabledPlugins,
     sharedAssetCount: copiedSharedAssets.length,
     runtimeFileCount: statsBeforeManifest.fileCount + 1,
     totalBytes: statsBeforeManifest.totalBytes,

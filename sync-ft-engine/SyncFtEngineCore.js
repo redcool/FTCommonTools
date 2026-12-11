@@ -1,10 +1,10 @@
-// SyncFtEngineCore.js — FT 工作室官方零依赖 FTEngine 递归同步与依赖自动闭合核心模块（决策 #49 · v0.0.1.26）。
+// SyncFtEngineCore.js — FT 工作室官方零依赖 FTEngine 递归同步与依赖自动闭合核心模块（决策 #49 / #54 · v0.0.1.29 sync-ft-engine v2）。
 // 核心职责：
-//   1. 读取目标游戏项目 ft-engine.sync.json 清单并校验路径边界（严防 targetDir 逃逸出项目目录）；
-//   2. 静态扫描模块内 ES Module 相对跨模块 import/export，自动闭合依赖图并给出清晰拓扑提示；
+//   1. 读取目标游戏项目 ft-engine.sync.json 清单并校验路径边界（严防 targetDir 逃逸出项目目录），支持 1 段顶级域与 2 段子域路径（如 rendering/box-render）并存；
+//   2. 静态扫描模块内 ES Module 相对跨模块 import/export，遇到旧目录薄重导出壳（如 box-render -> ../rendering/box-render/）时按 2 段子域粒度精准闭合，杜绝拉爆整棵容器域；
 //   3. 递归全量同步各模块所有子目录的 .js / .mjs / .wgsl / .json / README.md（严格排除 tmp/、tests/、.trash/、*.test.* 与商业二进制媒体）；
-//   4. 写出确定性版本与 SHA-256 指纹锁文件 vendor/FTEngine/.ft-engine-sync-lock.json；
-//   5. 支持 --dry-run 演练与 --check 漂移门禁检测（任何缺失/篡改/锁不一致返回 ok=false 与非 0 退出码），全程零物理删除。
+//   4. 双轨兼容 includeDevEditor（优先 editor/ 并兼容过渡薄壳 ft-editor/），且在 includeDevEditor=false 时严禁运行期模块依赖 editor/ft-editor；
+//   5. 写出确定性版本与 SHA-256 指纹锁文件 vendor/FTEngine/.ft-engine-sync-lock.json，支持 --dry-run 与 --check 漂移门禁检测，全程零物理删除。
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -61,9 +61,12 @@ const NON_SYNCABLE_ENGINE_TOP_DIRS = new Set([
   '.git',
   'node_modules',
   'simplefilebrain',
+  'tools',
 ]);
 
-const SAFE_MODULE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const DEV_EDITOR_TOP_DIRS = new Set(['editor', 'ft-editor']);
+
+const SAFE_MODULE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const RELATIVE_IMPORT_SPECIFIER_PATTERN =
   /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
@@ -86,14 +89,49 @@ function toPosixPath(rawPath) {
 }
 
 /**
- * 校验模块名是否安全合法。
- * @param {string} moduleName - 模块目录名。
+ * 归一化模块路径规范（支持 1 段顶级域如 physics 与 2 段子域如 rendering/box-render）。
+ * @param {string} rawModuleName - 原始模块声明。
+ * @returns {string} 归一化后的 POSIX 模块路径。
+ */
+function normalizeEngineModuleSpec(rawModuleName) {
+  return String(rawModuleName || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * 判断模块路径是否属于开发期编辑器域（editor 或旧薄壳 ft-editor）。
+ * @param {string} moduleSpec - 模块路径。
+ * @returns {boolean} 属于编辑器域返回 true。
+ */
+function isDevEditorModuleSpec(moduleSpec) {
+  const normalized = normalizeEngineModuleSpec(moduleSpec).toLowerCase();
+  const topSegment = normalized.split('/')[0] || '';
+  return DEV_EDITOR_TOP_DIRS.has(topSegment);
+}
+
+/**
+ * 校验模块名是否安全合法（支持 1 段顶级域与 2 段子域路径，如 rendering/box-render、Plugins/rapier3d，严禁路径穿越与禁止目录）。
+ * @param {string} moduleName - 模块目录路径。
  * @returns {boolean} 合法返回 true。
  */
 export function isValidEngineModuleName(moduleName) {
-  const clean = String(moduleName || '').trim();
-  if (!clean || !SAFE_MODULE_NAME_PATTERN.test(clean)) return false;
-  return !NON_SYNCABLE_ENGINE_TOP_DIRS.has(clean.toLowerCase());
+  const clean = normalizeEngineModuleSpec(moduleName);
+  if (!clean) return false;
+  const segments = clean.split('/');
+  if (segments.length < 1 || segments.length > 2) return false;
+  for (const segment of segments) {
+    if (!SAFE_MODULE_SEGMENT_PATTERN.test(segment)) return false;
+  }
+  if (NON_SYNCABLE_ENGINE_TOP_DIRS.has(segments[0].toLowerCase())) return false;
+  if (segments.length === 2) {
+    const subLower = segments[1].toLowerCase();
+    if (EXCLUDED_DIRECTORY_NAMES.has(subLower) || subLower.startsWith('simplefilebrain_')) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -196,7 +234,7 @@ export async function loadSyncManifest(options) {
   const requestedModules = [];
   const seen = new Set();
   for (const rawModule of rawManifest.modules) {
-    const cleanName = String(rawModule || '').trim();
+    const cleanName = normalizeEngineModuleSpec(rawModule);
     if (!cleanName) continue;
     if (!isValidEngineModuleName(cleanName)) {
       throw new Error(`清单包含非法或禁止同步的模块名：${cleanName}`);
@@ -206,11 +244,16 @@ export async function loadSyncManifest(options) {
       requestedModules.push(cleanName);
     }
   }
-  if (includeDevEditor && !seen.has('ft-editor')) {
-    const devEditorDirectory = path.join(engineRootDirectory, 'ft-editor');
-    if (existsSync(devEditorDirectory)) {
-      seen.add('ft-editor');
-      requestedModules.push('ft-editor');
+  if (includeDevEditor) {
+    // 决策 #54 双轨兼容：优先纳管新版 editor/，若同时存在过渡薄壳 ft-editor/ 一并同步保证既有游戏零断链
+    for (const editorDirName of ['editor', 'ft-editor']) {
+      if (!seen.has(editorDirName)) {
+        const candidateDir = path.join(engineRootDirectory, editorDirName);
+        if (existsSync(candidateDir)) {
+          seen.add(editorDirName);
+          requestedModules.push(editorDirName);
+        }
+      }
     }
   }
   if (requestedModules.length === 0) {
@@ -229,30 +272,67 @@ export async function loadSyncManifest(options) {
 }
 
 /**
- * 发现 FTEngine 根目录下全部可同步的顶层模块名集合。
+ * 发现 FTEngine 根目录下全部可同步的 1 段顶级域与 2 段独立子域集合。
+ * 识别规则：
+ * - 所有合法 1 段顶层目录均登记为可用顶级域（如 core、physics、rendering、box-render）；
+ * - 若二级子目录 <top>/<subDir> 含独立入口（index.js / index.mjs），或父级 <top> 根目录不含直接 .js/.mjs 源码且 <subDir> 含可同步源码文件，则登记为 2 段独立子域（如 rendering/box-render、Plugins/rapier3d），避免旧壳引用子域时拉爆整棵父域。
  * @param {string} engineRootDirectory - FTEngine 根目录。
- * @returns {Promise<Set<string>>} 可同步模块名集合。
+ * @returns {Promise<Set<string>>} 可同步模块/子域路径集合。
  */
 export async function discoverAvailableEngineModules(engineRootDirectory) {
   const entries = await readdir(engineRootDirectory, { withFileTypes: true });
   const modules = new Set();
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
-    if (isValidEngineModuleName(entry.name)) {
-      modules.add(entry.name);
+    if (!isValidEngineModuleName(entry.name)) continue;
+    modules.add(entry.name);
+
+    const topDirFullPath = path.join(engineRootDirectory, entry.name);
+    const childEntries = await readdir(topDirFullPath, { withFileTypes: true });
+    const topHasDirectScript = childEntries.some(
+      (child) =>
+        child.isFile() &&
+        (child.name.toLowerCase().endsWith('.js') || child.name.toLowerCase().endsWith('.mjs'))
+    );
+
+    for (const child of childEntries) {
+      if (!child.isDirectory()) continue;
+      const twoSegSpec = `${entry.name}/${child.name}`;
+      if (!isValidEngineModuleName(twoSegSpec)) continue;
+      const subDirFullPath = path.join(topDirFullPath, child.name);
+      const hasSubEntrypoint =
+        existsSync(path.join(subDirFullPath, 'index.js')) ||
+        existsSync(path.join(subDirFullPath, 'index.mjs'));
+      if (hasSubEntrypoint) {
+        modules.add(twoSegSpec);
+        continue;
+      }
+      if (!topHasDirectScript) {
+        try {
+          const grandChildren = await readdir(subDirFullPath, { withFileTypes: true });
+          const hasSubSource = grandChildren.some(
+            (item) => item.isFile() && shouldIncludeEngineFile(item.name)
+          );
+          if (hasSubSource) {
+            modules.add(twoSegSpec);
+          }
+        } catch {
+          // ignore unreadable subdirectory
+        }
+      }
     }
   }
   return modules;
 }
 
 /**
- * 递归枚举单个引擎模块内所有符合白名单规则的相对文件列表（排序确定性）。
+ * 递归枚举单个引擎模块或 2 段子域内所有符合白名单规则的相对文件列表（排序确定性）。
  * @param {string} engineRootDirectory - FTEngine 根目录。
- * @param {string} moduleName - 模块目录名。
- * @returns {Promise<string[]>} 相对于模块目录的 POSIX 文件路径列表。
+ * @param {string} moduleName - 模块目录名（1 段或 2 段子域路径）。
+ * @returns {Promise<string[]>} 相对于该模块目录的 POSIX 文件路径列表。
  */
 async function listModuleFiles(engineRootDirectory, moduleName) {
-  const moduleRoot = path.join(engineRootDirectory, moduleName);
+  const moduleRoot = path.join(engineRootDirectory, ...normalizeEngineModuleSpec(moduleName).split('/'));
   const files = [];
 
   async function walk(currentDirectory, relativePrefix) {
@@ -279,12 +359,13 @@ async function listModuleFiles(engineRootDirectory, moduleName) {
 }
 
 /**
- * 从脚本源代码中提取跨兄弟引擎模块的依赖模块名。
+ * 从脚本源代码中提取跨模块/跨子域相对引用依赖。
+ * 优先按 2 段子域精度匹配（例如 ../rendering/box-render/index.js 仅命中 rendering/box-render 而不拉入整棵 rendering/），无 2 段子域登记时回退 1 段顶级域。
  * @param {string} sourceText - JS/MJS 源码文本。
- * @param {string} currentModuleName - 当前文件所属模块名。
+ * @param {string} currentModuleName - 当前文件所属模块/子域路径。
  * @param {string} fileRelativeInsideModule - 文件相对当前模块的路径（POSIX）。
- * @param {Set<string>} availableModules - 引擎可用顶层模块集合。
- * @returns {string[]} 命中的外部兄弟模块名数组（已去重排序）。
+ * @param {Set<string>} availableModules - 引擎可用 1 段域与 2 段子域集合。
+ * @returns {string[]} 命中的外部模块/子域路径数组（已去重排序）。
  */
 export function extractCrossModuleDependenciesFromSource(
   sourceText,
@@ -292,8 +373,9 @@ export function extractCrossModuleDependenciesFromSource(
   fileRelativeInsideModule,
   availableModules
 ) {
+  const normalizedCurrent = normalizeEngineModuleSpec(currentModuleName);
   const dependencies = new Set();
-  const virtualFilePath = `/${currentModuleName}/${toPosixPath(fileRelativeInsideModule)}`;
+  const virtualFilePath = `/${normalizedCurrent}/${toPosixPath(fileRelativeInsideModule)}`;
   const virtualDir = path.posix.dirname(virtualFilePath);
 
   RELATIVE_IMPORT_SPECIFIER_PATTERN.lastIndex = 0;
@@ -304,19 +386,36 @@ export function extractCrossModuleDependenciesFromSource(
     const resolvedPosix = path.posix.normalize(path.posix.join(virtualDir, specifier));
     const segments = resolvedPosix.replace(/^\/+/, '').split('/').filter(Boolean);
     if (segments.length === 0) continue;
-    const targetModule = segments[0];
-    if (targetModule !== currentModuleName && availableModules.has(targetModule)) {
-      dependencies.add(targetModule);
+
+    // 优先匹配 2 段子域（如 rendering/box-render），避免把整棵父域（含 rendering/pipeline）一锅拉爆
+    if (segments.length >= 2) {
+      const twoSegTarget = `${segments[0]}/${segments[1]}`;
+      if (availableModules.has(twoSegTarget)) {
+        if (twoSegTarget !== normalizedCurrent && normalizedCurrent !== segments[0]) {
+          dependencies.add(twoSegTarget);
+        }
+        continue;
+      }
+    }
+
+    const oneSegTarget = segments[0];
+    if (
+      oneSegTarget !== normalizedCurrent &&
+      !normalizedCurrent.startsWith(`${oneSegTarget}/`) &&
+      availableModules.has(oneSegTarget)
+    ) {
+      dependencies.add(oneSegTarget);
     }
   }
   return Array.from(dependencies).sort();
 }
 
 /**
- * 对请求的模块集合执行依赖自动闭合（BFS 展开跨模块相对引用，免疫环依赖），
+ * 对请求的模块集合执行依赖自动闭合（BFS 展开跨模块/跨子域相对引用，免疫环依赖），
  * 并生成确定性的拓扑顺序与拓扑提示信息。
  * @param {string} engineRootDirectory - FTEngine 根目录。
- * @param {string[]} requestedModules - 清单请求的模块列表。
+ * @param {string[]} requestedModules - 清单请求的模块/子域列表。
+ * @param {{ allowDevEditorClosure?: boolean }} [options] - 可选闭合策略配置。
  * @returns {Promise<{
  *   requestedModules: string[],
  *   autoAddedModules: string[],
@@ -326,17 +425,25 @@ export function extractCrossModuleDependenciesFromSource(
  *   filesByModule: Map<string, string[]>
  * }>} 依赖闭合结果。
  */
-export async function resolveModuleDependencyClosure(engineRootDirectory, requestedModules) {
+export async function resolveModuleDependencyClosure(engineRootDirectory, requestedModules, options = {}) {
   const availableModules = await discoverAvailableEngineModules(engineRootDirectory);
-  for (const mod of requestedModules) {
-    if (!availableModules.has(mod)) {
+  const normalizedRequested = requestedModules.map((mod) => normalizeEngineModuleSpec(mod));
+  for (const mod of normalizedRequested) {
+    if (!isValidEngineModuleName(mod)) {
+      throw new Error(`清单包含非法或禁止同步的模块名：${mod}`);
+    }
+    const modDir = path.join(engineRootDirectory, ...mod.split('/'));
+    if (!existsSync(modDir)) {
       throw new Error(`源 FTEngine 仓库中不存在请求的模块目录：${mod}`);
     }
+    availableModules.add(mod);
   }
 
-  const requestedSet = new Set(requestedModules);
+  const requestedSet = new Set(normalizedRequested);
+  const explicitDevEditorRequested = normalizedRequested.some((mod) => isDevEditorModuleSpec(mod));
+  const forbidDevEditorClosure = options.allowDevEditorClosure === false && !explicitDevEditorRequested;
   const visited = new Set();
-  const queue = [...requestedModules];
+  const queue = [...normalizedRequested];
   const adjacency = new Map();
   const filesByModule = new Map();
   const edgeSet = new Set();
@@ -354,7 +461,7 @@ export async function resolveModuleDependencyClosure(engineRootDirectory, reques
     for (const relFile of moduleFiles) {
       const lower = relFile.toLowerCase();
       if (!lower.endsWith('.js') && !lower.endsWith('.mjs')) continue;
-      const fullPath = path.join(engineRootDirectory, currentModule, ...relFile.split('/'));
+      const fullPath = path.join(engineRootDirectory, ...currentModule.split('/'), ...relFile.split('/'));
       const sourceText = await readFile(fullPath, 'utf8');
       const foundDeps = extractCrossModuleDependenciesFromSource(
         sourceText,
@@ -363,6 +470,11 @@ export async function resolveModuleDependencyClosure(engineRootDirectory, reques
         availableModules
       );
       for (const dep of foundDeps) {
+        if (forbidDevEditorClosure && isDevEditorModuleSpec(dep)) {
+          throw new Error(
+            `运行期模块 ${currentModule} 禁止依赖开发期编辑器模块 ${dep}（请确认 includeDevEditor=false 隔离铁律）`
+          );
+        }
         depsForModule.add(dep);
         const edgeKey = `${currentModule}->${dep}`;
         if (!edgeSet.has(edgeKey)) {
@@ -425,7 +537,7 @@ export async function resolveModuleDependencyClosure(engineRootDirectory, reques
   }
 
   return {
-    requestedModules: [...requestedModules],
+    requestedModules: [...normalizedRequested],
     autoAddedModules,
     resolvedModules,
     dependencyEdges,
@@ -481,13 +593,17 @@ export async function syncFtEngineToProject(options) {
   const checkMode = Boolean(options.check);
   const manifest = await loadSyncManifest(options);
   const engineVersion = await readEnginePackageVersion(manifest.engineRootDirectory);
-  const closure = await resolveModuleDependencyClosure(manifest.engineRootDirectory, manifest.requestedModules);
+  const closure = await resolveModuleDependencyClosure(manifest.engineRootDirectory, manifest.requestedModules, {
+    allowDevEditorClosure: manifest.includeDevEditor,
+  });
 
   const plannedFiles = [];
+  const seenPlannedPaths = new Set();
   // 若源 FTEngine 根目录含 LICENSE，同步至目标目录保留开源协议
   const licensePath = path.join(manifest.engineRootDirectory, 'LICENSE');
   if (existsSync(licensePath)) {
     const licenseBuffer = await readFile(licensePath);
+    seenPlannedPaths.add('LICENSE');
     plannedFiles.push({
       relativePath: 'LICENSE',
       sourceAbsolutePath: licensePath,
@@ -499,9 +615,12 @@ export async function syncFtEngineToProject(options) {
 
   for (const moduleName of closure.resolvedModules) {
     const moduleFiles = closure.filesByModule.get(moduleName) || [];
+    const moduleSegments = moduleName.split('/');
     for (const relInsideModule of moduleFiles) {
       const relativePath = `${moduleName}/${relInsideModule}`;
-      const sourceAbsolutePath = path.join(manifest.engineRootDirectory, moduleName, ...relInsideModule.split('/'));
+      if (seenPlannedPaths.has(relativePath)) continue;
+      seenPlannedPaths.add(relativePath);
+      const sourceAbsolutePath = path.join(manifest.engineRootDirectory, ...moduleSegments, ...relInsideModule.split('/'));
       const buffer = await readFile(sourceAbsolutePath);
       plannedFiles.push({
         relativePath,

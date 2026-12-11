@@ -69,8 +69,11 @@ const EXTERNAL_CDN_SOURCE_PATTERNS = Object.freeze([
   },
 ]);
 
-const FORMA_RUNTIME_CONTAMINATION_PATTERN =
-  /(?:from\s+["'][^"']*forma[^"']*["']|require\(\s*["'][^"']*forma[^"']*["']\s*\)|\/forma\/[^"'\s)]+\.(?:js|mjs|wasm))/gi;
+// 精确词边界 / 路径段边界匹配 GPL-3.0 Forma 运行期引入，杜绝 DeformableHeightField / Format / Performance / Information 假阳性。
+const FORMA_RUNTIME_CONTAMINATION_PATTERNS = Object.freeze([
+  /(?:(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'](?:[^"']*[/\\._@-])?forma(?:[/\\._-][^"']*)?["']|(?:^|[^A-Za-z0-9_])\/forma\/[^"'\s)]+\.(?:js|mjs|wasm))/gi,
+  /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'](?:[^"']*[/\\._@-])?Forma[A-Z][^"']*["']/g,
+]);
 
 const SHARED_ASSETS_HARDCODE_PATTERN =
   /(?:["'`][^"'`]*[A-Za-z]:[\\/]+(?:Assets|aiworks[\\/]+openGamePrj[\\/]+SharedAssets)[^"'`]*["'`])/gi;
@@ -222,15 +225,18 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
     }
   }
 
-  FORMA_RUNTIME_CONTAMINATION_PATTERN.lastIndex = 0;
-  const formaMatch = FORMA_RUNTIME_CONTAMINATION_PATTERN.exec(text);
-  if (formaMatch) {
-    violations.push({
-      severity: 'ERROR',
-      category: 'gpl-forma-contamination',
-      file: relativePath,
-      detail: `严禁 GPL-3.0 的 Forma 进入运行期代码：${formaMatch[0]}`,
-    });
+  for (const formaPattern of FORMA_RUNTIME_CONTAMINATION_PATTERNS) {
+    formaPattern.lastIndex = 0;
+    const formaMatch = formaPattern.exec(text);
+    if (formaMatch) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'gpl-forma-contamination',
+        file: relativePath,
+        detail: `严禁 GPL-3.0 的 Forma 进入运行期代码：${formaMatch[0]}`,
+      });
+      break;
+    }
   }
 
   SHARED_ASSETS_HARDCODE_PATTERN.lastIndex = 0;

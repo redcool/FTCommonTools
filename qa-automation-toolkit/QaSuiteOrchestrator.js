@@ -73,6 +73,12 @@ export function formatQaReportMarkdown(summaryReport) {
             `- **${vp.label}**：${vp.passed ? '✅ PASS' : '❌ FAIL'} | Canvas \`${vp.canvasSize}\` | WebGL2保底=\`${vp.webGpuDisabled}\` | FPS=\`${vp.metrics.fps}\` | DrawCalls=\`${vp.metrics.drawCalls}\` | Tris=\`${vp.metrics.triangles}\` | Memory=\`{geometries:${mem.geometries}, textures:${mem.textures}}\` | Blur防卡键监听=\`${vp.blurGuardInstalled}\` | ConsoleErr=\`${vp.consoleErrors.length}\` | PageErr=\`${vp.pageErrors.length}\` | HTTP>=400=\`${vp.httpFailures.length}\` | 横向溢出=\`${vp.horizontalOverflowPx}px\``
           );
         }
+        if (item.smoke.editorCheck) {
+          const ec = item.smoke.editorCheck;
+          lines.push(
+            `- **--editor-check 断言**：${ec.passed ? '✅ PASS' : '❌ FAIL'} | 普通页编辑器请求=\`${ec.normalMode?.editorRequestCount ?? 0}\` | Human(\`?ftEditor=1\`)=\`${ec.humanMode?.passed ? 'PASS' : 'FAIL'}\`(ratioErr=\`${ec.humanMode?.evaluation?.aspectRatioError ?? '-'}\`, bridge=\`${ec.humanMode?.evaluation?.hasCommandBridge ?? false}\`) | Agent(\`?ftEditor=1&layout=agent\`)=\`${ec.agentMode?.passed ? 'PASS' : 'FAIL'}\`(area=\`${((ec.agentMode?.evaluation?.areaRatio || 0) * 100).toFixed(1)}%\`, ratioErr=\`${ec.agentMode?.evaluation?.aspectRatioError ?? '-'}\`)`
+          );
+        }
         lines.push('');
       }
     }
@@ -153,6 +159,7 @@ export async function runQaSuiteOrchestrator(options) {
           dwellMs: options.dwellMs,
           memoryRounds: options.memoryRounds,
           simulateNoCommercial: options.simulateNoCommercial,
+          editorCheck: options.editorCheck,
           chromeBin: options.chromeBin,
         });
         if (!entry.smoke.passed) entry.passed = false;

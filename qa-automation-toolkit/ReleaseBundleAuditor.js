@@ -6,9 +6,10 @@ import path from 'node:path';
 
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
+  { id: 'editor-leftover', label: 'FTEditor 新版开发态编辑器目录残留（editor/）', matcher: /(^|\/)editor(\/|$)/i },
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor(\/|$)/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts(\/|$)/i },
-  { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.ft-editor\.dev\.(?:js|mjs)$/i },
+  { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.(?:ft-)?editor\.dev\.(?:js|mjs)$/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
   { id: 'trash-leftover', label: '.trash 回收站残留', matcher: /(^|\/)\.trash\//i },
@@ -18,9 +19,12 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
 ]);
 
 const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
+  { id: 'editor-leftover', label: 'FTEditor 新版开发态编辑器目录残留（editor/）', matcher: /(^|\/)editor$/i },
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor$/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts$/i },
 ]);
+
+const PLUGIN_PATH_SEGMENT_PATTERN = /(?:^|\/)plugins(?:\/([^/]+))?(?:\/|$)/i;
 
 const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN = /\b(?:ftInspector|__ftEditor)\b/;
 const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs']);
@@ -225,6 +229,30 @@ export function auditReleaseBundle(options) {
   let totalBytes = 0;
   let checkedReferenceCount = 0;
 
+  // 解析已声明启用的可选插件名单（优先取调用方 allowedPlugins，其次读取 build-manifest.json 的 enabledPlugins）
+  const allowedPlugins = new Set();
+  if (Array.isArray(options.allowedPlugins)) {
+    for (const pluginName of options.allowedPlugins) {
+      const normalizedPlugin = String(pluginName || '').trim().toLowerCase();
+      if (normalizedPlugin) allowedPlugins.add(normalizedPlugin);
+    }
+  } else {
+    const buildManifestPath = path.join(bundleDirectory, 'build-manifest.json');
+    if (fs.existsSync(buildManifestPath)) {
+      try {
+        const parsedManifest = JSON.parse(fs.readFileSync(buildManifestPath, 'utf8'));
+        if (Array.isArray(parsedManifest?.enabledPlugins)) {
+          for (const pluginName of parsedManifest.enabledPlugins) {
+            const normalizedPlugin = String(pluginName || '').trim().toLowerCase();
+            if (normalizedPlugin) allowedPlugins.add(normalizedPlugin);
+          }
+        }
+      } catch {
+        // 忽略损坏的 build-manifest.json，按未声明任何插件严格拦截
+      }
+    }
+  }
+
   if (!files.includes('index.html')) {
     issues.push({
       severity: 'ERROR',
@@ -234,19 +262,31 @@ export function auditReleaseBundle(options) {
     });
   }
 
-  // 检查禁止目录残留（即便是空的 ft-editor/ 目录也必须报错阻断发版）
+  // 检查禁止目录残留（即便是空的 editor/、ft-editor/ 或未声明 Plugins/ 目录也必须报错阻断发版）
   for (const relativeDirectory of directories) {
+    const hasNestedFile = files.some((filePath) =>
+      filePath.toLowerCase().startsWith(`${relativeDirectory.toLowerCase()}/`)
+    );
     for (const directoryRule of FORBIDDEN_DIRECTORY_PATTERNS) {
-      if (directoryRule.matcher.test(relativeDirectory)) {
-        const hasNestedFile = files.some((filePath) =>
-          filePath.toLowerCase().startsWith(`${relativeDirectory.toLowerCase()}/`)
-        );
-        if (!hasNestedFile) {
+      if (directoryRule.matcher.test(relativeDirectory) && !hasNestedFile) {
+        issues.push({
+          severity: 'ERROR',
+          category: directoryRule.id,
+          file: `${relativeDirectory}/`,
+          detail: `发行包中发现禁止目录残留（${directoryRule.label}）`,
+        });
+      }
+    }
+    if (!hasNestedFile) {
+      const pluginDirMatch = PLUGIN_PATH_SEGMENT_PATTERN.exec(relativeDirectory);
+      if (pluginDirMatch) {
+        const pluginName = String(pluginDirMatch[1] || '').toLowerCase();
+        if ((pluginName && !allowedPlugins.has(pluginName)) || (!pluginName && allowedPlugins.size === 0)) {
           issues.push({
             severity: 'ERROR',
-            category: directoryRule.id,
+            category: 'undeclared-plugin-leftover',
             file: `${relativeDirectory}/`,
-            detail: `发行包中发现禁止目录残留（${directoryRule.label}）`,
+            detail: `发行包中发现未声明启用的按需扩展插件空目录残留（${pluginName ? `Plugins/${pluginName}` : 'Plugins/'}）`,
           });
         }
       }
@@ -268,6 +308,19 @@ export function auditReleaseBundle(options) {
           category: rule.id,
           file: relativePath,
           detail: `发行包中发现禁止残留项（${rule.label}）`,
+        });
+      }
+    }
+
+    const pluginFileMatch = PLUGIN_PATH_SEGMENT_PATTERN.exec(relativePath);
+    if (pluginFileMatch) {
+      const pluginName = String(pluginFileMatch[1] || '').toLowerCase();
+      if (!pluginName || !allowedPlugins.has(pluginName)) {
+        issues.push({
+          severity: 'ERROR',
+          category: 'undeclared-plugin-leftover',
+          file: relativePath,
+          detail: `发行包中发现未声明启用的 FTEngine 插件文件残留（${pluginName ? `Plugins/${pluginName}` : 'Plugins/'}，违反按需 0 KB 隔离铁律）`,
         });
       }
     }

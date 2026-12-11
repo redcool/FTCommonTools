@@ -3,7 +3,7 @@
 // 用法：
 //   node qa-automation-toolkit/run-qa-toolkit.mjs gate --target ../FeiTuTeamPrj [--git-ref 6e231d9]
 //   node qa-automation-toolkit/run-qa-toolkit.mjs test --workspace ..
-//   node qa-automation-toolkit/run-qa-toolkit.mjs smoke --target ../FeiTuGameWorld --dwell 5000 [--no-commercial] [--memory-rounds 10]
+//   node qa-automation-toolkit/run-qa-toolkit.mjs smoke --target ../FeiTuGameWorld --dwell 5000 [--no-commercial] [--editor-check] [--memory-rounds 10]
 //   node qa-automation-toolkit/run-qa-toolkit.mjs bundle --dir ../FeiTuFortress/dist-web --platform web
 //   node qa-automation-toolkit/run-qa-toolkit.mjs all --target ../FeiTuGameWorld --target ../FeiTuGamePrj_rpg --report-json tmp/qa.json --report-md tmp/qa.md
 
@@ -30,6 +30,7 @@ function parseCliArguments(argv) {
     dwellMs: 5000,
     memoryRounds: 0,
     simulateNoCommercial: false,
+    editorCheck: false,
     chromeBin: '',
     bundleDirectory: '',
     targetPlatform: 'web',
@@ -57,6 +58,8 @@ function parseCliArguments(argv) {
       index += 1;
     } else if (token === '--no-commercial') {
       parsed.simulateNoCommercial = true;
+    } else if (token === '--editor-check') {
+      parsed.editorCheck = true;
     } else if (token === '--chrome-bin' && argv[index + 1]) {
       parsed.chromeBin = argv[index + 1].trim();
       index += 1;
@@ -100,6 +103,7 @@ function printUsage() {
       '  --dwell <毫秒>          smoke 模式：每个视口驻留采样时长（默认 5000）',
       '  --memory-rounds <次数>  smoke 模式：连续刷新显存采样轮数（如 10）',
       '  --no-commercial         smoke 模式：开启无商业素材回退模拟（dev-server + CDP 拦截）',
+      '  --editor-check          smoke 模式：启用 FTEditor 真实 DOM 断言（普通页 0 条编辑器请求，?ftEditor=1 与 layout=agent 占比>=0.80/1:1像素比/commandBridge 校验）',
       '  --chrome-bin <路径>     显式指定 Chrome / Edge 路径',
       '  --dir <产物目录>        bundle 模式：指定 dist-web / 跨端壳父目录（含 shell-build-report.json 自动下钻，也可用 --target）',
       '  --platform <web|tauri|capacitor>  bundle 模式：平台标签',

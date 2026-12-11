@@ -313,3 +313,64 @@ test('WebBundlePackager preserves all 9 runtime declarative JSON directories whi
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('WebBundlePackager strips dual-track editor/ + ft-editor/ + *.editor.dev.js + undeclared Plugins/ while honoring explicit enabledPlugins', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-dual-editor-plugins-'));
+  try {
+    const projectDirectory = path.join(tempRoot, 'FeiTuDualStripSample');
+    fs.mkdirSync(path.join(projectDirectory, 'editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'Plugins', 'rapier3d'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'Plugins', 'unused-plugin'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'src', 'editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'host.editor.dev.mjs'), 'export const dev = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'editor', 'DevTool.js'), 'export const devTool = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'editor', 'Workbench.js'), 'export const wb = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'editor', 'index.js'), 'export const ed = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'ft-editor', 'index.js'), 'export * from "../editor/index.js";\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'Plugins', 'rapier3d', 'index.js'), 'export const rapier = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'Plugins', 'unused-plugin', 'index.js'), 'export const unused = 1;\n', 'utf8');
+
+    // 1. 默认未声明 enabledPlugins：editor/、ft-editor/、*.editor.dev.mjs 与全部 Plugins/* 必须 0 KB 剥离
+    const defaultConfig = Object.assign(
+      buildDefaultShellConfigTemplate({ projectId: 'FeiTuDualStripSample', productName: '双轨剥离样本', version: '0.1.0.0' }),
+      { runtimeEntries: ['index.html', 'src', 'vendor', 'editor'] }
+    );
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(defaultConfig), 'utf8');
+    const reportDefault = await runCrossPlatformShellOrchestrator({
+      action: 'bundle',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: path.join(projectDirectory, 'tmp', 'dist-default'),
+    });
+    assert.equal(reportDefault.ok, true);
+    const distDefault = reportDefault.webBundle.outputDirectory;
+    assert.equal(fs.existsSync(path.join(distDefault, 'src', 'main.js')), true);
+    assert.equal(fs.existsSync(path.join(distDefault, 'editor')), false);
+    assert.equal(fs.existsSync(path.join(distDefault, 'src', 'editor')), false);
+    assert.equal(fs.existsSync(path.join(distDefault, 'src', 'host.editor.dev.mjs')), false);
+    assert.equal(fs.existsSync(path.join(distDefault, 'vendor', 'FTEngine', 'editor')), false);
+    assert.equal(fs.existsSync(path.join(distDefault, 'vendor', 'FTEngine', 'ft-editor')), false);
+    assert.equal(fs.existsSync(path.join(distDefault, 'vendor', 'FTEngine', 'Plugins')), false);
+
+    // 2. 显式声明 enabledPlugins: ['rapier3d']：仅放行 rapier3d，继续剥离 unused-plugin 与 editor/
+    const pluginConfig = Object.assign({}, defaultConfig, { enabledPlugins: ['rapier3d'] });
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(pluginConfig), 'utf8');
+    const reportWithPlugin = await runCrossPlatformShellOrchestrator({
+      action: 'bundle',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: path.join(projectDirectory, 'tmp', 'dist-with-plugin'),
+    });
+    assert.equal(reportWithPlugin.ok, true);
+    const distWithPlugin = reportWithPlugin.webBundle.outputDirectory;
+    assert.equal(fs.existsSync(path.join(distWithPlugin, 'vendor', 'FTEngine', 'Plugins', 'rapier3d', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(distWithPlugin, 'vendor', 'FTEngine', 'Plugins', 'unused-plugin')), false);
+    assert.equal(fs.existsSync(path.join(distWithPlugin, 'vendor', 'FTEngine', 'editor')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
