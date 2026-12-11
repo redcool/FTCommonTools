@@ -10,8 +10,12 @@ import { fileURLToPath } from 'node:url';
 import {
   COLLISION_LAYERS,
   COLLISION_LAYER_NAMES,
+  FORCE_FIELD_TYPES,
   SHAPE_TYPES,
   TRIANGLE_BVH_NODE_STRIDE_BYTES,
+  WGSL_XPBD_PARTICLE_COMPUTE_SNIPPET,
+  XPBD_PARTICLE_FLAGS,
+  XPBD_PARTICLE_STRIDE_BYTES,
   buildTriangleFlatBvh,
   buildTriangleFlatBvhFromBoxes,
   capsuleCastObstacles,
@@ -20,14 +24,18 @@ import {
   createAabbShape,
   createCollisionLayerMatrix,
   createFixedTimestepClock,
+  createForceFieldDescriptor,
   createObbShape,
   createPhysicsMaterialRegistry,
   createSphereShape,
   createVerticalCapsule,
+  createXpbdParticleSolver,
   deserializeTriangleFlatBvh,
+  evaluateForceFieldsSum,
   moveAndSlideContinuous,
   overlapBoxObstacles,
   overlapSphereObstacles,
+  shiftForceFieldDescriptor,
   sphereCastObstacles,
   sphereCastShape,
   sweepProjectileRayCcd,
@@ -43,6 +51,8 @@ test('PhysicsCore-1: 零跨模块 import / 零 DOM / 零 Three.js 纯净隔离�
     'CollisionShapes.js',
     'TriangleFlatBvh.js',
     'ContinuousCollisionSweeper.js',
+    'ForceFieldMath.js',
+    'XpbdParticleSolver.js',
     'index.js',
   ];
   for (const name of files) {
@@ -230,4 +240,131 @@ test('PhysicsCore-4: 全套 Scene Queries（SphereCast/CapsuleCast/Overlap/Close
   assert.ok(proj.hit && proj.targetId === 'thin_wall');
   assert.equal(SHAPE_TYPES.SPHERE, 'sphere');
   assert.ok(sphereCastShape({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0.5, 5, createSphereShape({ center: { x: 3, y: 0, z: 0 }, radius: 0.5 })).distance === 2);
+});
+
+test('PhysicsCore-5: 16B SoA XpbdParticleSolver 1,000 粒子基准 <1.2ms、±100m 原点漂移 0 误差且零虚假速度脉冲', () => {
+  assert.equal(XPBD_PARTICLE_STRIDE_BYTES, 16);
+  assert.ok(WGSL_XPBD_PARTICLE_COMPUTE_SNIPPET.includes('array<vec4<f32>>'));
+
+  const solver = createXpbdParticleSolver({
+    maxParticles: 1024,
+    substeps: 2,
+    gravity: [0, -9.81, 0],
+    groundY: 0,
+    enableParticleCollisions: false,
+  });
+
+  // 生成 1,000 粒子 + 900 条距离约束模拟真实布料/柔体负载
+  for (let i = 0; i < 1000; i += 1) {
+    const gx = i % 25;
+    const gz = Math.floor(i / 25);
+    solver.addParticle({
+      x: gx * 0.35,
+      y: 2.5 + (gz % 3) * 0.15,
+      z: gz * 0.35,
+      mass: gz === 0 ? 0 : 1,
+      radius: 0.12,
+      phaseId: 1,
+    });
+    if (gx > 0) solver.addDistanceConstraint(i - 1, i, 0.35, 0.0002);
+  }
+  assert.equal(solver.buffers.posInvMass.byteLength, 1024 * 16);
+  assert.equal(solver.buffers.prevPosRadius.byteLength, 1024 * 16);
+  assert.equal(solver.buffers.velDamping.byteLength, 1024 * 16);
+  assert.equal(solver.buffers.metaPhase.byteLength, 1024 * 16);
+
+  // 预热 5 帧后连续测 20 帧均值
+  for (let w = 0; w < 5; w += 1) solver.step(1 / 60);
+  const t0 = performance.now();
+  for (let k = 0; k < 20; k += 1) solver.step(1 / 60);
+  const avgMs = (performance.now() - t0) / 20;
+  assert.ok(avgMs < 1.2, `1,000 粒子 XPBD 单步均值应 < 1.2ms，实际 ${avgMs.toFixed(4)}ms`);
+
+  // 检查零 NaN / 发散
+  for (let i = 0; i < 1000; i += 1) {
+    const p = solver.getParticlePosition(i);
+    assert.ok(Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]));
+  }
+
+  // ±100m 三连原点漂移：位置误差严格 0.000000m 且速度增量严格 === 0
+  const posBefore = solver.getParticlePosition(123);
+  const velBefore = solver.getParticleVelocity(123);
+  solver.applyOriginShift(-100, 0, 100);
+  solver.applyOriginShift(100, 0, -100);
+  solver.applyOriginShift(-100, 0, 0);
+  const posAfter = solver.getParticlePosition(123);
+  const velAfter = solver.getParticleVelocity(123);
+  assert.ok(Math.abs(posAfter[0] - (posBefore[0] - 100)) < 1e-9);
+  assert.ok(Math.abs(posAfter[1] - posBefore[1]) < 1e-9);
+  assert.ok(Math.abs(posAfter[2] - posBefore[2]) < 1e-9);
+  assert.deepEqual(velAfter, velBefore, '原点漂移后粒子速度增量必须严格 === 0');
+});
+
+test('PhysicsCore-6: XPBD 五大约束闭环（断裂自愈粘结 + Shape-Matching 极分解 + PBF 流体 + ForceFieldMath）', () => {
+  const solver = createXpbdParticleSolver({ maxParticles: 128, substeps: 3, gravity: [0, -9.81, 0], groundY: 0 });
+
+  // 1. 粘结断裂与自愈测试
+  const a = solver.addParticle({ x: 0, y: 1.5, z: 0, invMass: 0, phaseId: 10 });
+  const b = solver.addParticle({ x: 0.4, y: 1.5, z: 0, mass: 1, phaseId: 10 });
+  const bond = solver.addAdhesionBond(a, b, 0.4, { breakStrain: 1.5, healRadius: 0.45, compliance: 0.001 });
+  assert.equal(bond.active, true);
+  // 拉远至 0.9m (> 0.4 * 1.5 = 0.6m) 触发断裂
+  solver.setParticlePosition(b, 0.9, 1.5, 0, true);
+  solver.step(1 / 60);
+  assert.equal(bond.active, false);
+  assert.ok(solver.getDiagnostics().brokenBondEvents >= 1);
+  // 重新拉近至 0.35m (< healRadius=0.45m) 触发自愈成键
+  solver.setParticlePosition(b, 0.35, 1.5, 0, true);
+  solver.step(1 / 60);
+  assert.equal(bond.active, true);
+  assert.ok(solver.getDiagnostics().healedBondEvents >= 1);
+
+  // 2. Shape-Matching 4 粒子四面体刚体簇受扰动后保持刚性边长
+  const s0 = solver.addParticle({ x: 3, y: 2.0, z: 0, mass: 1, phaseId: 20 });
+  const s1 = solver.addParticle({ x: 3.6, y: 2.0, z: 0, mass: 1, phaseId: 20 });
+  const s2 = solver.addParticle({ x: 3.3, y: 2.6, z: 0, mass: 1, phaseId: 20 });
+  const s3 = solver.addParticle({ x: 3.3, y: 2.2, z: 0.6, mass: 1, phaseId: 20 });
+  solver.addShapeMatchingCluster([s0, s1, s2, s3], { stiffness: 0.95 });
+  solver.setParticlePosition(s1, 3.9, 2.0, 0); // 拉伸 50%
+  for (let k = 0; k < 5; k += 1) solver.step(1 / 60);
+  const p0 = solver.getParticlePosition(s0);
+  const p1 = solver.getParticlePosition(s1);
+  const d01 = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+  assert.ok(Math.abs(d01 - 0.6) < 0.06, `Shape-Matching 应恢复刚体边长 0.6m，实际 ${d01.toFixed(4)}m`);
+
+  // 3. PBF 流体组无发散
+  solver.configureFluidGroup(7, { restDensity: 10, smoothingRadius: 0.45, compliance: 0.002 });
+  for (let i = 0; i < 8; i += 1) {
+    solver.addParticle({
+      x: -3 + (i % 2) * 0.22,
+      y: 0.5 + Math.floor(i / 4) * 0.22,
+      z: Math.floor((i % 4) / 2) * 0.22,
+      mass: 1,
+      groupId: 7,
+      phaseId: 0,
+      flags: XPBD_PARTICLE_FLAGS.FLUID,
+    });
+  }
+  for (let k = 0; k < 4; k += 1) solver.step(1 / 60);
+  assert.ok(Number.isFinite(solver.getParticlePosition(solver.particleCount - 1)[1]));
+
+  // 4. ForceFieldMath 正反爆炸 / 漩涡 / 浮力与 ±100m 漂移
+  const out = { x: 0, y: 0, z: 0 };
+  const expPos = createForceFieldDescriptor({ id: 'exp', type: FORCE_FIELD_TYPES.RADIAL_EXPLOSION, position: [0, 0, 0], radius: 10, strength: 40 });
+  const expNeg = createForceFieldDescriptor({ id: 'imp', type: FORCE_FIELD_TYPES.RADIAL_EXPLOSION, position: [0, 0, 0], radius: 10, strength: -40 });
+  evaluateForceFieldsSum([expPos], 2, 0, 0, 0, 0, 0, 0, out);
+  assert.ok(out.x > 0, '正爆炸应向外推');
+  evaluateForceFieldsSum([expNeg], 2, 0, 0, 0, 0, 0, 0, out);
+  assert.ok(out.x < 0, '负爆炸应向中心内吸');
+
+  const vortex = createForceFieldDescriptor({ id: 'vtx', type: FORCE_FIELD_TYPES.VORTEX, position: [0, 0, 0], direction: [0, 1, 0], radius: 10, tangentialStrength: 20, inwardPullStrength: 5 });
+  evaluateForceFieldsSum([vortex], 2, 0, 0, 0, 0, 0, 0, out);
+  assert.ok(Math.abs(out.z) > 5, '漩涡应在切向产生显著加速');
+
+  const water = createForceFieldDescriptor({ id: 'wat', type: FORCE_FIELD_TYPES.BUOYANCY_DRAG, shape: 'global', fluidLevelY: 2.0, buoyancyStrength: 20, linearDrag: 3 });
+  evaluateForceFieldsSum([water], 0, 0.5, 0, 4, 0, 0, 0, out);
+  assert.ok(out.y > 0 && out.x < 0, '水体应产生向上浮力与反向速度阻力');
+
+  shiftForceFieldDescriptor(expPos, -100, 0, 100);
+  assert.deepEqual(expPos.position, [-100, 0, 100]);
 });

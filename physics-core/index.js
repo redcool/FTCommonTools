@@ -4,3 +4,5 @@ export * from './PhysicsCoreContracts.js';
 export * from './CollisionShapes.js';
 export * from './TriangleFlatBvh.js';
 export * from './ContinuousCollisionSweeper.js';
+export * from './ForceFieldMath.js';
+export * from './XpbdParticleSolver.js';
