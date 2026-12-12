@@ -20,6 +20,7 @@ export function parsePackKtx2CliArgs(argv) {
     textureType: 'auto',
     astcBlock: null,
     detailNormalPath: null,
+    toolsBinDir: null,
     skipExisting: false,
     fallbackJs: false,
     manifestPath: null,
@@ -42,6 +43,8 @@ export function parsePackKtx2CliArgs(argv) {
       parsed.astcBlock = argv[++index] || null;
     } else if (token === '--detail-normal') {
       parsed.detailNormalPath = argv[++index] || null;
+    } else if (token === '--tools-bin') {
+      parsed.toolsBinDir = argv[++index] || null;
     } else if (token === '--manifest' || token === '-m') {
       parsed.manifestPath = argv[++index] || null;
     } else if (token === '--skip-existing') {
@@ -72,6 +75,7 @@ function printUsage() {
     '  --type <auto|albedo|normal|orm|dual_normal>   纹理语义类型（默认 auto，按文件名自动推断）',
     '  --astc-block <4x4|6x6|8x8>                    移动端 ASTC 块规格（dual_normal 强锁 4x4，拒绝 6x6/8x8）',
     '  --detail-normal <路径>                        当 --type dual_normal 时指定第二张细节法线图（写入 BA 通道）',
+    '  --tools-bin <目录>                            显式指定原生 CLI 工具目录（默认自动探测 FT_TOOLS_BIN_DIR -> ../tools-bin -> PATH）',
     '  --skip-existing                               若目标 .ktx2 合法且不早于源文件则增量跳过',
     '  --fallback-js                   强制走零外部依赖的确定性纯 JS 离线回退打包',
     '  --manifest <路径>               输出 ktx2-manifest.json 路径（目录模式默认写至输出目录）',
@@ -112,6 +116,7 @@ export async function runPackKtx2Cli(argv = process.argv.slice(2)) {
       totalTextures: summary.totalTextures,
       packedCount: summary.packedCount,
       skippedCount: summary.skippedCount,
+      encodersUsed: summary.encodersUsed,
       totalDiskBytes: summary.totalDiskBytes,
       totalRgba8Bytes: summary.totalRgba8Bytes,
       totalBc7Bytes: summary.totalBc7Bytes,

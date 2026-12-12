@@ -12,8 +12,8 @@
 | --- | --- |
 | `NormalMapXyEncoder.js` | 切线空间 RGB 法线转线性双通道 XY（`R=nx, G=ny`）、`reconstructNormalZ(nx, ny)` 精度往返校验（误差 `< 0.01`）、**`RG+BA` 双法线打包（`packDualNormalRgBa` + 独立 3D Mip 重归一化 `generateDualNormalMipChain` + 强锁 `ASTC 4×4/BC7` 拒绝 `BC5/ASTC 8×8`）**、`packOrmChannels` 与全级 Mip 链降采样 |
 | `Ktx2ContainerCodec.js` | 严格符合 Khronos KTX2 v2.0 规范的二进制编解码器（12B 魔数、80B Header、Level Index、Basic DFD、`ASTC 4×4/6×6/8×8` 块级 VRAM 估算、`layerCount > 1` `Texture2DArray` 多层往返、按字节序排列的 KVD 元数据与 ZLIB 超压缩）及 `validateKtx2Buffer` 完整性校验器 |
-| `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、`toktx`/`basisu`/`astcenc` 探测与纯 JS 确定性回退、**`ASTC 6×6/8×8` 双变体与 `dual_normal` 打包**、`--skip-existing` 增量跳过与 `ktx2-manifest.json` 双变体显存预算清单生成 |
-| `pack-ktx2.mjs` | 离线命令行打包 CLI 入口（支持 `--astc-block 4x4|6x6|8x8`、`--type dual_normal`、`--detail-normal`） |
+| `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、按 `FT_TOOLS_BIN_DIR -> ../tools-bin/ -> PATH` 顺序自动探测 `toktx`/`astcenc`/`basisu`、原生 `toktx`（BasisU UASTC/ETC1S）与原生 `astcenc`（`ASTC 4×4/6×6/8×8` 及 `dual_normal` 3D Mip 重归一 `4×4` 硬件块编码）双引擎直出 + 纯 JS ZLIB 透明兜底、`--skip-existing` 增量跳过与 `ktx2-manifest.json`（含 `encoderUsed` / `encoderVersion` 与双变体显存预算） |
+| `pack-ktx2.mjs` | 离线命令行打包 CLI 入口（支持 `--astc-block 4x4|6x6|8x8`、`--type dual_normal`、`--detail-normal`、`--tools-bin`、`--fallback-js`） |
 | `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包器：强制锁死 `ORM`（拒 `ROM`）、强制 `splat_weight` 仅 `uastc` 且逐像素归一化 `R+G+B+A === 255`、输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
 | `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
 | `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙器（`layerCount=64`）：主路径无头 Blender 5.2+ Ocean Modifier（JONSWAP 谱两相时间闭环）+ 零依赖纯 JS 周期 JONSWAP 频谱回退；`RG=normalXY / B=height / A=foam`，逐层独立 2D Mip 重归一化（零跨帧串扰），支持 `--skip-existing` |
@@ -31,7 +31,7 @@
 
 | KVD 键名 | 示例值 | 说明 |
 | --- | --- | --- |
-| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.32` | 离线生成器标识 |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.33` | 离线生成器标识 |
 | `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM/DualNormal）或远景轻载档位 |
 | `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` / `dual_normal_rgba_linear` / `ocean_array_rgba_linear` | 运行期着色器通道解包契约 |
 | `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |

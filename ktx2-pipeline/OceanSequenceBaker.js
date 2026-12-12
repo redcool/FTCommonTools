@@ -31,6 +31,7 @@ import {
   normalizeTangentNormalVector,
   reconstructNormalZ,
 } from './NormalMapXyEncoder.js';
+import { detectExternalKtx2Tools } from './Ktx2TexturePacker.js';
 
 export const OCEAN_DEFAULT_FRAME_COUNT = 64;
 export const OCEAN_CHANNEL_LAYOUT = 'ocean_array_rgba_linear';
@@ -783,6 +784,7 @@ export async function bakeOceanSequenceSet(options) {
   const frameCount = options.frameCount ?? OCEAN_DEFAULT_FRAME_COUNT;
   const backend = options.backend || 'auto';
   const blenderInfo = backend === 'js' ? { available: false, version: null } : detectBlenderCli();
+  const nativeTools = detectExternalKtx2Tools({ toolsBinDir: options.toolsBinDir });
 
   await mkdir(outputDir, { recursive: true });
   const records = [];
@@ -848,6 +850,8 @@ export async function bakeOceanSequenceSet(options) {
       desktopTarget: 'bc7-rgba',
       mobileTarget: `astc-${rec.astcBlockSize}-rgba`,
       backend: rec.backend,
+      encoderUsed: 'js-fallback',
+      encoderVersion: 'js-fallback 0.0.1.33',
       blenderVersion: rec.blenderVersion,
       loopPeriodSeconds: rec.loopPeriodSeconds,
       spatialSizeMeters: rec.spatialSizeMeters,
@@ -866,8 +870,16 @@ export async function bakeOceanSequenceSet(options) {
   const manifest = {
     schemaVersion: 1,
     pipeline: 'FTCommonTools/ktx2-pipeline/OceanSequenceBaker',
-    version: '0.0.1.32',
+    version: '0.0.1.33',
     spectrum: 'JONSWAP',
+    nativeToolsDetected: {
+      toktxAvailable: nativeTools.toktxAvailable,
+      toktxVersion: nativeTools.toktxVersion,
+      toktxSource: nativeTools.toktxSource,
+      astcencAvailable: nativeTools.astcencAvailable,
+      astcencVersion: nativeTools.astcencVersion,
+      astcencSource: nativeTools.astcencSource,
+    },
     generatedAt: options.generatedAt || new Date().toISOString(),
     summary: {
       totalVariants: entries.length,

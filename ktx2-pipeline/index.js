@@ -53,6 +53,7 @@ export {
   resolveAstcBlockSize,
   resolveChannelContract,
   resolveDualVariantTargets,
+  resolveNativeToolsBinDirectories,
 } from './Ktx2TexturePacker.js';
 
 export {

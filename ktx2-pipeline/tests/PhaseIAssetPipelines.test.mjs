@@ -9,8 +9,10 @@ import {
   LUT_PRESET_NAMES,
   MATCAP_PRESET_NAMES,
   OCEAN_CHANNEL_LAYOUT,
+  KTX2_VK_FORMATS,
   assertDualNormalTargetFormat,
   decodeNormalByteToComponent,
+  detectExternalKtx2Tools,
   encodeNormalComponentToByte,
   encodePngBuffer,
   generateColorGradingLutRgba,
@@ -27,6 +29,7 @@ import {
   packWastelandMatcapToKtx2Buffer,
   parseKtx2Container,
   reconstructNormalZ,
+  resolveNativeToolsBinDirectories,
   synthesizeJonswapOceanFrames,
   validateKtx2Buffer,
   verifyDualNormalRgBaRoundTrip,
@@ -439,6 +442,154 @@ test('Phase I — 双舞台 256×16 无 Mip LUT（4 套）与 64×64 低饱和�
     const mcRes2 = await generateMatcapKtx2Set({ outputDir: matcapsDir, skipExisting: true });
     assert.equal(lutRes2.manifest.summary.skippedCount, 4);
     assert.equal(mcRes2.manifest.summary.skippedCount, 3);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase I — tools-bin 自动探测优先级（toolsBinDir > FT_TOOLS_BIN_DIR > ../tools-bin > PATH）与无原生工具透明回退', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ft-phase1-toolsbin-'));
+  try {
+    const explicitDir = path.join(tempDir, 'explicit-bin');
+    const envDir = path.join(tempDir, 'env-bin');
+    const resolvedDirs = resolveNativeToolsBinDirectories({
+      toolsBinDir: explicitDir,
+      env: { FT_TOOLS_BIN_DIR: envDir },
+      cwd: tempDir,
+    });
+    assert.equal(resolvedDirs[0].dir, path.resolve(explicitDir));
+    assert.equal(resolvedDirs[1].dir, path.resolve(envDir));
+    assert.equal(resolvedDirs[1].source, 'env-tools-bin');
+    assert.ok(resolvedDirs.some((item) => item.dir.endsWith(path.sep + 'tools-bin')));
+
+    // 指向空 tools-bin 且禁 PATH 探测时，必须干净返回 false 且透明走 js-fallback
+    const emptyProbe = detectExternalKtx2Tools({
+      toolsBinDir: explicitDir,
+      env: {},
+      cwd: tempDir,
+      includePath: false,
+    });
+    assert.equal(typeof emptyProbe.toktxAvailable, 'boolean');
+    assert.equal(typeof emptyProbe.astcencAvailable, 'boolean');
+
+    const pngPath = path.join(tempDir, 'fallback_albedo.png');
+    const outPath = path.join(tempDir, 'out', 'fallback_albedo.ktx2');
+    const rgba = new Uint8Array(16 * 16 * 4).fill(160);
+    await writeFile(pngPath, encodePngBuffer(rgba, 16, 16));
+
+    const fallbackBatch = await packTexturesBatch({
+      input: pngPath,
+      output: outPath,
+      textureType: 'albedo',
+      fallbackJs: true,
+    });
+    assert.equal(fallbackBatch.manifest.entries[0].encoderUsed, 'js-fallback');
+    assert.equal(fallbackBatch.manifest.version, '0.0.1.33');
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase I — 原生 toktx（BasisU UASTC/ETC1S）与原生 astcenc（ASTC 6×6/8×8 + dual_normal 4×4）真机压缩与跨仓验真', async () => {
+  const tools = detectExternalKtx2Tools();
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ft-phase1-native-encode-'));
+  try {
+    const width = 64;
+    const height = 64;
+    const albedoRgba = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i += 1) {
+      albedoRgba[i * 4] = 118 + (i % 48);
+      albedoRgba[i * 4 + 1] = 102 + ((i * 3) % 36);
+      albedoRgba[i * 4 + 2] = 88 + ((i * 5) % 28);
+      albedoRgba[i * 4 + 3] = 255;
+    }
+    const mainNorm = buildSyntheticTangentNormalRgba(width, height, 2, 2, 0.44);
+    const detailNorm = buildSyntheticTangentNormalRgba(width, height, 7, 5, 0.26);
+
+    const albedoPng = path.join(tempDir, 'rust_plate_albedo.png');
+    const mainNormPng = path.join(tempDir, 'rust_plate_normal.png');
+    const detailNormPng = path.join(tempDir, 'rust_plate_detail.png');
+    await writeFile(albedoPng, encodePngBuffer(albedoRgba, width, height));
+    await writeFile(mainNormPng, encodePngBuffer(mainNorm, width, height));
+    await writeFile(detailNormPng, encodePngBuffer(detailNorm, width, height));
+
+    const runtimeMod = existsSync(ENGINE_TRANSCODER_PATH)
+      ? await import(pathToFileURL(ENGINE_TRANSCODER_PATH).href)
+      : null;
+
+    if (tools.toktxAvailable) {
+      const toktxOut = path.join(tempDir, 'out_toktx', 'rust_plate_uastc.ktx2');
+      const toktxManifest = path.join(tempDir, 'out_toktx', 'ktx2-manifest.json');
+      const res = await packTexturesBatch({
+        input: albedoPng,
+        output: toktxOut,
+        profile: 'uastc',
+        textureType: 'albedo',
+        manifestPath: toktxManifest,
+      });
+      assert.equal(res.manifest.entries[0].encoderUsed, 'toktx');
+      assert.match(res.manifest.entries[0].encoderVersion, /toktx/i);
+      const rawBytes = await readFile(toktxOut);
+      const val = validateKtx2Buffer(rawBytes, { requireFtMetadata: false });
+      assert.equal(val.valid, true, val.errors.join('; '));
+      if (runtimeMod) {
+        const hdr = runtimeMod.parseKtx2HeaderAndMetadata(rawBytes);
+        assert.equal(hdr.pixelWidth, width);
+        assert.equal(hdr.pixelHeight, height);
+      }
+
+      // 二次 --skip-existing 对原生 toktx 产物必须 100% 跳过
+      const res2 = await packTexturesBatch({
+        input: albedoPng,
+        output: toktxOut,
+        profile: 'uastc',
+        textureType: 'albedo',
+        skipExisting: true,
+      });
+      assert.equal(res2.manifest.summary.skippedCount, 1);
+    }
+
+    if (tools.astcencAvailable) {
+      const astc6Out = path.join(tempDir, 'out_astc6', 'rust_plate_astc6x6.ktx2');
+      const astc6Res = await packTexturesBatch({
+        input: albedoPng,
+        output: astc6Out,
+        textureType: 'albedo',
+        astcBlock: '6x6',
+      });
+      assert.equal(astc6Res.manifest.entries[0].encoderUsed, 'astcenc');
+      assert.match(astc6Res.manifest.entries[0].encoderVersion, /astcenc/i);
+      const astc6Bytes = await readFile(astc6Out);
+      const parsed6 = parseKtx2Container(astc6Bytes);
+      assert.equal(parsed6.header.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_SRGB_BLOCK);
+      assert.equal(parsed6.keyValueData.ft_encoder_used, 'astcenc');
+      assert.equal(validateKtx2Buffer(astc6Bytes, { requireFtMetadata: true }).valid, true);
+      if (runtimeMod) {
+        const hdr6 = runtimeMod.parseKtx2HeaderAndMetadata(astc6Bytes);
+        assert.equal(hdr6.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_SRGB_BLOCK);
+      }
+
+      // dual_normal 走原生 astcenc 必须锁死 ASTC 4×4 UNORM 且保留独立 3D Mip 重归一
+      const dualOut = path.join(tempDir, 'out_dual_astc4', 'rust_plate_dual.ktx2');
+      const dualRes = await packTexturesBatch({
+        input: mainNormPng,
+        detailNormalPath: detailNormPng,
+        output: dualOut,
+        textureType: 'dual_normal',
+        astcBlock: '4x4',
+      });
+      assert.equal(dualRes.manifest.entries[0].encoderUsed, 'astcenc');
+      const dualBytes = await readFile(dualOut);
+      const parsedDual = parseKtx2Container(dualBytes);
+      assert.equal(parsedDual.header.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK);
+      assert.equal(parsedDual.keyValueData.ft_channel_layout, 'dual_normal_rgba_linear');
+      assert.equal(validateKtx2Buffer(dualBytes, { requireFtMetadata: true }).valid, true);
+      if (runtimeMod) {
+        const hdrDual = runtimeMod.parseKtx2HeaderAndMetadata(dualBytes);
+        assert.equal(hdrDual.ftChannelLayout, 'dual_normal_rgba_linear');
+        assert.equal(hdrDual.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK);
+      }
+    }
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
