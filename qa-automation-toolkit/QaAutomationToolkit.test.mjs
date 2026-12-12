@@ -9,8 +9,10 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  FT_ENGINE_LEGACY_SHIM_DIRECTORIES,
   auditGitignoreRules,
   runComplianceGateScan,
+  scanLegacyShimImports,
   scanRuntimeSourceText,
 } from './ComplianceGateScanner.js';
 import {
@@ -867,5 +869,116 @@ test('ReleaseBundleAuditor audits standalone .wgsl relative URLs and blocks miss
   } finally {
     fs.rmSync(cleanWgslBundle, { recursive: true, force: true });
     fs.rmSync(brokenWgslBundle, { recursive: true, force: true });
+  }
+});
+
+test('ReleaseBundleAuditor & ComplianceGateScanner enforce AI Debug Gizmos 0 KB stripping while allowing L1 core/AiDebugSnapshotContract.js', () => {
+  const cleanBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-aigizmo-ok-'));
+  const leakedBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-aigizmo-bad-'));
+  try {
+    // 1. 合法包：包含 L1 core/AiDebugSnapshotContract.js 必须 100% 放行
+    fs.mkdirSync(path.join(cleanBundle, 'vendor', 'FTEngine', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(cleanBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cleanBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanBundle, 'vendor', 'FTEngine', 'core', 'AiDebugSnapshotContract.js'),
+      'export const AI_DEBUG_SNAPSHOT_VERSION = 1;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cleanBundle, 'src', 'main.js'),
+      "import { AI_DEBUG_SNAPSHOT_VERSION } from '../vendor/FTEngine/core/AiDebugSnapshotContract.js';\nexport { AI_DEBUG_SNAPSHOT_VERSION };\n",
+      'utf8'
+    );
+    const okBundleReport = auditReleaseBundle({ bundleDirectory: cleanBundle, targetPlatform: 'web' });
+    assert.equal(okBundleReport.passed, true, JSON.stringify(okBundleReport.issues));
+    assert.equal(
+      scanRuntimeSourceText('src/main.js', fs.readFileSync(path.join(cleanBundle, 'src', 'main.js'), 'utf8')).length,
+      0
+    );
+
+    // 2. 泄漏包：含 AiDebugGizmosOverlay.js、_debug_ai/ 目录与源码违规 import 全部阻断
+    fs.mkdirSync(path.join(leakedBundle, 'src', '_debug_ai'), { recursive: true });
+    fs.writeFileSync(path.join(leakedBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(leakedBundle, 'src', 'AiDebugGizmosOverlay.js'), 'export class AiDebugGizmosOverlay {}\n', 'utf8');
+    fs.writeFileSync(path.join(leakedBundle, 'src', '_debug_ai', 'cone.js'), 'export const cone = 1;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(leakedBundle, 'src', 'main.js'),
+      "import { AiDebugGizmosOverlay } from './AiDebugGizmosOverlay.js';\nconsole.log(AiDebugGizmosOverlay);\n",
+      'utf8'
+    );
+    const badBundleReport = auditReleaseBundle({ bundleDirectory: leakedBundle, targetPlatform: 'web' });
+    assert.equal(badBundleReport.passed, false);
+    assert.equal(
+      badBundleReport.issues.some((i) => i.category === 'ai-debug-gizmos-leftover'),
+      true
+    );
+    assert.equal(
+      badBundleReport.issues.some((i) => i.category === 'ai-debug-gizmos-reference-leftover'),
+      true
+    );
+
+    const runtimeViolations = scanRuntimeSourceText(
+      'src/main.js',
+      "import { AiDebugGizmosOverlay } from '../vendor/FTEngine/editor/AiDebugGizmosOverlay.js';\n"
+    );
+    assert.equal(runtimeViolations.some((v) => v.category === 'ai-debug-gizmos-runtime-leak'), true);
+  } finally {
+    fs.rmSync(cleanBundle, { recursive: true, force: true });
+    fs.rmSync(leakedBundle, { recursive: true, force: true });
+  }
+});
+
+test('ComplianceGateScanner scanLegacyShimImports passes on clean 13-Domain imports and flags legacy shim paths', () => {
+  assert.ok(FT_ENGINE_LEGACY_SHIM_DIRECTORIES.length >= 19);
+  const cleanProject = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-shims-ok-'));
+  const legacyProject = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-shims-bad-'));
+  try {
+    // 1. 正向：纯新 13-Domain 路径（含 rendering/box-render、animation/character-camera-rig 等同名子域）必须 0 误报 PASS
+    fs.mkdirSync(path.join(cleanProject, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(cleanProject, 'src', 'game.js'),
+      [
+        "import { BoxScanVolume } from '../vendor/FTEngine/rendering/box-render/BoxScanVolume.js';",
+        "import { ThirdPersonFollowCamera } from '../vendor/FTEngine/animation/character-camera-rig/ThirdPersonFollowCamera.js';",
+        "import { FtPbrShaderCore } from '../vendor/FTEngine/rendering/pbr/FtPbrShaderCore.js';",
+        '// 注释中提到 FTEngine/ft-pbr/ 不应误报',
+        'export { BoxScanVolume, ThirdPersonFollowCamera, FtPbrShaderCore };',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cleanProject, 'ft-engine.sync.json'),
+      JSON.stringify({ modules: ['core', 'rendering/box-render', 'rendering/pbr', 'ai'] }),
+      'utf8'
+    );
+    const cleanReport = scanLegacyShimImports(cleanProject);
+    assert.equal(cleanReport.passed, true);
+    assert.equal(cleanReport.totalReferences, 0);
+
+    // 2. 负向：检出 src/ 旧薄壳 import 与 ft-engine.sync.json 旧 1 段模块名
+    fs.mkdirSync(path.join(legacyProject, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyProject, 'src', 'legacy.js'),
+      [
+        "import { x } from '../vendor/FTEngine/ft-pbr/FtPbrShaderCore.js';",
+        "import { y } from '../vendor/FTEngine/box-render/BoxScanVolume.js';",
+        "import { z } from '../vendor/FTEngine/ai-kit/index.js';",
+        'export { x, y, z };',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(legacyProject, 'ft-engine.sync.json'),
+      JSON.stringify({ modules: ['ft-pbr', 'core', 'terrain-system'] }),
+      'utf8'
+    );
+    const badReport = scanLegacyShimImports(legacyProject);
+    assert.equal(badReport.passed, false);
+    assert.equal(badReport.totalReferences, 5);
+    assert.deepEqual(badReport.matchedShimNames, ['ai-kit', 'box-render', 'ft-pbr', 'terrain-system']);
+  } finally {
+    fs.rmSync(cleanProject, { recursive: true, force: true });
+    fs.rmSync(legacyProject, { recursive: true, force: true });
   }
 });

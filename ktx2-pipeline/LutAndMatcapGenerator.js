@@ -3,7 +3,8 @@
 // 严格遵循废土低饱和视觉规范（严禁高饱和霓虹），全部产出封装为标准 KTX2 并通过 validateKtx2Buffer 校验。
 
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   KTX2_SUPERCOMPRESSION_SCHEMES,
@@ -17,6 +18,11 @@ import {
   generateMipChain,
   normalizeTangentNormalVector,
 } from './NormalMapXyEncoder.js';
+import {
+  detectExternalKtx2Tools,
+  encodePngBuffer,
+  packTextureFileToKtx2,
+} from './Ktx2TexturePacker.js';
 
 export const LUT_CUBE_SIZE = 16;
 export const LUT_STRIP_WIDTH = 256;
@@ -446,6 +452,10 @@ export async function generateLutKtx2Set(options) {
       cubeSize: LUT_CUBE_SIZE,
       levelCount: 1,
       mipEnabled: false,
+      losslessNoMipGuaranteed: true,
+      vkFormat: KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_SRGB,
+      encoderUsed: 'js-lossless-lut',
+      encoderVersion: 'js-lossless-lut 0.0.1.35',
       channelLayout: 'rgba_srgb',
       colorSpace: 'srgb',
       fileByteSize,
@@ -458,7 +468,8 @@ export async function generateLutKtx2Set(options) {
   const manifest = {
     schemaVersion: 1,
     pipeline: 'FTCommonTools/ktx2-pipeline/LutAndMatcapGenerator',
-    version: '0.0.1.32',
+    version: '0.0.1.35',
+    losslessNoMipPolicy: 'LUT 严禁有损块压、严禁生成 Mipmaps（恒保 VK_FORMAT_R8G8B8A8_SRGB + levelCount=1）',
     generatedAt: options.generatedAt || new Date().toISOString(),
     summary: {
       totalLuts: records.length,
@@ -483,81 +494,126 @@ export async function generateMatcapKtx2Set(options) {
   const outputDir = path.resolve(options.outputDir);
   const size = options.size ?? MATCAP_DEFAULT_SIZE;
   const presets = options.presets && options.presets.length > 0 ? options.presets : [...MATCAP_PRESET_NAMES];
+  const useNativeAstc = Boolean(options.useNativeAstc);
+  const nativeTools = useNativeAstc ? detectExternalKtx2Tools({ toolsBinDir: options.toolsBinDir }) : null;
   await mkdir(outputDir, { recursive: true });
 
   const records = [];
   let packedCount = 0;
   let skippedCount = 0;
   let totalDiskBytes = 0;
+  const tempPngDir = useNativeAstc ? await mkdtemp(path.join(os.tmpdir(), 'ft-matcap-astc-')) : null;
 
-  for (const presetName of presets) {
-    const fileName = `matcap_${presetName}_${size}x${size}.ktx2`;
-    const outputPath = path.join(outputDir, fileName);
-    let skipped = false;
-    let fileByteSize = 0;
-    let levelCount = 0;
-    let maxSaturation = 0;
-    let budget = null;
+  try {
+    for (const presetName of presets) {
+      const fileName = `matcap_${presetName}_${size}x${size}.ktx2`;
+      const outputPath = path.join(outputDir, fileName);
+      let skipped = false;
+      let fileByteSize = 0;
+      let levelCount = 0;
+      let maxSaturation = 0;
+      let vkFormat = KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_SRGB;
+      let encoderUsed = 'js-matcap-generator';
+      let encoderVersion = 'js-matcap-generator 0.0.1.35';
+      let budget = null;
 
-    if (options.skipExisting && existsSync(outputPath)) {
-      try {
-        const existingBytes = await readFile(outputPath);
-        const validation = validateKtx2Buffer(existingBytes, { requireFtMetadata: true });
-        const parsed = parseKtx2Container(existingBytes);
-        if (
-          validation.valid &&
-          parsed.header.pixelWidth === size &&
-          parsed.header.pixelHeight === size &&
-          parsed.keyValueData.ft_matcap_preset === presetName
-        ) {
-          skipped = true;
-          fileByteSize = existingBytes.byteLength;
-          levelCount = parsed.header.levelCount;
-          maxSaturation = Number(parsed.keyValueData.ft_matcap_max_saturation ?? 0);
-          budget = estimateGpuMemoryBudget(size, size, levelCount, {
-            profile: 'uastc',
-            channelLayout: 'rgba_srgb',
-          });
+      if (options.skipExisting && existsSync(outputPath)) {
+        try {
+          const existingBytes = await readFile(outputPath);
+          const validation = validateKtx2Buffer(existingBytes, { requireFtMetadata: true });
+          const parsed = parseKtx2Container(existingBytes);
+          if (
+            validation.valid &&
+            parsed.header.pixelWidth === size &&
+            parsed.header.pixelHeight === size &&
+            (parsed.keyValueData.ft_matcap_preset === presetName || parsed.keyValueData.ft_encoder_used === 'astcenc')
+          ) {
+            skipped = true;
+            fileByteSize = existingBytes.byteLength;
+            levelCount = parsed.header.levelCount;
+            vkFormat = parsed.header.vkFormat;
+            encoderUsed = parsed.keyValueData.ft_encoder_used || parsed.keyValueData.ft_backend || 'js-matcap-generator';
+            encoderVersion = parsed.keyValueData.ft_encoder_version || parsed.keyValueData.KTXwriter || encoderUsed;
+            maxSaturation = Number(parsed.keyValueData.ft_matcap_max_saturation ?? 0);
+            budget = estimateGpuMemoryBudget(size, size, levelCount, {
+              profile: 'uastc',
+              channelLayout: 'rgba_srgb',
+            });
+          }
+        } catch {
+          skipped = false;
         }
-      } catch {
-        skipped = false;
       }
-    }
 
-    if (!skipped) {
-      const packed = packWastelandMatcapToKtx2Buffer(presetName, size);
-      await writeFile(outputPath, packed.ktx2Buffer);
-      fileByteSize = packed.ktx2Buffer.byteLength;
-      levelCount = packed.levelCount;
-      maxSaturation = packed.maxSaturation;
-      budget = packed.budget;
-      packedCount += 1;
-    } else {
-      skippedCount += 1;
-    }
-    totalDiskBytes += fileByteSize;
+      if (!skipped) {
+        if (useNativeAstc && nativeTools?.astcencAvailable && tempPngDir) {
+          const generated = generateWastelandMatcapRgba(presetName, size);
+          const pngPath = path.join(tempPngDir, `${presetName}.png`);
+          await writeFile(pngPath, encodePngBuffer(generated.rgba, generated.width, generated.height));
+          const packed = await packTextureFileToKtx2({
+            inputPath: pngPath,
+            outputPath,
+            profile: 'uastc',
+            textureType: 'albedo',
+            astcBlock: '4x4',
+            skipExisting: false,
+            toolStatus: nativeTools,
+          });
+          const bytes = await readFile(outputPath);
+          const parsed = parseKtx2Container(bytes);
+          fileByteSize = packed.fileByteSize;
+          levelCount = packed.levelCount;
+          vkFormat = parsed.header.vkFormat;
+          encoderUsed = packed.encoderUsed;
+          encoderVersion = packed.encoderVersion;
+          maxSaturation = generated.maxSaturation;
+          budget = packed.budget;
+        } else {
+          const packed = packWastelandMatcapToKtx2Buffer(presetName, size);
+          await writeFile(outputPath, packed.ktx2Buffer);
+          fileByteSize = packed.ktx2Buffer.byteLength;
+          levelCount = packed.levelCount;
+          vkFormat = KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_SRGB;
+          encoderUsed = 'js-matcap-generator';
+          encoderVersion = 'js-matcap-generator 0.0.1.35';
+          maxSaturation = packed.maxSaturation;
+          budget = packed.budget;
+        }
+        packedCount += 1;
+      } else {
+        skippedCount += 1;
+      }
+      totalDiskBytes += fileByteSize;
 
-    records.push({
-      id: `matcap_${presetName}`,
-      preset: presetName,
-      file: fileName,
-      width: size,
-      height: size,
-      levelCount,
-      channelLayout: 'rgba_srgb',
-      colorSpace: 'srgb',
-      maxSaturation,
-      fileByteSize,
-      estimatedGpuBytesBc7: budget.bc7Bytes,
-      estimatedGpuBytesAstc4x4: budget.astc4x4Bytes,
-      skipped,
-    });
+      records.push({
+        id: `matcap_${presetName}`,
+        preset: presetName,
+        file: fileName,
+        width: size,
+        height: size,
+        levelCount,
+        vkFormat,
+        encoderUsed,
+        encoderVersion,
+        channelLayout: 'rgba_srgb',
+        colorSpace: 'srgb',
+        maxSaturation,
+        fileByteSize,
+        estimatedGpuBytesBc7: budget.bc7Bytes,
+        estimatedGpuBytesAstc4x4: budget.astc4x4Bytes,
+        skipped,
+      });
+    }
+  } finally {
+    if (tempPngDir) {
+      await rm(tempPngDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   const manifest = {
     schemaVersion: 1,
     pipeline: 'FTCommonTools/ktx2-pipeline/LutAndMatcapGenerator',
-    version: '0.0.1.32',
+    version: '0.0.1.35',
     generatedAt: options.generatedAt || new Date().toISOString(),
     summary: {
       totalMatcaps: records.length,

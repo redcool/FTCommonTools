@@ -31,6 +31,7 @@ function parseCliArguments(argv) {
     memoryRounds: 0,
     simulateNoCommercial: false,
     editorCheck: false,
+    checkLegacyShims: false,
     chromeBin: '',
     bundleDirectory: '',
     targetPlatform: 'web',
@@ -60,6 +61,8 @@ function parseCliArguments(argv) {
       parsed.simulateNoCommercial = true;
     } else if (token === '--editor-check') {
       parsed.editorCheck = true;
+    } else if (token === '--check-legacy-shims') {
+      parsed.checkLegacyShims = true;
     } else if (token === '--chrome-bin' && argv[index + 1]) {
       parsed.chromeBin = argv[index + 1].trim();
       index += 1;
@@ -95,11 +98,12 @@ function parseCliArguments(argv) {
 function printUsage() {
   process.stderr.write(
     [
-      '用法：node run-qa-toolkit.mjs <gate|test|smoke|bundle|all> [选项]',
+      '用法：node run-qa-toolkit.mjs <gate|legacy-shims|test|smoke|bundle|all> [选项]',
       '选项：',
       '  --target <目录>         指定目标仓库（可重复多次）',
       '  --workspace <目录>      自动扫描工作室全部 5 款游戏目录',
       '  --git-ref <commit>      gate 模式：扫描指定历史提交树（默认扫描当前工作区 + 暂存区）',
+      '  --check-legacy-shims    附加扫描 FTEngine 历史薄壳目录旧路径引用（0 引用即 PASS）',
       '  --dwell <毫秒>          smoke 模式：每个视口驻留采样时长（默认 5000）',
       '  --memory-rounds <次数>  smoke 模式：连续刷新显存采样轮数（如 10）',
       '  --no-commercial         smoke 模式：开启无商业素材回退模拟（dev-server + CDP 拦截）',
@@ -116,7 +120,7 @@ function printUsage() {
 
 async function main() {
   const options = parseCliArguments(process.argv.slice(2));
-  if (!['gate', 'test', 'smoke', 'bundle', 'all'].includes(options.command)) {
+  if (!['gate', 'legacy-shims', 'test', 'smoke', 'bundle', 'all'].includes(options.command)) {
     printUsage();
     process.exitCode = 2;
     return;

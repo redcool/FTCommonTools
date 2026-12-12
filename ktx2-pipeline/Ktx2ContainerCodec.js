@@ -467,7 +467,7 @@ export function encodeKtx2Container(options) {
     profile = 'uastc',
     channelLayout = 'rgba_srgb',
     colorSpace = channelLayout === 'rgba_srgb' ? 'srgb' : 'linear',
-    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.33',
+    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.35',
     extraMetadata = {},
     alreadyCompressed = false,
   } = options || {};

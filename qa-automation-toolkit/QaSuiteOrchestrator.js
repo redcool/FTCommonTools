@@ -2,7 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { runComplianceGateScan } from './ComplianceGateScanner.js';
+import { runComplianceGateScan, scanLegacyShimImports } from './ComplianceGateScanner.js';
 import { runHeadlessBrowserSmoke } from './HeadlessSmokeRunner.js';
 import { auditReleaseBundle } from './ReleaseBundleAuditor.js';
 import { runRepositorySyntaxAndTests } from './WorkspaceTestRunner.js';
@@ -62,6 +62,20 @@ export function formatQaReportMarkdown(summaryReport) {
         }
         if (item.gate.violations.length > 40) {
           lines.push(`- ... 其余 ${item.gate.violations.length - 40} 条见 JSON 报告`);
+        }
+        lines.push('');
+      }
+      if (item.legacyShims) {
+        const ls = item.legacyShims;
+        lines.push(
+          `### 历史薄壳 0 引用扫描 — \`${item.repositoryName}\`（${ls.passed ? '✅ 0 引用 PASS' : `❌ 检出 ${ls.totalReferences} 处旧路径`}，扫描 ${ls.scannedFileCount} 文件）`,
+          ''
+        );
+        for (const ref of ls.references.slice(0, 40)) {
+          lines.push(`- \`${ref.file}:${ref.line}\` → 旧薄壳 \`${ref.shim}\`（\`${ref.rawSpecifier}\`，来源：${ref.source}）`);
+        }
+        if (ls.references.length > 40) {
+          lines.push(`- ... 其余 ${ls.references.length - 40} 条见 JSON 报告`);
         }
         lines.push('');
       }
@@ -135,6 +149,7 @@ export async function runQaSuiteOrchestrator(options) {
         repositoryName,
         repositoryRoot,
         gate: null,
+        legacyShims: null,
         tests: null,
         smoke: null,
         passed: true,
@@ -146,6 +161,11 @@ export async function runQaSuiteOrchestrator(options) {
           gitRef: options.gitRef || '',
         });
         if (!entry.gate.passed) entry.passed = false;
+      }
+
+      if (options.checkLegacyShims || command === 'legacy-shims') {
+        entry.legacyShims = scanLegacyShimImports(repositoryRoot);
+        if (!entry.legacyShims.passed) entry.passed = false;
       }
 
       if (command === 'test' || command === 'all') {

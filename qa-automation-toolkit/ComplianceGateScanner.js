@@ -83,6 +83,45 @@ const POWERXXX_RUNTIME_CONTAMINATION_PATTERNS = Object.freeze([
   /["'`][^"'`]*[/\\](?:PowerPBS|PowerLit|PowerWater|PowerGrass|PowerFur|PowerVFX|PowerPost|PowerSSPR|PowerCartoon|PowerMatCap|PowerUtilities|PowerScreenSpacePlanarReflection)[/\\][^"'`]*["'`]/gi,
 ]);
 
+// 严禁运行期源码引入开发态 AI Debug Gizmos 叠加层或 _debug_ai 目录（严格放行 L1 零 GC 纯数据契约 core/AiDebugSnapshotContract.js）
+const AI_DEBUG_GIZMOS_RUNTIME_PATTERNS = Object.freeze([
+  /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*(?:AiDebugGizmos(?:Overlay)?|editor\/AiDebug|_debug_ai)[^"']*["']/gi,
+  /["'`](?:[^"'`]*[/\\])?_debug_ai[/\\][^"'`]*["'`]/gi,
+]);
+
+// FTEngine 历史过渡薄壳目录权威清单（覆盖 Stage R1 全部 23 个旧顶级薄壳目录，含圆桌 M-20261212-002 所列 19 运行期旧壳 + ft-editor 与同级过渡壳；严防误判新 13-Domain 路径如 rendering/box-render）
+export const FT_ENGINE_LEGACY_SHIM_DIRECTORIES = Object.freeze([
+  'ai-kit',
+  'box-render',
+  'character-camera-rig',
+  'character-controller',
+  'ft-animation',
+  'ft-editor',
+  'ft-pbr',
+  'gpu-driven-render',
+  'interactive-field',
+  'physics-kit',
+  'prefab-assembly',
+  'procedural-assets',
+  'scene-spatial',
+  'sky-environment',
+  'splitscreen-ui-timeline',
+  'story-runtime',
+  'terrain-rvt',
+  'terrain-system',
+  'traversal-optics-kit',
+  'vfx-runtime',
+  'weather-daytime',
+  'world-overhead-ui',
+  'world-scale-render',
+]);
+
+const LEGACY_SHIM_DIRECTORY_SET = new Set(FT_ENGINE_LEGACY_SHIM_DIRECTORIES);
+const LEGACY_SHIM_IMPORT_SPECIFIER_PATTERN =
+  /(?:(?:import|export)\s+(?:[^'"\r\n]*?\s+from\s+)?|import\s*\(\s*|require\s*\(\s*|new\s+URL\s*\(\s*)['"]([^'"\r\n]+)['"]/g;
+const LEGACY_SHIM_PATH_MATCH_PATTERN =
+  new RegExp(`(?:^|/)ftengine/(${FT_ENGINE_LEGACY_SHIM_DIRECTORIES.join('|')})(?:/|$)`, 'i');
+
 const SHARED_ASSETS_HARDCODE_PATTERN =
   /(?:["'`][^"'`]*[A-Za-z]:[\\/]+(?:Assets|aiworks[\\/]+openGamePrj[\\/]+SharedAssets)[^"'`]*["'`])/gi;
 
@@ -270,6 +309,26 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
         detail: `严禁运行期源码硬引用离线参考库 refs/PowerXXX 路径：${powerMatch[0]}`,
       });
       break;
+    }
+  }
+
+  const normalizedRel = normalizeRelativePath(relativePath).toLowerCase();
+  const isDevEditorOwnedFile =
+    /(?:^|\/)(?:editor|ft-editor)\//.test(normalizedRel) ||
+    /(?:^|\/)core\/aidebugsnapshotcontract\.js$/.test(normalizedRel);
+  if (!isDevEditorOwnedFile) {
+    for (const gizmoPattern of AI_DEBUG_GIZMOS_RUNTIME_PATTERNS) {
+      gizmoPattern.lastIndex = 0;
+      const gizmoMatch = gizmoPattern.exec(codeWithoutComments);
+      if (gizmoMatch) {
+        violations.push({
+          severity: 'ERROR',
+          category: 'ai-debug-gizmos-runtime-leak',
+          file: relativePath,
+          detail: `运行期源码严禁引入开发态 AI Debug Gizmos（仅允许 L1 core/AiDebugSnapshotContract.js）：${gizmoMatch[0]}`,
+        });
+        break;
+      }
     }
   }
 
@@ -491,5 +550,130 @@ export function runComplianceGateScan(options) {
     errorCount,
     warningCount,
     violations,
+  };
+}
+
+/**
+ * 扫描目标游戏仓库（src/ 源码与 ft-engine.sync.json 清单）中对 FTEngine 历史过渡薄壳目录的旧路径引用。
+ * 精准区分旧薄壳路径（如 FTEngine/box-render/...、FTEngine/ft-pbr/...）与新 13-Domain 标准路径（如 FTEngine/rendering/box-render/...），杜绝假阳性。
+ * @param {string} repositoryRoot - 目标游戏仓库根目录。
+ * @param {object} [options] - 可选配置。
+ * @param {string[]} [options.scanDirs=['src']] - 扫描源码子目录（相对仓库根，默认 ['src']）。
+ * @param {boolean} [options.checkSyncManifest=true] - 是否同步审计根目录 ft-engine.sync.json 的 modules 列表。
+ * @returns {{
+ *   repositoryName: string,
+ *   repositoryRoot: string,
+ *   passed: boolean,
+ *   scannedFileCount: number,
+ *   totalReferences: number,
+ *   matchedShimNames: string[],
+ *   references: Array<{ file: string, line: number, shim: string, rawSpecifier: string, source: 'import' | 'sync-manifest' }>
+ * }} 扫描报告（totalReferences === 0 即 PASS）。
+ */
+export function scanLegacyShimImports(repositoryRoot, options = {}) {
+  const resolvedRoot = path.resolve(repositoryRoot);
+  const repositoryName = path.basename(resolvedRoot);
+  const scanDirs = Array.isArray(options.scanDirs) && options.scanDirs.length > 0 ? options.scanDirs : ['src', 'engine'];
+  const checkSyncManifest = options.checkSyncManifest !== false;
+  const references = [];
+  const matchedShims = new Set();
+  let scannedFileCount = 0;
+
+  const walkSourceDirectory = (currentDirectory) => {
+    if (!fs.existsSync(currentDirectory)) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const lowerName = entry.name.toLowerCase();
+      if (['node_modules', '.git', '.trash', 'tmp', 'vendor', 'simplefilebrain'].includes(lowerName)) {
+        continue;
+      }
+      const fullPath = path.join(currentDirectory, entry.name);
+      if (entry.isDirectory()) {
+        walkSourceDirectory(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(lowerName);
+      if (!['.js', '.mjs', '.cjs', '.ts', '.html', '.htm'].includes(ext)) continue;
+
+      scannedFileCount += 1;
+      const relPath = normalizeRelativePath(path.relative(resolvedRoot, fullPath));
+      let rawText = '';
+      try {
+        rawText = fs.readFileSync(fullPath, 'utf8');
+      } catch {
+        continue;
+      }
+      const stripped = ext === '.html' || ext === '.htm'
+        ? rawText
+        : stripCodeCommentsForComplianceScan(rawText);
+      const lines = stripped.split(/\r?\n/);
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+        const lineText = lines[lineIdx];
+        LEGACY_SHIM_IMPORT_SPECIFIER_PATTERN.lastIndex = 0;
+        let match;
+        while ((match = LEGACY_SHIM_IMPORT_SPECIFIER_PATTERN.exec(lineText)) !== null) {
+          const specifier = String(match[1] || '').trim().replace(/\\/g, '/');
+          const shimMatch = LEGACY_SHIM_PATH_MATCH_PATTERN.exec(specifier);
+          if (shimMatch) {
+            const shimName = shimMatch[1].toLowerCase();
+            matchedShims.add(shimName);
+            references.push({
+              file: relPath,
+              line: lineIdx + 1,
+              shim: shimName,
+              rawSpecifier: specifier,
+              source: 'import',
+            });
+          }
+        }
+      }
+    }
+  };
+
+  for (const dirName of scanDirs) {
+    walkSourceDirectory(path.join(resolvedRoot, dirName));
+  }
+
+  // 同步审计根目录 ft-engine.sync.json 是否仍在 modules 中声明旧 1 段薄壳名
+  if (checkSyncManifest) {
+    const manifestPath = path.join(resolvedRoot, 'ft-engine.sync.json');
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const modules = Array.isArray(parsed?.modules) ? parsed.modules : [];
+        for (const modSpec of modules) {
+          const normalizedMod = String(modSpec || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+          if (LEGACY_SHIM_DIRECTORY_SET.has(normalizedMod)) {
+            matchedShims.add(normalizedMod);
+            references.push({
+              file: 'ft-engine.sync.json',
+              line: 1,
+              shim: normalizedMod,
+              rawSpecifier: String(modSpec),
+              source: 'sync-manifest',
+            });
+          }
+        }
+      } catch {
+        // 忽略损坏 JSON，由 sync-ft-engine 自身校验报错
+      }
+    }
+  }
+
+  return {
+    repositoryName,
+    repositoryRoot: resolvedRoot,
+    passed: references.length === 0,
+    scannedFileCount,
+    totalReferences: references.length,
+    matchedShimNames: Array.from(matchedShims).sort(),
+    references,
   };
 }

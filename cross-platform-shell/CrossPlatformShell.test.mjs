@@ -418,3 +418,41 @@ test('TauriTemplateGenerator CSP allows worker-src self blob and CapacitorTempla
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('WebBundlePackager strips AiDebugGizmosOverlay and _debug_ai (0 KB) while preserving L1 core/AiDebugSnapshotContract.js', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-ai-gizmo-strip-'));
+  try {
+    const projectDirectory = path.join(tempRoot, 'FeiTuAiGizmoSample');
+    fs.mkdirSync(path.join(projectDirectory, 'src', '_debug_ai'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'editor'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'AiDebugGizmosOverlay.js'), 'export class AiDebugGizmosOverlay {}\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', '_debug_ai', 'debug.js'), 'export const dbg = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'core', 'AiDebugSnapshotContract.js'), 'export const SNAPSHOT = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTEngine', 'editor', 'AiDebugGizmosOverlay.js'), 'export class Overlay {}\n', 'utf8');
+
+    const cfg = Object.assign(
+      buildDefaultShellConfigTemplate({ projectId: 'FeiTuAiGizmoSample', productName: 'AI Gizmo 剥离测试', version: '0.1.0.0' }),
+      { runtimeEntries: ['index.html', 'src', 'vendor'] }
+    );
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(cfg), 'utf8');
+
+    const report = await runCrossPlatformShellOrchestrator({
+      action: 'bundle',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: path.join(projectDirectory, 'tmp', 'dist-ai-gizmo'),
+    });
+    assert.equal(report.ok, true);
+    const distDir = report.webBundle.outputDirectory;
+    assert.equal(fs.existsSync(path.join(distDir, 'vendor', 'FTEngine', 'core', 'AiDebugSnapshotContract.js')), true);
+    assert.equal(fs.existsSync(path.join(distDir, 'src', 'AiDebugGizmosOverlay.js')), false);
+    assert.equal(fs.existsSync(path.join(distDir, 'src', '_debug_ai')), false);
+    assert.equal(fs.existsSync(path.join(distDir, 'vendor', 'FTEngine', 'editor')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

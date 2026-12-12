@@ -15,6 +15,7 @@ export function parseGenerateLutMatcapCliArgs(argv) {
     lutsDir: '',
     matcapsDir: '',
     matcapSize: 64,
+    useNativeAstc: false,
     skipExisting: false,
     help: false,
   };
@@ -29,6 +30,8 @@ export function parseGenerateLutMatcapCliArgs(argv) {
       parsed.matcapsDir = argv[++i] || '';
     } else if (token === '--matcap-size') {
       parsed.matcapSize = Number(argv[++i]) || 64;
+    } else if (token === '--native-astc') {
+      parsed.useNativeAstc = true;
     } else if (token === '--skip-existing') {
       parsed.skipExisting = true;
     } else {
@@ -77,6 +80,7 @@ export async function runGenerateLutMatcapCli(argv = process.argv.slice(2)) {
     const matcapResult = await generateMatcapKtx2Set({
       outputDir: args.matcapsDir,
       size: args.matcapSize,
+      useNativeAstc: args.useNativeAstc,
       skipExisting: args.skipExisting,
     });
     output.matcaps = matcapResult.manifest.summary;

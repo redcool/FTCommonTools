@@ -10,6 +10,7 @@ import {
   DEFAULT_LOCK_FILE_NAME,
   extractRelativeWorkerUrlSpecifiers,
   resolveModuleDependencyClosure,
+  scanProjectLegacyShimImports,
   shouldIncludeEngineFile,
   syncFtEngineToProject,
 } from './index.js';
@@ -383,6 +384,42 @@ test('6. sync-ft-engine v2 离线 Worker URL 依赖闭合：自动识别 new URL
     assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'core', 'workers', 'flowfield.worker.js')), true);
     assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'terrain', 'height.worker.mjs')), true);
     assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'pipeline')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('7. sync-ft-engine --check-legacy-shims 精准区分新 13-Domain 路径与历史薄壳旧路径', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-legacy-shims-'));
+  try {
+    const cleanDir = path.join(root, 'CleanGame');
+    const dirtyDir = path.join(root, 'DirtyGame');
+    writeTextFile(
+      path.join(cleanDir, 'src', 'main.js'),
+      "import { BoxScanVolume } from '../vendor/FTEngine/rendering/box-render/BoxScanVolume.js';\nexport { BoxScanVolume };\n"
+    );
+    writeTextFile(
+      path.join(cleanDir, 'ft-engine.sync.json'),
+      JSON.stringify({ modules: ['core', 'rendering/box-render'] })
+    );
+    const cleanReport = await scanProjectLegacyShimImports(cleanDir);
+    assert.equal(cleanReport.ok, true);
+    assert.equal(cleanReport.exitCode, 0);
+    assert.equal(cleanReport.totalReferences, 0);
+
+    writeTextFile(
+      path.join(dirtyDir, 'src', 'old.js'),
+      "import { Old } from '../vendor/FTEngine/vfx-runtime/SharedVfxPool.js';\nexport { Old };\n"
+    );
+    writeTextFile(
+      path.join(dirtyDir, 'ft-engine.sync.json'),
+      JSON.stringify({ modules: ['vfx-runtime'] })
+    );
+    const dirtyReport = await scanProjectLegacyShimImports(dirtyDir);
+    assert.equal(dirtyReport.ok, false);
+    assert.equal(dirtyReport.exitCode, 1);
+    assert.equal(dirtyReport.totalReferences, 2);
+    assert.deepEqual(dirtyReport.matchedShimNames, ['vfx-runtime']);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

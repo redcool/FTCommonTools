@@ -23,6 +23,7 @@ export function parseBakeOceanCliArgs(argv) {
     loopPeriodSeconds: 8,
     spatialSizeMeters: 50,
     seed: 7,
+    useNativeAstc: false,
     skipExisting: false,
     manifestPath: null,
     help: false,
@@ -55,6 +56,8 @@ export function parseBakeOceanCliArgs(argv) {
       parsed.seed = Number(argv[++i]);
     } else if (token === '--manifest' || token === '-m') {
       parsed.manifestPath = argv[++i] || null;
+    } else if (token === '--native-astc') {
+      parsed.useNativeAstc = true;
     } else if (token === '--skip-existing') {
       parsed.skipExisting = true;
     } else {
@@ -112,6 +115,8 @@ export async function runBakeOceanCli(argv = process.argv.slice(2)) {
         size: `${entry.width}x${entry.height}x${entry.layerCount}`,
         levels: entry.levelCount,
         astcBlock: entry.astcBlockSize,
+        vkFormat: entry.vkFormat,
+        encoderUsed: entry.encoderUsed,
         backend: entry.backend,
         loopClosureMaxDelta: entry.loopClosureMaxDelta,
         fileByteSize: entry.fileByteSize,

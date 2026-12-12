@@ -16,8 +16,8 @@
 | `pack-ktx2.mjs` | 离线命令行打包 CLI 入口（支持 `--astc-block 4x4|6x6|8x8`、`--type dual_normal`、`--detail-normal`、`--tools-bin`、`--fallback-js`） |
 | `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包器：强制锁死 `ORM`（拒 `ROM`）、强制 `splat_weight` 仅 `uastc` 且逐像素归一化 `R+G+B+A === 255`、输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
 | `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
-| `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙器（`layerCount=64`）：主路径无头 Blender 5.2+ Ocean Modifier（JONSWAP 谱两相时间闭环）+ 零依赖纯 JS 周期 JONSWAP 频谱回退；`RG=normalXY / B=height / A=foam`，逐层独立 2D Mip 重归一化（零跨帧串扰），支持 `--skip-existing` |
-| `LutAndMatcapGenerator.js` / `generate-lut-matcap.mjs` | Phase I 双舞台 ColorGrading Strip LUT（`256×16` 无 Mip 4 套废土色板）与低饱和废土 MatCap（`64×64` 3 套质感球）离线生成器 |
+| `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙器（`layerCount=64`）：主路径无头 Blender 5.2+ Ocean Modifier（JONSWAP 谱两相时间闭环）+ 零依赖纯 JS 周期 JONSWAP 频谱回退；`RG=normalXY / B=height / A=foam`，逐层独立 2D Mip 重归一化（零跨帧串扰），支持 `--native-astc` 并发原生 `astcenc` 块压（`ASTC 8×8/6×6 UNORM`）与 `--skip-existing` |
+| `LutAndMatcapGenerator.js` / `generate-lut-matcap.mjs` | Phase I 双舞台 ColorGrading Strip LUT（`256×16` 无 Mip 无损 `VK_FORMAT_R8G8B8A8_SRGB` 4 套废土色板，严禁有损块压）与低饱和废土 MatCap（`64×64` 3 套质感球，支持 `--native-astc` 原生 `astcenc 4×4 SRGB`）离线生成器 |
 | `generate-vfx-textures.mjs` | Phase J-1 PowerVFX 4 套废土噪点/序列图离线生成与原生 `toktx`/`astcenc` 压缩 CLI（无缝 Perlin-Worley 消融、`4×4` 硝烟 Flipbook、`VFX-DEFLECT-0` 柔边火花、奥森 `BoxScan` 六边形脉冲环 + `--no-commercial` 兜底规格） |
 | `index.js` | 统一 ESM 导出入口 |
 | `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / ASTC 块级常量 / `layerCount=64` 容器与隔离门禁单元测试 |
@@ -32,7 +32,7 @@
 
 | KVD 键名 | 示例值 | 说明 |
 | --- | --- | --- |
-| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.33` | 离线生成器标识 |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.35` | 离线生成器标识 |
 | `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM/DualNormal）或远景轻载档位 |
 | `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` / `dual_normal_rgba_linear` / `ocean_array_rgba_linear` | 运行期着色器通道解包契约 |
 | `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |

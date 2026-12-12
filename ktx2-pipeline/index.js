@@ -80,6 +80,7 @@ export {
   buildPeriodicJonswapWaveComponents,
   detectBlenderCli,
   packOceanFramesToKtx2Array,
+  packOceanFramesToNativeAstcKtx2Array,
   synthesizeJonswapOceanFrames,
 } from './OceanSequenceBaker.js';
 

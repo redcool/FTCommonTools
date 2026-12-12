@@ -6,7 +6,11 @@
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { formatSyncReportText, syncFtEngineToProject } from './SyncFtEngineCore.js';
+import {
+  formatSyncReportText,
+  scanProjectLegacyShimImports,
+  syncFtEngineToProject,
+} from './SyncFtEngineCore.js';
 
 /**
  * 解析命令行参数。
@@ -28,6 +32,7 @@ export function parseSyncCliArguments(argv) {
     engineDirectoryOverride: '',
     dryRun: false,
     check: false,
+    checkLegacyShims: false,
     json: false,
     help: false,
   };
@@ -36,6 +41,7 @@ export function parseSyncCliArguments(argv) {
     if (arg === '--help' || arg === '-h') parsed.help = true;
     else if (arg === '--dry-run') parsed.dryRun = true;
     else if (arg === '--check') parsed.check = true;
+    else if (arg === '--check-legacy-shims') parsed.checkLegacyShims = true;
     else if (arg === '--json') parsed.json = true;
     else if ((arg === '--project' || arg === '--target') && argv[index + 1]) {
       parsed.projectRootDirectory = argv[++index];
@@ -61,6 +67,7 @@ function printUsage() {
       '  --engine <dir>     可选覆盖 FTEngine 源仓库目录（默认按清单 enginePath 解析）',
       '  --dry-run          演练模式：计算依赖闭合与变更清单，不写磁盘',
       '  --check            漂移检测模式：校验已同步文件与 .ft-engine-sync-lock.json，有漂移退出码为 1',
+      '  --check-legacy-shims 扫描 src/ 与 ft-engine.sync.json 是否残留 FTEngine 历史过渡薄壳旧路径（0 引用退出码 0）',
       '  --json             以 JSON 格式输出完整报告',
       '  --help             显示帮助',
     ].join('\n') + '\n'
@@ -79,6 +86,22 @@ async function runCli() {
   }
   if (!parsed.projectRootDirectory) {
     throw new Error('缺少必填参数 --project <目标游戏目录>');
+  }
+
+  if (parsed.checkLegacyShims) {
+    const legacyReport = await scanProjectLegacyShimImports(parsed.projectRootDirectory);
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(legacyReport, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        `[sync-ft-engine] mode=check-legacy-shims ok=${legacyReport.ok} scannedFiles=${legacyReport.scannedFileCount} totalReferences=${legacyReport.totalReferences}\n`
+      );
+      for (const ref of legacyReport.references) {
+        process.stdout.write(`  - ${ref.file}:${ref.line} -> ${ref.shim} (${ref.rawSpecifier})\n`);
+      }
+    }
+    process.exitCode = legacyReport.exitCode;
+    return;
   }
 
   const report = await syncFtEngineToProject({

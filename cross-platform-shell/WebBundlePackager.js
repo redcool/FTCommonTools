@@ -31,11 +31,17 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'editor',
   'ft-editor',
   'editor-layouts',
+  '_debug_ai',
   '.trash',
   'tmp',
   '.dsh-vision-toolkit',
   '.git',
 ]);
+
+// 严禁进入正式发行包的 AI 调试 Gizmos 叠加层文件（显式豁免 L1 零 GC 纯数据契约 core/AiDebugSnapshotContract.js）
+const FORBIDDEN_AI_DEBUG_GIZMOS_FILENAME_PATTERN =
+  /^aidebuggizmos(?:overlay)?(?:[._-].*)?\.(?:js|mjs|cjs|ts)$/i;
+const ALLOWED_AI_DEBUG_CONTRACT_PATTERN = /(?:^|\/)core\/aidebugsnapshotcontract\.js$/i;
 
 /**
  * 判断源路径是否应包含进离线发行包（自动排除 SimpleFileBrain 内部大脑、editor/ 与旧薄壳 ft-editor/ 开发态编辑器、editor-layouts/ 开发期布局目录、未声明启用的 Plugins/* 扩展插件、测试文件、tmp/.trash 与开发工具，同时完整保留 9 类运行期声明式 JSON 资产目录）。
@@ -78,6 +84,14 @@ export function shouldIncludeInReleaseWebBundle(sourcePath, options = {}) {
     lowerBase.endsWith('.editor.dev.mjs')
   ) {
     return false;
+  }
+  if (!ALLOWED_AI_DEBUG_CONTRACT_PATTERN.test(normalized)) {
+    if (
+      FORBIDDEN_AI_DEBUG_GIZMOS_FILENAME_PATTERN.test(lowerBase) ||
+      /(?:^|\/)editor\/aidebug/i.test(normalized)
+    ) {
+      return false;
+    }
   }
   if (lowerBase.endsWith('.unitypackage') || lowerBase.endsWith('.mp4')) {
     return false;
