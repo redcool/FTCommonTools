@@ -37,6 +37,10 @@ const JS_OFFLINE_WORKER_URL_PATTERNS = Object.freeze([
   /\bnew\s+URL\s*\(\s*['"]([^'"]+\.worker\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
   /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
 ]);
+const JS_OFFLINE_WGSL_URL_PATTERNS = Object.freeze([
+  /\bnew\s+URL\s*\(\s*['"]([^'"]+\.wgsl(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
+  /\bfetch\s*\(\s*['"]([^'"]+\.wgsl(?:[?#][^'"]*)?)['"]/gi,
+]);
 const WORKER_MODULE_IMPORT_PATTERN =
   /(?:^|[\r\n;])\s*(?:import|export)\s+(?:[^'"\r\n]*?\s+from\s+)?['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const NON_BARE_SPECIFIER_PATTERN = /^(?:\.\.?\/|\/|https?:\/\/|data:|blob:)/i;
@@ -192,6 +196,51 @@ export function auditJsOfflineWorkerReferences(bundleRootDirectory, scriptRelati
     checkedWorkerReferences,
     resolvedWorkerRelativePaths,
     missingWorkerReferences,
+  };
+}
+
+/**
+ * 审计离线发行包中 JS/MJS 源码引用的独立 .wgsl 相对 URL（new URL('./...wgsl', import.meta.url) 或 fetch('./...wgsl')），
+ * 确保目标 WGSL 着色器文件实际存在于产物包内，杜绝运行期 404。
+ * @param {string} bundleRootDirectory - 产物根目录。
+ * @param {string} scriptRelativePath - 脚本相对路径（POSIX）。
+ * @param {string} scriptContent - 脚本源码文本。
+ * @returns {{
+ *   checkedWgslReferences: number,
+ *   missingWgslReferences: Array<{ script: string, reference: string }>
+ * }} 校验结果。
+ */
+export function auditJsOfflineWgslReferences(bundleRootDirectory, scriptRelativePath, scriptContent) {
+  const resolvedRoot = path.resolve(bundleRootDirectory);
+  const scriptDirectory = path.dirname(path.join(resolvedRoot, scriptRelativePath));
+  const seenReferences = new Set();
+  const missingWgslReferences = [];
+  let checkedWgslReferences = 0;
+
+  const text = String(scriptContent || '');
+  for (const pattern of JS_OFFLINE_WGSL_URL_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const rawReference = String(match[1] || '').trim().split(/[?#]/)[0];
+      if (!rawReference || !rawReference.startsWith('.') || seenReferences.has(rawReference)) {
+        continue;
+      }
+      seenReferences.add(rawReference);
+      checkedWgslReferences += 1;
+
+      const candidatePath = path.resolve(scriptDirectory, rawReference);
+      const withinBundle =
+        candidatePath === resolvedRoot || candidatePath.startsWith(`${resolvedRoot}${path.sep}`);
+      if (!withinBundle || !fs.existsSync(candidatePath) || !fs.statSync(candidatePath).isFile()) {
+        missingWgslReferences.push({ script: scriptRelativePath, reference: rawReference });
+      }
+    }
+  }
+
+  return {
+    checkedWgslReferences,
+    missingWgslReferences,
   };
 }
 
@@ -445,6 +494,16 @@ export function auditReleaseBundle(options) {
           category: 'broken-offline-worker-reference',
           file: missingWorker.script,
           detail: `离线包 Worker 脚本引用缺失（将导致运行期 404）：${missingWorker.reference}`,
+        });
+      }
+      const wgslRefResult = auditJsOfflineWgslReferences(bundleDirectory, relativePath, jsContent);
+      checkedReferenceCount += wgslRefResult.checkedWgslReferences;
+      for (const missingWgsl of wgslRefResult.missingWgslReferences) {
+        issues.push({
+          severity: 'ERROR',
+          category: 'broken-offline-wgsl-reference',
+          file: missingWgsl.script,
+          detail: `离线包独立 WGSL 着色器引用缺失（将导致运行期 404）：${missingWgsl.reference}`,
         });
       }
     }

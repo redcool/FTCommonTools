@@ -15,6 +15,7 @@ export {
 } from './NormalMapXyEncoder.js';
 
 export {
+  ASTC_BLOCK_SPECS_BY_VK_FORMAT,
   FT_REQUIRED_KVD_KEYS,
   KTX2_HEADER_BYTE_LENGTH,
   KTX2_IDENTIFIER,
@@ -22,10 +23,12 @@ export {
   KTX2_SUPERCOMPRESSION_SCHEMES,
   KTX2_VK_FORMATS,
   buildBasicDataFormatDescriptor,
+  calculateCompressedBlockLevelBytes,
   decodeKeyValueData,
   encodeKeyValueData,
   encodeKtx2Container,
   estimateGpuMemoryBudget,
+  getAstcBlockSpec,
   parseKtx2Container,
   validateKtx2Buffer,
 } from './Ktx2ContainerCodec.js';

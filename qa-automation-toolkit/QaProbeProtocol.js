@@ -1,7 +1,53 @@
 // QaProbeProtocol.js — 统一只读 QA 探针协议（首选 window.__ftProfiler.getSnapshot() 桥接，平滑降级 window.__FT_QA_PROBE__ / 历史调试钩子 / WebGL Hook）、CDP 零侵入注入脚本与显存单调增长分析器。
 // 纯计算与协议定义独立成文件，零渲染引擎强耦合，可在 Node 与浏览器两侧复用。
 
-export const QA_PROBE_PROTOCOL_VERSION = '1.1.0';
+export const QA_PROBE_PROTOCOL_VERSION = '1.2.0';
+export const MAX_PASS_TEXTURE_UNITS = 16;
+
+/**
+ * 校验分 Pass 纹理槽位占用（{ forward, water, box, post }）是否全部满足 WebGL2 硬上限 max(passTextureUnits) <= 16。
+ * @param {Record<string, number> | null | undefined} passTextureUnits - 分 Pass 纹理槽位对象。
+ * @param {number} [maxAllowedUnits=16] - 单 Pass 纹理槽硬上限（默认 16）。
+ * @returns {{
+ *   passed: boolean,
+ *   maxAllowedUnits: number,
+ *   maxUsedUnits: number,
+ *   passTextureUnits: { forward: number, water: number, box: number, post: number },
+ *   exceededPasses: Array<{ pass: string, used: number, limit: number }>
+ * }} 分 Pass 纹理槽位校验结论。
+ */
+export function assertPassTextureUnitsBudget(passTextureUnits, maxAllowedUnits = MAX_PASS_TEXTURE_UNITS) {
+  const limit = Number.isFinite(Number(maxAllowedUnits)) && Number(maxAllowedUnits) > 0
+    ? Math.floor(Number(maxAllowedUnits))
+    : MAX_PASS_TEXTURE_UNITS;
+  const source = passTextureUnits && typeof passTextureUnits === 'object' ? passTextureUnits : {};
+  const toUnits = (value) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : 0;
+  };
+  const normalized = {
+    forward: toUnits(source.forward),
+    water: toUnits(source.water),
+    box: toUnits(source.box),
+    post: toUnits(source.post),
+  };
+  const exceededPasses = [];
+  let maxUsedUnits = 0;
+  for (const [passName, rawValue] of Object.entries(Object.assign({}, normalized, source))) {
+    const used = toUnits(rawValue);
+    if (used > maxUsedUnits) maxUsedUnits = used;
+    if (used > limit) {
+      exceededPasses.push({ pass: passName, used, limit });
+    }
+  }
+  return {
+    passed: exceededPasses.length === 0,
+    maxAllowedUnits: limit,
+    maxUsedUnits,
+    passTextureUnits: normalized,
+    exceededPasses,
+  };
+}
 
 /**
  * 判断并提取 window.__ftProfiler.getSnapshot() 六组冻结标准字段，返回归一化结构（若非 profiler 快照则返回 null）。
@@ -29,6 +75,9 @@ export function normalizeFtProfilerSnapshot(rawSource) {
     candidate.streaming !== undefined ||
     candidate.ai !== undefined ||
     candidate.domains !== undefined ||
+    candidate.passTextureUnits !== undefined ||
+    candidate.postProcess !== undefined ||
+    candidate.sdfText !== undefined ||
     candidate.contextLostCount !== undefined ||
     candidate.contextRestoredCount !== undefined;
 
@@ -44,6 +93,38 @@ export function normalizeFtProfilerSnapshot(rawSource) {
 
   const rawDrs =
     candidate.drsScale !== undefined ? candidate.drsScale : candidate.resolutionScale;
+
+  const normalizedPassUnits =
+    candidate.passTextureUnits && typeof candidate.passTextureUnits === 'object'
+      ? {
+          forward: toNonNegativeInt(candidate.passTextureUnits.forward),
+          water: toNonNegativeInt(candidate.passTextureUnits.water),
+          box: toNonNegativeInt(candidate.passTextureUnits.box),
+          post: toNonNegativeInt(candidate.passTextureUnits.post),
+        }
+      : null;
+
+  const normalizedPostProcess =
+    candidate.postProcess && typeof candidate.postProcess === 'object'
+      ? {
+          ...candidate.postProcess,
+          rtRebuildCount: toNonNegativeInt(candidate.postProcess.rtRebuildCount),
+          drsUvClampActive: Boolean(candidate.postProcess.drsUvClampActive),
+          bloomLevels: toNonNegativeInt(candidate.postProcess.bloomLevels),
+          gtaoActive: Boolean(candidate.postProcess.gtaoActive),
+        }
+      : null;
+
+  const normalizedSdfText =
+    candidate.sdfText && typeof candidate.sdfText === 'object'
+      ? {
+          ...candidate.sdfText,
+          atlasBytes: toNonNegativeInt(candidate.sdfText.atlasBytes),
+          activeGlyphCount: toNonNegativeInt(candidate.sdfText.activeGlyphCount),
+          lruEvictions: toNonNegativeInt(candidate.sdfText.lruEvictions),
+          drawCalls: toNonNegativeInt(candidate.sdfText.drawCalls),
+        }
+      : null;
 
   return {
     schemaVersion: String(candidate.schemaVersion || '1.0.0'),
@@ -61,6 +142,9 @@ export function normalizeFtProfilerSnapshot(rawSource) {
     streaming: clonePlainObject(candidate.streaming),
     ai: clonePlainObject(candidate.ai),
     domains: clonePlainObject(candidate.domains),
+    passTextureUnits: normalizedPassUnits,
+    postProcess: normalizedPostProcess,
+    sdfText: normalizedSdfText,
     contextLostCount: toNonNegativeInt(candidate.contextLostCount),
     contextRestoredCount: toNonNegativeInt(candidate.contextRestoredCount),
   };
@@ -497,6 +581,9 @@ export function buildBrowserProbeInjectionScript() {
               streaming: snap.streaming || null,
               ai: snap.ai || null,
               domains: snap.domains || null,
+              passTextureUnits: snap.passTextureUnits || null,
+              postProcess: snap.postProcess || null,
+              sdfText: snap.sdfText || null,
               contextLostCount: typeof snap.contextLostCount === 'number' ? snap.contextLostCount : 0,
               contextRestoredCount: typeof snap.contextRestoredCount === 'number' ? snap.contextRestoredCount : 0,
             },

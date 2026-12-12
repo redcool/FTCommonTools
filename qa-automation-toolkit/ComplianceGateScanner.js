@@ -10,6 +10,7 @@ export const BLOCKED_COMMERCIAL_EXTENSIONS = Object.freeze([
   '.gltf',
   '.fbx',
   '.unitypackage',
+  '.ktx2',
   '.mp4',
   '.mov',
   '.mp3',
@@ -28,7 +29,6 @@ export const BLOCKED_BRAIN_BINARY_EXTENSIONS = Object.freeze([
   '.tga',
   '.bmp',
   '.dds',
-  '.ktx2',
   '.zip',
   '.7z',
   '.rar',
@@ -75,8 +75,27 @@ const FORMA_RUNTIME_CONTAMINATION_PATTERNS = Object.freeze([
   /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'](?:[^"']*[/\\._@-])?Forma[A-Z][^"']*["']/g,
 ]);
 
+// 严禁运行期源码引用离线参考库 refs/PowerXXX 或 PowerPBS/PowerLit/PowerWater/PowerGrass/PowerFur/PowerVFX/PowerPost/PowerSSPR 等路径（先剥离注释，不误伤设计注释或合规标识符）。
+const POWERXXX_RUNTIME_CONTAMINATION_PATTERNS = Object.freeze([
+  /["'`](?:[^"'`]*[/\\])?refs[/\\]Power[^"'`]*["'`]/gi,
+  /["'`][^"'`]*PowerXXX[^"'`]*["'`]/gi,
+  /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'](?:[^"']*[/\\._@-])?(?:PowerPBS|PowerLit|PowerWater|PowerGrass|PowerFur|PowerVFX|PowerPost|PowerSSPR|PowerCartoon|PowerMatCap|PowerUtilities|PowerScreenSpacePlanarReflection)(?:[/\\._-][^"']*)?["']/gi,
+  /["'`][^"'`]*[/\\](?:PowerPBS|PowerLit|PowerWater|PowerGrass|PowerFur|PowerVFX|PowerPost|PowerSSPR|PowerCartoon|PowerMatCap|PowerUtilities|PowerScreenSpacePlanarReflection)[/\\][^"'`]*["'`]/gi,
+]);
+
 const SHARED_ASSETS_HARDCODE_PATTERN =
   /(?:["'`][^"'`]*[A-Za-z]:[\\/]+(?:Assets|aiworks[\\/]+openGamePrj[\\/]+SharedAssets)[^"'`]*["'`])/gi;
+
+/**
+ * 轻量剥离 JS/CSS 单行与多行注释（保留 URL 中的 ://），用于避免纯设计注释触发路径禁引误报。
+ * @param {string} sourceText - 原始源码文本。
+ * @returns {string} 去注释后的代码文本。
+ */
+function stripCodeCommentsForComplianceScan(sourceText) {
+  return String(sourceText || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
+}
 
 const PASTE_ARTIFACT_PATH_PATTERN = /(^|\/)\.dsh-vision-toolkit\//i;
 
@@ -239,6 +258,21 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
     }
   }
 
+  const codeWithoutComments = stripCodeCommentsForComplianceScan(text);
+  for (const powerPattern of POWERXXX_RUNTIME_CONTAMINATION_PATTERNS) {
+    powerPattern.lastIndex = 0;
+    const powerMatch = powerPattern.exec(codeWithoutComments);
+    if (powerMatch) {
+      violations.push({
+        severity: 'ERROR',
+        category: 'refs-powerxxx-contamination',
+        file: relativePath,
+        detail: `严禁运行期源码硬引用离线参考库 refs/PowerXXX 路径：${powerMatch[0]}`,
+      });
+      break;
+    }
+  }
+
   SHARED_ASSETS_HARDCODE_PATTERN.lastIndex = 0;
   const absoluteAssetMatch = SHARED_ASSETS_HARDCODE_PATTERN.exec(text);
   if (absoluteAssetMatch) {
@@ -395,10 +429,10 @@ export function runComplianceGateScan(options) {
       continue;
     }
 
-    // 特别检查商业贴图目录（assets/textures/synty 或 assets/textures/*.png）
+    // 特别检查商业贴图目录（assets/textures/synty 或 assets/textures/*.png/.ktx2）
     const isCommercialTexture =
       (lowerPath.includes('assets/textures/') || lowerPath.includes('synty/')) &&
-      (extension === '.png' || extension === '.jpg' || extension === '.jpeg' || extension === '.webp');
+      (extension === '.png' || extension === '.jpg' || extension === '.jpeg' || extension === '.webp' || extension === '.ktx2');
 
     if (
       (BLOCKED_COMMERCIAL_EXTENSIONS.includes(extension) || isCommercialTexture) &&

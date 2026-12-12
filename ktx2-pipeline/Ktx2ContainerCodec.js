@@ -14,13 +14,117 @@ export const KTX2_HEADER_BYTE_LENGTH = 80;
 /** KTX2 单个 Mip 级别索引条目的固定字节数（3 × uint64） */
 export const KTX2_LEVEL_INDEX_ENTRY_BYTES = 24;
 
-/** 常用 Vulkan 格式枚举值（与 Khronos vkFormat 规范严格一致） */
+/** 常用 Vulkan 格式枚举值（与 Khronos vkFormat 规范严格一致，含 ASTC 4×4 / 6×6 / 8×8） */
 export const KTX2_VK_FORMATS = Object.freeze({
   VK_FORMAT_UNDEFINED: 0,
   VK_FORMAT_R8G8_UNORM: 16,
   VK_FORMAT_R8G8B8A8_UNORM: 37,
   VK_FORMAT_R8G8B8A8_SRGB: 43,
+  VK_FORMAT_ASTC_4x4_UNORM_BLOCK: 157,
+  VK_FORMAT_ASTC_4x4_SRGB_BLOCK: 158,
+  VK_FORMAT_ASTC_6x6_UNORM_BLOCK: 165,
+  VK_FORMAT_ASTC_6x6_SRGB_BLOCK: 166,
+  VK_FORMAT_ASTC_8x8_UNORM_BLOCK: 171,
+  VK_FORMAT_ASTC_8x8_SRGB_BLOCK: 172,
 });
+
+/** ASTC 块规格查表（每块固定 16 字节 / 128 bit） */
+export const ASTC_BLOCK_SPECS_BY_VK_FORMAT = Object.freeze({
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK]: Object.freeze({
+    blockWidth: 4,
+    blockHeight: 4,
+    bytesPerBlock: 16,
+    bpp: 8.0,
+    blockLabel: '4x4',
+    srgb: false,
+  }),
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_SRGB_BLOCK]: Object.freeze({
+    blockWidth: 4,
+    blockHeight: 4,
+    bytesPerBlock: 16,
+    bpp: 8.0,
+    blockLabel: '4x4',
+    srgb: true,
+  }),
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK]: Object.freeze({
+    blockWidth: 6,
+    blockHeight: 6,
+    bytesPerBlock: 16,
+    bpp: Number((128 / 36).toFixed(2)),
+    blockLabel: '6x6',
+    srgb: false,
+  }),
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_SRGB_BLOCK]: Object.freeze({
+    blockWidth: 6,
+    blockHeight: 6,
+    bytesPerBlock: 16,
+    bpp: Number((128 / 36).toFixed(2)),
+    blockLabel: '6x6',
+    srgb: true,
+  }),
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_8x8_UNORM_BLOCK]: Object.freeze({
+    blockWidth: 8,
+    blockHeight: 8,
+    bytesPerBlock: 16,
+    bpp: 2.0,
+    blockLabel: '8x8',
+    srgb: false,
+  }),
+  [KTX2_VK_FORMATS.VK_FORMAT_ASTC_8x8_SRGB_BLOCK]: Object.freeze({
+    blockWidth: 8,
+    blockHeight: 8,
+    bytesPerBlock: 16,
+    bpp: 2.0,
+    blockLabel: '8x8',
+    srgb: true,
+  }),
+});
+
+/**
+ * 查询指定 vkFormat 或块规格标签（如 '6x6' / '8x8' / '4x4'）对应的 ASTC 块尺寸与码率规格。
+ * @param {number | string} vkFormatOrLabel - Vulkan 格式枚举值或块标签。
+ * @returns {{ blockWidth: number, blockHeight: number, bytesPerBlock: number, bpp: number, blockLabel: string, srgb: boolean } | null} ASTC 块规格。
+ */
+export function getAstcBlockSpec(vkFormatOrLabel) {
+  if (typeof vkFormatOrLabel === 'number') {
+    return ASTC_BLOCK_SPECS_BY_VK_FORMAT[vkFormatOrLabel] || null;
+  }
+  const label = String(vkFormatOrLabel || '').trim().toLowerCase();
+  if (label === '4x4' || label === 'astc4x4' || label === 'astc_4x4') {
+    return ASTC_BLOCK_SPECS_BY_VK_FORMAT[KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK];
+  }
+  if (label === '6x6' || label === 'astc6x6' || label === 'astc_6x6') {
+    return ASTC_BLOCK_SPECS_BY_VK_FORMAT[KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK];
+  }
+  if (label === '8x8' || label === 'astc8x8' || label === 'astc_8x8') {
+    return ASTC_BLOCK_SPECS_BY_VK_FORMAT[KTX2_VK_FORMATS.VK_FORMAT_ASTC_8x8_UNORM_BLOCK];
+  }
+  return null;
+}
+
+/**
+ * 计算单级 Mip（可选多层 Texture2DArray）在指定块压缩尺寸下的精确字节数。
+ * @param {number} width - 当前 Mip 宽度。
+ * @param {number} height - 当前 Mip 高度。
+ * @param {number} blockWidth - 块宽（如 4 / 6 / 8）。
+ * @param {number} blockHeight - 块高（如 4 / 6 / 8）。
+ * @param {number} [bytesPerBlock=16] - 单块字节数（BC7/BC5/ASTC 均为 16，BC1/ETC2 为 8）。
+ * @param {number} [layerCount=1] - 数组层数（Texture2DArray 如 64 帧海面传 64）。
+ * @returns {number} 精确字节数。
+ */
+export function calculateCompressedBlockLevelBytes(
+  width,
+  height,
+  blockWidth,
+  blockHeight,
+  bytesPerBlock = 16,
+  layerCount = 1
+) {
+  const blocksX = Math.max(1, Math.ceil(Math.max(1, width) / Math.max(1, blockWidth)));
+  const blocksY = Math.max(1, Math.ceil(Math.max(1, height) / Math.max(1, blockHeight)));
+  const effectiveLayers = Math.max(1, Math.floor(Number(layerCount) || 1));
+  return blocksX * blocksY * bytesPerBlock * effectiveLayers;
+}
 
 /** Khronos KTX2 超压缩方案枚举值 */
 export const KTX2_SUPERCOMPRESSION_SCHEMES = Object.freeze({
@@ -71,20 +175,30 @@ function toUint8Array(inputBuffer) {
 }
 
 /**
- * 估算完整 Mip 链在各目标硬件格式（RGBA8 / BC7 / BC5 / ASTC 4×4 / ETC2 / BC1）下的显存字节开销。
+ * 估算完整 Mip 链（支持多层 Texture2DArray）在各目标硬件格式（RGBA8 / BC7 / BC5 / ASTC 4×4 / ASTC 6×6 / ASTC 8×8 / ETC2 / BC1）下的显存字节开销。
+ * 精确对齐 2048² 完整 12 级 Mip 链换算公式：BC7/ASTC 4×4 = 5,592,432 B（5.33 MiB），ASTC 6×6 ≈ 2.38 MiB，ASTC 8×8 ≈ 1.33 MiB。
  * @param {number} width - 第 0 级纹理宽度。
  * @param {number} height - 第 0 级纹理高度。
  * @param {number} levelCount - Mip 级数。
  * @param {object} [options] - 可选配置。
  * @param {'uastc' | 'etc1s'} [options.profile='uastc'] - 编码档位。
- * @param {'rgba_srgb' | 'normal_xy_linear' | 'orm_linear'} [options.channelLayout='rgba_srgb'] - 通道布局。
+ * @param {'rgba_srgb' | 'normal_xy_linear' | 'orm_linear' | 'dual_normal_rg_ba_linear' | 'ocean_array_rgba_linear'} [options.channelLayout='rgba_srgb'] - 通道布局。
+ * @param {number} [options.layerCount=1] - Texture2DArray 层数（非数组纹理为 1；64 帧海面为 64）。
  * @returns {{
+ *   layerCount: number,
  *   rgba8Bytes: number,
  *   bc7Bytes: number,
  *   bc5Bytes: number,
  *   astc4x4Bytes: number,
+ *   astc6x6Bytes: number,
+ *   astc8x8Bytes: number,
  *   etc2RgbBytes: number,
  *   bc1Bytes: number,
+ *   rgba8MiB: number,
+ *   bc7MiB: number,
+ *   astc4x4MiB: number,
+ *   astc6x6MiB: number,
+ *   astc8x8MiB: number,
  *   targetDesktopBytes: number,
  *   targetMobileBytes: number,
  *   vramSavingRatio: number,
@@ -93,21 +207,24 @@ function toUint8Array(inputBuffer) {
  */
 export function estimateGpuMemoryBudget(width, height, levelCount, options = {}) {
   const safeLevelCount = Math.max(1, levelCount);
+  const effectiveLayers = Math.max(1, Math.floor(Number(options.layerCount) || 1));
   const profile = options.profile === 'etc1s' ? 'etc1s' : 'uastc';
   const channelLayout = options.channelLayout || 'rgba_srgb';
 
   let rgba8Bytes = 0;
   let block16Bytes = 0; // BC7 / BC5 / ASTC 4x4 均为 16 字节每 4×4 块（8 bpp = 1 B/px）
+  let astc6x6Bytes = 0; // ASTC 6x6：16 字节每 6×6 块（3.56 bpp）
+  let astc8x8Bytes = 0; // ASTC 8x8：16 字节每 8×8 块（2.0 bpp）
   let block8Bytes = 0; // BC1 / ETC2-RGB 为 8 字节每 4×4 块（4 bpp = 0.5 B/px）
 
   let levelWidth = width;
   let levelHeight = height;
   for (let levelIndex = 0; levelIndex < safeLevelCount; levelIndex += 1) {
-    rgba8Bytes += levelWidth * levelHeight * 4;
-    const blocksX = Math.max(1, Math.ceil(levelWidth / 4));
-    const blocksY = Math.max(1, Math.ceil(levelHeight / 4));
-    block16Bytes += blocksX * blocksY * 16;
-    block8Bytes += blocksX * blocksY * 8;
+    rgba8Bytes += levelWidth * levelHeight * 4 * effectiveLayers;
+    block16Bytes += calculateCompressedBlockLevelBytes(levelWidth, levelHeight, 4, 4, 16, effectiveLayers);
+    astc6x6Bytes += calculateCompressedBlockLevelBytes(levelWidth, levelHeight, 6, 6, 16, effectiveLayers);
+    astc8x8Bytes += calculateCompressedBlockLevelBytes(levelWidth, levelHeight, 8, 8, 16, effectiveLayers);
+    block8Bytes += calculateCompressedBlockLevelBytes(levelWidth, levelHeight, 4, 4, 8, effectiveLayers);
     levelWidth = Math.max(1, levelWidth >> 1);
     levelHeight = Math.max(1, levelHeight >> 1);
   }
@@ -133,14 +250,23 @@ export function estimateGpuMemoryBudget(width, height, levelCount, options = {})
   const vramSavingRatioEtc1s = rgba8Bytes > 0
     ? Number(((rgba8Bytes - block8Bytes) / rgba8Bytes).toFixed(4))
     : 0;
+  const toMiB = (bytes) => Number((bytes / (1024 * 1024)).toFixed(2));
 
   return {
+    layerCount: effectiveLayers,
     rgba8Bytes,
     bc7Bytes,
     bc5Bytes,
     astc4x4Bytes,
+    astc6x6Bytes,
+    astc8x8Bytes,
     etc2RgbBytes,
     bc1Bytes,
+    rgba8MiB: toMiB(rgba8Bytes),
+    bc7MiB: toMiB(bc7Bytes),
+    astc4x4MiB: toMiB(astc4x4Bytes),
+    astc6x6MiB: toMiB(astc6x6Bytes),
+    astc8x8MiB: toMiB(astc8x8Bytes),
     targetDesktopBytes,
     targetMobileBytes,
     vramSavingRatio,
@@ -163,9 +289,11 @@ export function buildBasicDataFormatDescriptor({
   channelLayout = 'rgba_srgb',
   profile = 'uastc',
 }) {
+  const astcSpec = getAstcBlockSpec(vkFormat);
   const isBasisUndefined = vkFormat === KTX2_VK_FORMATS.VK_FORMAT_UNDEFINED;
-  const isRg8 = vkFormat === KTX2_VK_FORMATS.VK_FORMAT_R8G8_UNORM || channelLayout === 'normal_xy_linear';
-  const sampleCount = isBasisUndefined ? 1 : (isRg8 ? 2 : 4);
+  const isBlockCompressed = isBasisUndefined || Boolean(astcSpec);
+  const isRg8 = !isBlockCompressed && (vkFormat === KTX2_VK_FORMATS.VK_FORMAT_R8G8_UNORM || channelLayout === 'normal_xy_linear');
+  const sampleCount = isBlockCompressed ? 1 : (isRg8 ? 2 : 4);
   const descriptorBlockSize = 24 + sampleCount * 16;
   const totalSize = 4 + descriptorBlockSize;
 
@@ -179,11 +307,14 @@ export function buildBasicDataFormatDescriptor({
   view.setUint32(4, 0, true); // vendorId=0, descriptorType=0 (KHR_DF_KHR_DESCRIPTORTYPE_BASICFORMAT)
   view.setUint32(8, 2 | (descriptorBlockSize << 16), true); // versionNumber=2
 
-  const colorModel = isBasisUndefined
-    ? (profile === 'etc1s' ? 163 : 166) // 163=ETC1S, 166=UASTC
-    : 1; // 1=KHR_DF_MODEL_RGBSDA
-  const colorPrimaries = colorSpace === 'srgb' ? 1 : 0; // 1=BT709, 0=UNSPECIFIED
-  const transferFunction = colorSpace === 'srgb' ? 2 : 1; // 2=SRGB, 1=LINEAR
+  const colorModel = astcSpec
+    ? 162 // 162=KHR_DF_MODEL_ASTC
+    : (isBasisUndefined
+      ? (profile === 'etc1s' ? 163 : 166) // 163=ETC1S, 166=UASTC
+      : 1); // 1=KHR_DF_MODEL_RGBSDA
+  const effectiveSrgb = astcSpec ? astcSpec.srgb : (colorSpace === 'srgb');
+  const colorPrimaries = effectiveSrgb ? 1 : 0; // 1=BT709, 0=UNSPECIFIED
+  const transferFunction = effectiveSrgb ? 2 : 1; // 2=SRGB, 1=LINEAR
   const flags = 0;
   view.setUint32(
     12,
@@ -192,19 +323,22 @@ export function buildBasicDataFormatDescriptor({
   );
 
   // texelBlockDimension0..3（每个字段存储 dim - 1）
-  const blockDimMinusOne = isBasisUndefined ? 3 : 0;
-  view.setUint32(16, blockDimMinusOne | (blockDimMinusOne << 8), true);
+  const blockDimXMinusOne = astcSpec ? (astcSpec.blockWidth - 1) : (isBasisUndefined ? 3 : 0);
+  const blockDimYMinusOne = astcSpec ? (astcSpec.blockHeight - 1) : (isBasisUndefined ? 3 : 0);
+  view.setUint32(16, blockDimXMinusOne | (blockDimYMinusOne << 8), true);
 
   // bytesPlane0..3 与 bytesPlane4..7
-  const bytesPlane0 = isBasisUndefined ? (profile === 'etc1s' ? 0 : 16) : (isRg8 ? 2 : 4);
+  const bytesPlane0 = astcSpec
+    ? astcSpec.bytesPerBlock
+    : (isBasisUndefined ? (profile === 'etc1s' ? 0 : 16) : (isRg8 ? 2 : 4));
   view.setUint32(20, bytesPlane0, true);
   view.setUint32(24, 0, true);
 
   // Sample Descriptors (每项 16 字节)
-  if (isBasisUndefined) {
+  if (isBlockCompressed) {
     const sampleOffset = 28;
-    const bitLengthMinusOne = profile === 'etc1s' ? 63 : 127;
-    const channelType = profile === 'etc1s' ? 0 : 3; // 0=RGB, 3=RGBA
+    const bitLengthMinusOne = astcSpec ? 127 : (profile === 'etc1s' ? 63 : 127);
+    const channelType = astcSpec ? 0 : (profile === 'etc1s' ? 0 : 3); // ASTC=0(RGBA block), ETC1S=0, UASTC=3
     view.setUint32(sampleOffset, 0 | (bitLengthMinusOne << 16) | (channelType << 24), true);
     view.setUint32(sampleOffset + 4, 0, true);
     view.setUint32(sampleOffset + 8, 0, true);
@@ -326,13 +460,14 @@ export function encodeKtx2Container(options) {
   const {
     pixelWidth,
     pixelHeight,
+    layerCount = 0,
     levels,
     typeSize = 1,
     supercompressionScheme = KTX2_SUPERCOMPRESSION_SCHEMES.ZLIB,
     profile = 'uastc',
     channelLayout = 'rgba_srgb',
     colorSpace = channelLayout === 'rgba_srgb' ? 'srgb' : 'linear',
-    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.22',
+    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.31',
     extraMetadata = {},
     alreadyCompressed = false,
   } = options || {};
@@ -340,23 +475,29 @@ export function encodeKtx2Container(options) {
   if (!Number.isInteger(pixelWidth) || pixelWidth <= 0 || !Number.isInteger(pixelHeight) || pixelHeight <= 0) {
     throw new Error(`KTX2 纹理尺寸非法：${pixelWidth}x${pixelHeight}`);
   }
+  if (!Number.isInteger(layerCount) || layerCount < 0) {
+    throw new Error(`KTX2 数组层数 layerCount 非法：${layerCount}`);
+  }
   if (!Array.isArray(levels) || levels.length === 0) {
     throw new Error('KTX2 编码至少需要 1 级 Mip 数据');
   }
 
+  const effectiveLayerCount = Math.max(1, layerCount);
   const defaultVkFormat = channelLayout === 'normal_xy_linear'
     ? KTX2_VK_FORMATS.VK_FORMAT_R8G8_UNORM
     : (colorSpace === 'srgb'
       ? KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_SRGB
       : KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_UNORM);
   const vkFormat = options.vkFormat !== undefined ? options.vkFormat : defaultVkFormat;
+  const astcSpec = getAstcBlockSpec(vkFormat);
 
   const budget = estimateGpuMemoryBudget(pixelWidth, pixelHeight, levels.length, {
     profile,
     channelLayout,
+    layerCount: effectiveLayerCount,
   });
 
-  const kvdPayload = encodeKeyValueData({
+  const kvdBase = {
     KTXwriter: writer,
     ft_profile: profile,
     ft_channel_layout: channelLayout,
@@ -364,8 +505,19 @@ export function encodeKtx2Container(options) {
     ft_estimated_gpu_bytes_bc7: String(budget.bc7Bytes),
     ft_estimated_gpu_bytes_bc5: String(budget.bc5Bytes),
     ft_estimated_gpu_bytes_astc4x4: String(budget.astc4x4Bytes),
+    ft_estimated_gpu_bytes_astc6x6: String(budget.astc6x6Bytes),
+    ft_estimated_gpu_bytes_astc8x8: String(budget.astc8x8Bytes),
     ft_estimated_gpu_bytes_rgba8: String(budget.rgba8Bytes),
     ft_vram_saving_ratio: budget.vramSavingRatio.toFixed(4),
+  };
+  if (layerCount > 0) {
+    kvdBase.ft_layer_count = String(layerCount);
+  }
+  if (astcSpec) {
+    kvdBase.ft_astc_block_size = astcSpec.blockLabel;
+  }
+  const kvdPayload = encodeKeyValueData({
+    ...kvdBase,
     ...extraMetadata,
   });
 
@@ -376,9 +528,37 @@ export function encodeKtx2Container(options) {
     profile,
   });
 
-  // 逐级准备存储负载
-  const preparedLevels = levels.map((levelItem) => {
-    const rawBytes = toUint8Array(levelItem.data);
+  // 逐级准备存储负载（支持扁平 data 或按层传入 layers: Uint8Array[]，严守 KTX2 §3.11 逐层等长顺序拼接）
+  const preparedLevels = levels.map((levelItem, levelIndex) => {
+    let rawBytes;
+    if (Array.isArray(levelItem.layers)) {
+      if (levelItem.layers.length !== effectiveLayerCount) {
+        throw new Error(
+          `KTX2 Mip 第 ${levelIndex} 级 layers 数量不匹配：期望 ${effectiveLayerCount}，实际 ${levelItem.layers.length}`
+        );
+      }
+      const layerViews = levelItem.layers.map((layerBuf) => toUint8Array(layerBuf));
+      const stride = layerViews[0].byteLength;
+      for (let layerIndex = 1; layerIndex < layerViews.length; layerIndex += 1) {
+        if (layerViews[layerIndex].byteLength !== stride) {
+          throw new Error(
+            `KTX2 Mip 第 ${levelIndex} 级第 ${layerIndex} 层字节数不一致：期望 ${stride}，实际 ${layerViews[layerIndex].byteLength}`
+          );
+        }
+      }
+      rawBytes = new Uint8Array(stride * layerViews.length);
+      for (let layerIndex = 0; layerIndex < layerViews.length; layerIndex += 1) {
+        rawBytes.set(layerViews[layerIndex], layerIndex * stride);
+      }
+    } else {
+      rawBytes = toUint8Array(levelItem.data);
+      if (layerCount > 1 && rawBytes.byteLength % layerCount !== 0) {
+        throw new Error(
+          `KTX2 Mip 第 ${levelIndex} 级扁平数据长度 ${rawBytes.byteLength} 不能被 layerCount=${layerCount} 整除`
+        );
+      }
+    }
+
     const uncompressedByteLength = levelItem.uncompressedByteLength ?? rawBytes.byteLength;
     let storedBytes = rawBytes;
     if (!alreadyCompressed && supercompressionScheme === KTX2_SUPERCOMPRESSION_SCHEMES.ZLIB) {
@@ -424,7 +604,7 @@ export function encodeKtx2Container(options) {
   view.setUint32(20, pixelWidth, true);
   view.setUint32(24, pixelHeight, true);
   view.setUint32(28, 0, true); // pixelDepth
-  view.setUint32(32, 0, true); // layerCount
+  view.setUint32(32, layerCount, true); // layerCount（0=普通 2D，>0=Texture2DArray）
   view.setUint32(36, 1, true); // faceCount
   view.setUint32(40, levels.length, true); // levelCount
   view.setUint32(44, supercompressionScheme, true);
@@ -565,6 +745,20 @@ export function parseKtx2Container(inputBuffer, options = {}) {
       } else if (header.supercompressionScheme === KTX2_SUPERCOMPRESSION_SCHEMES.NONE) {
         levelInfo.uncompressedData = dataSlice;
       }
+      if (
+        header.layerCount > 1 &&
+        levelInfo.uncompressedData &&
+        levelInfo.uncompressedData.byteLength > 0 &&
+        levelInfo.uncompressedData.byteLength % header.layerCount === 0
+      ) {
+        const layerStride = levelInfo.uncompressedData.byteLength / header.layerCount;
+        const slicedLayers = new Array(header.layerCount);
+        for (let layerIndex = 0; layerIndex < header.layerCount; layerIndex += 1) {
+          const offset = layerIndex * layerStride;
+          slicedLayers[layerIndex] = levelInfo.uncompressedData.subarray(offset, offset + layerStride);
+        }
+        levelInfo.layers = slicedLayers;
+      }
     }
     levels.push(levelInfo);
   }
@@ -631,7 +825,7 @@ export function validateKtx2Buffer(inputBuffer, options = {}) {
     }
   }
 
-  // 校验 ZLIB 解压后长度与索引声明一致
+  // 校验 ZLIB 解压后长度与索引声明一致，且当 layerCount > 1 时各层字节等长可整除
   for (const level of levels) {
     if (
       header.supercompressionScheme === KTX2_SUPERCOMPRESSION_SCHEMES.ZLIB &&
@@ -642,6 +836,14 @@ export function validateKtx2Buffer(inputBuffer, options = {}) {
       errors.push(
         `Mip 第 ${level.levelIndex} 级解压长度不匹配：声明 ${level.uncompressedByteLength}，实际 ${level.uncompressedData.byteLength}`
       );
+    }
+    if (header.layerCount > 1) {
+      const targetLen = level.uncompressedData ? level.uncompressedData.byteLength : level.uncompressedByteLength;
+      if (targetLen <= 0 || targetLen % header.layerCount !== 0) {
+        errors.push(
+          `Mip 第 ${level.levelIndex} 级数组纹理负载长度 ${targetLen} 无法被 layerCount=${header.layerCount} 整除`
+        );
+      }
     }
   }
 
@@ -656,7 +858,13 @@ export function validateKtx2Buffer(inputBuffer, options = {}) {
     }
     if (
       keyValueData.ft_channel_layout &&
-      !['rgba_srgb', 'normal_xy_linear', 'orm_linear'].includes(keyValueData.ft_channel_layout)
+      ![
+        'rgba_srgb',
+        'normal_xy_linear',
+        'orm_linear',
+        'dual_normal_rg_ba_linear',
+        'ocean_array_rgba_linear',
+      ].includes(keyValueData.ft_channel_layout)
     ) {
       errors.push(`非法 ft_channel_layout 值：${keyValueData.ft_channel_layout}`);
     }
@@ -674,8 +882,10 @@ export function validateKtx2Buffer(inputBuffer, options = {}) {
     summary: {
       pixelWidth: header.pixelWidth,
       pixelHeight: header.pixelHeight,
+      layerCount: header.layerCount,
       levelCount: header.levelCount,
       vkFormat: header.vkFormat,
+      astcBlockSize: getAstcBlockSpec(header.vkFormat)?.blockLabel || keyValueData.ft_astc_block_size || null,
       supercompressionScheme: header.supercompressionScheme,
       rawByteLength: parsed.rawByteLength,
       profile: keyValueData.ft_profile || null,

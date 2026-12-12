@@ -20,6 +20,7 @@ import {
   KTX2_IDENTIFIER,
   KTX2_SUPERCOMPRESSION_SCHEMES,
   KTX2_VK_FORMATS,
+  calculateCompressedBlockLevelBytes,
   decodeNormalByteToComponent,
   decodePngBuffer,
   encodeKtx2Container,
@@ -28,6 +29,7 @@ import {
   encodeTangentNormalRgbToXy,
   estimateGpuMemoryBudget,
   generateMipChain,
+  getAstcBlockSpec,
   packOrmChannels,
   packRgbaPixelsToKtx2Buffer,
   packTexturesBatch,
@@ -347,4 +349,98 @@ test('5. ModuleSynchronizer 的 OFFLINE_ONLY_MODULE_NAMES 严格包含 ktx2-pipe
   } finally {
     rmSync(tempProjectRoot, { recursive: true, force: true });
   }
+});
+
+test('6. ASTC 4x4/6x6/8x8 格式常量、块尺寸查询与 2048² 完整 12 级 Mip 链显存换算精确对齐', () => {
+  assert.equal(KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK, 157);
+  assert.equal(KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK, 165);
+  assert.equal(KTX2_VK_FORMATS.VK_FORMAT_ASTC_8x8_UNORM_BLOCK, 171);
+
+  const spec6x6 = getAstcBlockSpec(KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
+  const spec8x8 = getAstcBlockSpec('8x8');
+  assert.equal(spec6x6.blockWidth, 6);
+  assert.equal(spec6x6.blockHeight, 6);
+  assert.equal(spec6x6.bytesPerBlock, 16);
+  assert.equal(spec8x8.blockWidth, 8);
+  assert.equal(spec8x8.bpp, 2.0);
+
+  // 2048x2048 完整 12 级 Mip 链显存换算：BC7/ASTC 4x4 = 5.33 MiB，ASTC 6x6 ≈ 2.38 MiB，ASTC 8x8 ≈ 1.33 MiB
+  const budget2k = estimateGpuMemoryBudget(2048, 2048, 12);
+  assert.equal(budget2k.bc7MiB, 5.33);
+  assert.equal(budget2k.astc4x4MiB, 5.33);
+  assert.ok(budget2k.astc6x6MiB >= 2.37 && budget2k.astc6x6MiB <= 2.39, `ASTC 6x6 2K 应约 2.38 MiB，实际 ${budget2k.astc6x6MiB}`);
+  assert.equal(budget2k.astc8x8MiB, 1.33);
+
+  // 单级块计算与 64 层数组乘算校验
+  const single128Astc6 = calculateCompressedBlockLevelBytes(128, 128, 6, 6, 16, 1);
+  const array64Astc6 = calculateCompressedBlockLevelBytes(128, 128, 6, 6, 16, 64);
+  assert.equal(array64Astc6, single128Astc6 * 64);
+});
+
+test('7. Ktx2ContainerCodec 支持 layerCount=64 Texture2DArray（ASTC 6x6 64 帧海面容器）无损往返与校验', () => {
+  const layerCount = 64;
+  const mip0Width = 12;
+  const mip0Height = 12;
+  const mip0LayerBytes = calculateCompressedBlockLevelBytes(mip0Width, mip0Height, 6, 6, 16, 1);
+  const mip1LayerBytes = calculateCompressedBlockLevelBytes(6, 6, 6, 6, 16, 1);
+
+  const mip0Layers = [];
+  const mip1Layers = [];
+  for (let layerIndex = 0; layerIndex < layerCount; layerIndex += 1) {
+    const l0 = new Uint8Array(mip0LayerBytes);
+    l0.fill((layerIndex * 3 + 7) & 0xff);
+    l0[0] = layerIndex;
+    mip0Layers.push(l0);
+
+    const l1 = new Uint8Array(mip1LayerBytes);
+    l1.fill((layerIndex * 5 + 11) & 0xff);
+    l1[0] = layerIndex;
+    mip1Layers.push(l1);
+  }
+
+  const encoded = encodeKtx2Container({
+    pixelWidth: mip0Width,
+    pixelHeight: mip0Height,
+    layerCount,
+    levels: [{ layers: mip0Layers }, { layers: mip1Layers }],
+    vkFormat: KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK,
+    supercompressionScheme: KTX2_SUPERCOMPRESSION_SCHEMES.ZLIB,
+    profile: 'uastc',
+    channelLayout: 'ocean_array_rgba_linear',
+    colorSpace: 'linear',
+    extraMetadata: { ft_ocean_frame_count: '64' },
+  });
+
+  const parsed = parseKtx2Container(encoded, { decompressLevels: true });
+  assert.equal(parsed.header.layerCount, 64);
+  assert.equal(parsed.header.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK);
+  assert.equal(parsed.dfd.colorModel, 162); // KHR_DF_MODEL_ASTC
+  assert.equal(parsed.keyValueData.ft_layer_count, '64');
+  assert.equal(parsed.keyValueData.ft_astc_block_size, '6x6');
+  assert.equal(parsed.keyValueData.ft_ocean_frame_count, '64');
+  assert.equal(parsed.levels.length, 2);
+  assert.equal(parsed.levels[0].layers.length, 64);
+  assert.equal(parsed.levels[1].layers.length, 64);
+  assert.equal(parsed.levels[0].layers[0][0], 0);
+  assert.equal(parsed.levels[0].layers[31][0], 31);
+  assert.equal(parsed.levels[0].layers[63][0], 63);
+  assert.equal(parsed.levels[1].layers[63][0], 63);
+
+  const report = validateKtx2Buffer(encoded, { requireFtMetadata: true });
+  assert.equal(report.valid, true, `校验失败：${report.errors.join('; ')}`);
+  assert.equal(report.summary.layerCount, 64);
+  assert.equal(report.summary.astcBlockSize, '6x6');
+
+  // 异常拦截：layers 数量不匹配 layerCount 时必须抛错
+  assert.throws(
+    () =>
+      encodeKtx2Container({
+        pixelWidth: mip0Width,
+        pixelHeight: mip0Height,
+        layerCount: 64,
+        levels: [{ layers: mip0Layers.slice(0, 10) }],
+        vkFormat: KTX2_VK_FORMATS.VK_FORMAT_ASTC_6x6_UNORM_BLOCK,
+      }),
+    /layers 数量不匹配/
+  );
 });

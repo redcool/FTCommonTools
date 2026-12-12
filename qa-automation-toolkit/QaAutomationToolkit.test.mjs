@@ -14,13 +14,16 @@ import {
   scanRuntimeSourceText,
 } from './ComplianceGateScanner.js';
 import {
+  MAX_PASS_TEXTURE_UNITS,
   analyzeMemoryGrowthSeries,
+  assertPassTextureUnitsBudget,
   buildBrowserProbeInjectionScript,
   createStandardQaProbe,
   normalizeFtProfilerSnapshot,
   normalizeProbeMetrics,
 } from './QaProbeProtocol.js';
 import {
+  auditJsOfflineWgslReferences,
   auditJsOfflineWorkerReferences,
   auditReleaseBundle,
   auditWorkerScriptBareSpecifiers,
@@ -734,5 +737,135 @@ test('ReleaseBundleAuditor audits offline Worker URL existence and blocks bare s
   } finally {
     fs.rmSync(cleanWorkerBundle, { recursive: true, force: true });
     fs.rmSync(badWorkerBundle, { recursive: true, force: true });
+  }
+});
+
+test('ComplianceGateScanner blocks commercial .ktx2 leaks and runtime refs/PowerXXX references without false positives on manifests or comments', () => {
+  const repoDir = createTemporaryGitRepo('ft-qa-ktx2-power-');
+  try {
+    fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, 'assets', 'textures'), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, '.gitignore'), '.trash/\ntmp/\nassets/models/synty/\n*.unitypackage\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'index.html'), '<!doctype html><script type="module" src="./src/ok.js"></script>', 'utf8');
+
+    // 正向安全：纯文本清单 .json/.md 与含 PowerGrass 字样的普通设计注释/合规类名必须 0 误报
+    fs.writeFileSync(path.join(repoDir, 'assets', 'textures', 'ktx2-manifest.json'), '{"textures":[]}\n', 'utf8');
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'ok.js'),
+      '// 借鉴 PowerGrass 草浪与 PowerPost SimpleBloom 思路（仅离线参考，零外部依赖）\nexport class PowerWaterAdapter { static ready = true; }\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+    const cleanReport = runComplianceGateScan({ repositoryRoot: repoDir });
+    assert.equal(cleanReport.passed, true);
+    assert.equal(cleanReport.errorCount, 0);
+
+    // 反向拦截：商业 .ktx2 二进制与运行期 refs/PowerXXX / PowerPBS 硬路径引用必须报 ERROR
+    fs.writeFileSync(path.join(repoDir, 'assets', 'textures', 'ocean_64f.ktx2'), Buffer.from([0xab, 0x4b, 0x54, 0x58]));
+    fs.writeFileSync(
+      path.join(repoDir, 'src', 'bad-ref.js'),
+      'import { lit } from "../../refs/PowerXXX/PowerPBS/lit.js";\nexport const x = lit;\n',
+      'utf8'
+    );
+    execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+    const badReport = runComplianceGateScan({ repositoryRoot: repoDir });
+    assert.equal(badReport.passed, false);
+    const cats = new Set(badReport.violations.map((v) => v.category));
+    assert.equal(cats.has('commercial-asset-leak'), true);
+    assert.equal(cats.has('refs-powerxxx-contamination'), true);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('QaProbeProtocol supports per-pass passTextureUnits (max <= 16 assertion), postProcess, and sdfText zero-GC extension fields', () => {
+  assert.equal(MAX_PASS_TEXTURE_UNITS, 16);
+
+  const okBudget = assertPassTextureUnitsBudget({ forward: 15, water: 8, box: 6, post: 5 });
+  assert.equal(okBudget.passed, true);
+  assert.equal(okBudget.maxUsedUnits, 15);
+  assert.equal(okBudget.exceededPasses.length, 0);
+
+  const badBudget = assertPassTextureUnitsBudget({ forward: 17, water: 8, box: 6, post: 18 });
+  assert.equal(badBudget.passed, false);
+  assert.equal(badBudget.maxUsedUnits, 18);
+  assert.equal(badBudget.exceededPasses.length, 2);
+
+  const snapshot = {
+    schemaVersion: '2.1.0',
+    backend: 'webgl2',
+    qualityPreset: 'high',
+    drsScale: 0.75,
+    fps: 60,
+    drawCalls: 88,
+    triangles: 42000,
+    gpuMemory: { geometries: 22, textures: 15 },
+    passTextureUnits: { forward: 15, water: 6, box: 4, post: 5 },
+    postProcess: { rtRebuildCount: 0, drsUvClampActive: true, bloomLevels: 4, gtaoActive: true },
+    sdfText: { atlasBytes: 262144, activeGlyphCount: 96, lruEvictions: 0, drawCalls: 1 },
+  };
+  const normalized = normalizeProbeMetrics(snapshot);
+  assert.deepEqual(normalized.profiler.passTextureUnits, { forward: 15, water: 6, box: 4, post: 5 });
+  assert.equal(normalized.profiler.postProcess.rtRebuildCount, 0);
+  assert.equal(normalized.profiler.postProcess.drsUvClampActive, true);
+  assert.equal(normalized.profiler.postProcess.bloomLevels, 4);
+  assert.equal(normalized.profiler.postProcess.gtaoActive, true);
+  assert.equal(normalized.profiler.sdfText.atlasBytes, 262144);
+  assert.equal(normalized.profiler.sdfText.drawCalls, 1);
+
+  // 浏览器注入脚本透传 passTextureUnits / postProcess / sdfText
+  const mockWin = {
+    addEventListener() {},
+    requestAnimationFrame() {},
+    __ftProfiler: { getSnapshot: () => snapshot },
+  };
+  const fn = new Function('window', 'document', buildBrowserProbeInjectionScript());
+  fn(mockWin, { addEventListener() {} });
+  const browserMetrics = mockWin.__FT_QA_PROBE__.getMetrics();
+  assert.deepEqual(browserMetrics.profiler.passTextureUnits, { forward: 15, water: 6, box: 4, post: 5 });
+  assert.equal(browserMetrics.profiler.sdfText.activeGlyphCount, 96);
+});
+
+test('ReleaseBundleAuditor audits standalone .wgsl relative URLs and blocks missing offline WGSL shaders (404 prevention)', () => {
+  const cleanWgslBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-wgsl-ok-'));
+  const brokenWgslBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-wgsl-bad-'));
+  try {
+    // 1. 正常离线包：独立 .wgsl 文件存在 -> PASS
+    fs.mkdirSync(path.join(cleanWgslBundle, 'src', 'shaders'), { recursive: true });
+    fs.writeFileSync(path.join(cleanWgslBundle, 'index.html'), '<!doctype html><script type="module" src="./src/sspr.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanWgslBundle, 'src', 'sspr.js'),
+      "const wgslUrl = new URL('./shaders/sspr.wgsl', import.meta.url);\nexport { wgslUrl };\n",
+      'utf8'
+    );
+    fs.writeFileSync(path.join(cleanWgslBundle, 'src', 'shaders', 'sspr.wgsl'), '@compute fn main() {}\n', 'utf8');
+
+    const okRef = auditJsOfflineWgslReferences(
+      cleanWgslBundle,
+      'src/sspr.js',
+      fs.readFileSync(path.join(cleanWgslBundle, 'src', 'sspr.js'), 'utf8')
+    );
+    assert.equal(okRef.checkedWgslReferences, 1);
+    assert.equal(okRef.missingWgslReferences.length, 0);
+    const okReport = auditReleaseBundle({ bundleDirectory: cleanWgslBundle, targetPlatform: 'tauri' });
+    assert.equal(okReport.passed, true);
+
+    // 2. 缺失 .wgsl -> ERROR broken-offline-wgsl-reference 阻断发版
+    fs.mkdirSync(path.join(brokenWgslBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(brokenWgslBundle, 'index.html'), '<!doctype html><script type="module" src="./src/sdf.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(brokenWgslBundle, 'src', 'sdf.js'),
+      "export async function load() { return fetch('./shaders/missing-sdf.wgsl'); }\n",
+      'utf8'
+    );
+    const badReport = auditReleaseBundle({ bundleDirectory: brokenWgslBundle, targetPlatform: 'web' });
+    assert.equal(badReport.passed, false);
+    assert.equal(
+      badReport.issues.some((item) => item.severity === 'ERROR' && item.category === 'broken-offline-wgsl-reference'),
+      true
+    );
+  } finally {
+    fs.rmSync(cleanWgslBundle, { recursive: true, force: true });
+    fs.rmSync(brokenWgslBundle, { recursive: true, force: true });
   }
 });
