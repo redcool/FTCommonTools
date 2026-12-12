@@ -18,6 +18,7 @@
 | `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
 | `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙器（`layerCount=64`）：主路径无头 Blender 5.2+ Ocean Modifier（JONSWAP 谱两相时间闭环）+ 零依赖纯 JS 周期 JONSWAP 频谱回退；`RG=normalXY / B=height / A=foam`，逐层独立 2D Mip 重归一化（零跨帧串扰），支持 `--skip-existing` |
 | `LutAndMatcapGenerator.js` / `generate-lut-matcap.mjs` | Phase I 双舞台 ColorGrading Strip LUT（`256×16` 无 Mip 4 套废土色板）与低饱和废土 MatCap（`64×64` 3 套质感球）离线生成器 |
+| `generate-vfx-textures.mjs` | Phase J-1 PowerVFX 4 套废土噪点/序列图离线生成与原生 `toktx`/`astcenc` 压缩 CLI（无缝 Perlin-Worley 消融、`4×4` 硝烟 Flipbook、`VFX-DEFLECT-0` 柔边火花、奥森 `BoxScan` 六边形脉冲环 + `--no-commercial` 兜底规格） |
 | `index.js` | 统一 ESM 导出入口 |
 | `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / ASTC 块级常量 / `layerCount=64` 容器与隔离门禁单元测试 |
 | `tests/TerrainSplatPacker.test.mjs` | Phase F1 地形套图 ORM/权重硬门禁、双档显存预算与跨仓兼容单元测试 |

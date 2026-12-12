@@ -36,6 +36,13 @@ import {
 } from '../index.js';
 import { runBakeOceanCli } from '../bake-ocean-sequence.mjs';
 import { runGenerateLutMatcapCli } from '../generate-lut-matcap.mjs';
+import {
+  generateDissolveRustNoiseRgba,
+  generateScanHexRingRgba,
+  generateSmokeFlipbook4x4Rgba,
+  generateSparkRadialMaskRgba,
+  runGenerateVfxCli,
+} from '../generate-vfx-textures.mjs';
 import { runPackKtx2Cli } from '../pack-ktx2.mjs';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -590,6 +597,56 @@ test('Phase I — 原生 toktx（BasisU UASTC/ETC1S）与原生 astcenc（ASTC 6
         assert.equal(hdrDual.vkFormat, KTX2_VK_FORMATS.VK_FORMAT_ASTC_4x4_UNORM_BLOCK);
       }
     }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Phase J-1 — PowerVFX 4 套废土噪点/序列图生成（无缝消融、柔边零方块、4×4 Flipbook、六边形扫描）、--skip-existing 与零盘符 manifest', async () => {
+  // 1. 像素级质量边界断言
+  const dissolve = generateDissolveRustNoiseRgba(64);
+  let minR = 255;
+  let maxR = 0;
+  for (let i = 0; i < 64 * 64; i += 1) {
+    const r = dissolve.rgba[i * 4];
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+  }
+  assert.equal(minR, 0, '消融噪点 R 通道应覆盖全量程起点 0');
+  assert.equal(maxR, 255, '消融噪点 R 通道应覆盖全量程终点 255');
+
+  const spark = generateSparkRadialMaskRgba(64);
+  // 四角与边缘必须严格透明（0），杜绝方块粒子硬边
+  assert.equal(spark.rgba[3], 0, 'spark 左上角必须严格 alpha=0');
+  assert.equal(spark.rgba[(64 * 64 - 1) * 4 + 3], 0, 'spark 右下角必须严格 alpha=0');
+  assert.ok(spark.rgba[(32 * 64 + 32) * 4 + 3] > 200, 'spark 中心核应高亮不透明');
+
+  const scan = generateScanHexRingRgba(64);
+  assert.equal(scan.rgba[3], 0, 'scan 四角必须严格 alpha=0');
+
+  const smoke = generateSmokeFlipbook4x4Rgba(128);
+  assert.equal(smoke.frameCount, 16);
+  assert.equal(smoke.rgba[3], 0, 'smoke Flipbook 首格边角必须严格 alpha=0 防跨格渗色');
+
+  // 2. CLI 双跑 --skip-existing 与零盘符 manifest 验证（纯 JS 回退模式保证任意环境高速确定性通过）
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ft-phasej1-vfx-'));
+  try {
+    const code1 = await runGenerateVfxCli(['--output', tempDir, '--fallback-js']);
+    assert.equal(code1, 0);
+
+    const manifestPath = path.join(tempDir, 'vfx-textures-manifest.json');
+    const manifestRaw = await readFile(manifestPath, 'utf8');
+    assert.equal(/[A-Za-z]:\\/.test(manifestRaw), false, 'vfx-textures-manifest.json 不得含盘符');
+    const manifest1 = JSON.parse(manifestRaw);
+    assert.equal(manifest1.summary.totalTextures, 4);
+    assert.equal(manifest1.summary.packedCount, 4);
+    assert.equal(manifest1.noCommercialFallbackSupported, true);
+    assert.equal(manifest1.entries.every((e) => Boolean(e.proceduralFallback)), true);
+
+    const code2 = await runGenerateVfxCli(['--output', tempDir, '--fallback-js', '--skip-existing']);
+    assert.equal(code2, 0);
+    const manifest2 = JSON.parse(await readFile(manifestPath, 'utf8'));
+    assert.equal(manifest2.summary.skippedCount, 4);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

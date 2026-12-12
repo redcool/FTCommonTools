@@ -98,3 +98,12 @@ export {
   packColorGradingLutToKtx2Buffer,
   packWastelandMatcapToKtx2Buffer,
 } from './LutAndMatcapGenerator.js';
+
+export {
+  VFX_TEXTURE_SPECS,
+  generateDissolveRustNoiseRgba,
+  generateScanHexRingRgba,
+  generateSmokeFlipbook4x4Rgba,
+  generateSparkRadialMaskRgba,
+  generateVfxKtx2Suite,
+} from './generate-vfx-textures.mjs';
