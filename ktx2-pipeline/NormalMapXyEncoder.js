@@ -483,3 +483,341 @@ export function generateMipChain(rgbaPixels, width, height, options = {}) {
 
   return levels;
 }
+
+/**
+ * RG+BA 双法线（主法线 RG + 细节法线 BA）唯一允许的硬件/回退目标格式白名单。
+ * 强锁 ASTC 4×4 / BC7 / RGBA8；严禁 BC5（仅双通道，会直接丢失 BA 细节法线）与 ASTC 6×6/8×8（跨通道块串扰破坏双法线正交性）。
+ */
+export const DUAL_NORMAL_ALLOWED_TARGETS = Object.freeze([
+  '4x4',
+  'astc4x4',
+  'astc-4x4',
+  'astc-4x4-rgba',
+  'bc7',
+  'bc7-rgba',
+  'rgba8',
+  'rgba8-unorm',
+  'uastc',
+]);
+
+export const DUAL_NORMAL_FORBIDDEN_TARGETS = Object.freeze([
+  'bc5',
+  'bc5-rg',
+  'astc8x8',
+  'astc-8x8',
+  'astc-8x8-rgba',
+  '8x8',
+  'astc6x6',
+  'astc-6x6',
+  'astc-6x6-rgba',
+  '6x6',
+  'etc1s',
+]);
+
+/**
+ * 强校验 RG+BA 双法线目标编码格式：仅允许 ASTC 4×4 / BC7 / RGBA8，遇到 BC5 / ASTC 8×8 / ASTC 6×6 / ETC1S 立即抛错拒绝。
+ * @param {string | null | undefined} targetFormat - 目标格式或 ASTC 块规格（如 'astc4x4'、'bc7'、'4x4'、'bc5'、'8x8'）。
+ * @returns {string} 归一化后的合法目标标识。
+ */
+export function assertDualNormalTargetFormat(targetFormat) {
+  if (targetFormat === null || targetFormat === undefined || targetFormat === '') {
+    return 'astc-4x4-rgba';
+  }
+  const normalized = String(targetFormat)
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '')
+    .replace(/×/g, 'x');
+
+  const compactMatch = normalized.replace(/-/g, '');
+  if (
+    compactMatch.includes('bc5') ||
+    compactMatch.includes('8x8') ||
+    compactMatch.includes('6x6') ||
+    compactMatch.includes('etc1s')
+  ) {
+    throw new Error(
+      `RG+BA 双法线严禁使用 ${targetFormat}（BC5 会丢弃 BA 通道，ASTC 6x6/8x8 与 ETC1S 会引入跨通道块串扰）；仅允许 ASTC 4x4 / BC7 / RGBA8`
+    );
+  }
+  if (!DUAL_NORMAL_ALLOWED_TARGETS.includes(normalized) && !DUAL_NORMAL_ALLOWED_TARGETS.includes(compactMatch)) {
+    throw new Error(
+      `RG+BA 双法线不支持的目标格式：${targetFormat}（仅允许 ASTC 4x4 / BC7 / RGBA8）`
+    );
+  }
+  return normalized;
+}
+
+/**
+ * 计算单对法线通道（RG 或 BA）的往返 Z 重建误差统计。
+ * @param {Uint8Array | Uint8ClampedArray} sourcePixels - 源法线像素（RGB8 或 RGBA8）。
+ * @param {number} sourceChannels - 源通道数（3 或 4）。
+ * @param {Uint8Array} dualRgba - 打包后的 RG+BA 四通道缓冲。
+ * @param {number} width - 纹理宽度。
+ * @param {number} height - 纹理高度。
+ * @param {0 | 2} pairOffset - 0 表示读取 RG（主法线），2 表示读取 BA（细节法线）。
+ * @returns {{
+ *   maxError: number,
+ *   interiorMaxError: number,
+ *   meanError: number,
+ *   rmsError: number,
+ *   grazingPixelCount: number,
+ *   passed: boolean
+ * }} 往返重构误差指标。
+ */
+function measureNormalPairRoundTrip(sourcePixels, sourceChannels, dualRgba, width, height, pairOffset) {
+  const pixelCount = width * height;
+  let maxError = 0;
+  let interiorMaxError = 0;
+  let sumError = 0;
+  let sumSquaredError = 0;
+  let grazingPixelCount = 0;
+
+  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
+    const srcOffset = pixelIndex * sourceChannels;
+    const [unitX, unitY, unitZ] = normalizeTangentNormalVector(
+      decodeNormalByteToComponent(sourcePixels[srcOffset]),
+      decodeNormalByteToComponent(sourcePixels[srcOffset + 1]),
+      decodeNormalByteToComponent(sourcePixels[srcOffset + 2])
+    );
+
+    const dualOffset = pixelIndex * 4 + pairOffset;
+    const decodedX = decodeNormalByteToComponent(dualRgba[dualOffset]);
+    const decodedY = decodeNormalByteToComponent(dualRgba[dualOffset + 1]);
+    const decodedZ = reconstructNormalZ(decodedX, decodedY);
+
+    const error = Math.hypot(decodedX - unitX, decodedY - unitY, decodedZ - unitZ);
+    if (error > maxError) {
+      maxError = error;
+    }
+    if (unitZ >= 0.6) {
+      if (error > interiorMaxError) {
+        interiorMaxError = error;
+      }
+    } else {
+      grazingPixelCount += 1;
+    }
+    sumError += error;
+    sumSquaredError += error * error;
+  }
+
+  const rmsError = Math.sqrt(sumSquaredError / pixelCount);
+  return {
+    maxError: Number(maxError.toFixed(6)),
+    interiorMaxError: Number(interiorMaxError.toFixed(6)),
+    meanError: Number((sumError / pixelCount).toFixed(6)),
+    rmsError: Number(rmsError.toFixed(6)),
+    grazingPixelCount,
+    passed: rmsError < 0.01 && interiorMaxError < 0.01,
+  };
+}
+
+/**
+ * 将主法线（切线空间 RGB/RGBA8）与细节法线（切线空间 RGB/RGBA8）独立编码打包进单张四通道线性缓冲：
+ *   - R = mainNormal.x，G = mainNormal.y
+ *   - B = detailNormal.x，A = detailNormal.y
+ *   - 运行期分别按 z = sqrt(max(0, 1 - x^2 - y^2)) 重建主法线与细节法线 Z 分量，严格零串扰。
+ * @param {Uint8Array | Uint8ClampedArray} mainNormalPixels - 主法线像素。
+ * @param {Uint8Array | Uint8ClampedArray} detailNormalPixels - 细节法线像素。
+ * @param {number} width - 纹理宽度。
+ * @param {number} height - 纹理高度。
+ * @param {object} [options] - 可选参数。
+ * @param {number} [options.sourceChannels=4] - 源像素通道数（3 或 4）。
+ * @param {string} [options.targetFormat='astc-4x4-rgba'] - 目标编码格式（强检拒绝 BC5 / ASTC 8x8）。
+ * @returns {{
+ *   width: number,
+ *   height: number,
+ *   dualRgba: Uint8Array,
+ *   channelLayout: 'dual_normal_rgba_linear',
+ *   colorSpace: 'linear',
+ *   targetFormat: string,
+ *   mainRoundTrip: object,
+ *   detailRoundTrip: object,
+ *   passedPrecisionThreshold: boolean
+ * }} 双法线打包结果与双通道独立误差报告。
+ */
+export function packDualNormalRgBa(mainNormalPixels, detailNormalPixels, width, height, options = {}) {
+  const sourceChannels = options.sourceChannels === 3 ? 3 : 4;
+  assertValidPixelBuffer(mainNormalPixels, width, height, sourceChannels);
+  assertValidPixelBuffer(detailNormalPixels, width, height, sourceChannels);
+  const validatedTarget = assertDualNormalTargetFormat(options.targetFormat ?? options.astcBlock ?? 'astc-4x4-rgba');
+
+  const pixelCount = width * height;
+  const dualRgba = new Uint8Array(pixelCount * 4);
+
+  for (let pixelIndex = 0; pixelIndex < pixelCount; pixelIndex += 1) {
+    const srcOffset = pixelIndex * sourceChannels;
+    const [mainX, mainY] = normalizeTangentNormalVector(
+      decodeNormalByteToComponent(mainNormalPixels[srcOffset]),
+      decodeNormalByteToComponent(mainNormalPixels[srcOffset + 1]),
+      decodeNormalByteToComponent(mainNormalPixels[srcOffset + 2])
+    );
+    const [detailX, detailY] = normalizeTangentNormalVector(
+      decodeNormalByteToComponent(detailNormalPixels[srcOffset]),
+      decodeNormalByteToComponent(detailNormalPixels[srcOffset + 1]),
+      decodeNormalByteToComponent(detailNormalPixels[srcOffset + 2])
+    );
+
+    const dstOffset = pixelIndex * 4;
+    dualRgba[dstOffset] = encodeNormalComponentToByte(mainX);
+    dualRgba[dstOffset + 1] = encodeNormalComponentToByte(mainY);
+    dualRgba[dstOffset + 2] = encodeNormalComponentToByte(detailX);
+    dualRgba[dstOffset + 3] = encodeNormalComponentToByte(detailY);
+  }
+
+  const mainRoundTrip = measureNormalPairRoundTrip(mainNormalPixels, sourceChannels, dualRgba, width, height, 0);
+  const detailRoundTrip = measureNormalPairRoundTrip(detailNormalPixels, sourceChannels, dualRgba, width, height, 2);
+
+  return {
+    width,
+    height,
+    dualRgba,
+    channelLayout: 'dual_normal_rgba_linear',
+    colorSpace: 'linear',
+    targetFormat: validatedTarget,
+    mainRoundTrip,
+    detailRoundTrip,
+    passedPrecisionThreshold: mainRoundTrip.passed && detailRoundTrip.passed,
+  };
+}
+
+/**
+ * 独立验证源主法线与细节法线同打包后 RG+BA 缓冲的往返 Z 重建精度。
+ * @param {Uint8Array | Uint8ClampedArray} mainNormalRgba - 源主法线 RGBA8。
+ * @param {Uint8Array | Uint8ClampedArray} detailNormalRgba - 源细节法线 RGBA8。
+ * @param {Uint8Array | Uint8ClampedArray} dualRgba - 打包后的 RG+BA 四通道缓冲。
+ * @param {number} width - 纹理宽度。
+ * @param {number} height - 纹理高度。
+ * @returns {{ main: object, detail: object, passed: boolean }} 双通道往返精度报告。
+ */
+export function verifyDualNormalRgBaRoundTrip(mainNormalRgba, detailNormalRgba, dualRgba, width, height) {
+  assertValidPixelBuffer(mainNormalRgba, width, height, 4);
+  assertValidPixelBuffer(detailNormalRgba, width, height, 4);
+  assertValidPixelBuffer(dualRgba, width, height, 4);
+  const main = measureNormalPairRoundTrip(mainNormalRgba, 4, dualRgba, width, height, 0);
+  const detail = measureNormalPairRoundTrip(detailNormalRgba, 4, dualRgba, width, height, 2);
+  return {
+    main,
+    detail,
+    passed: main.passed && detail.passed,
+  };
+}
+
+/**
+ * 对 RG+BA 双法线执行单级 2×2 Box 降采样：
+ * 严禁直接做 RGBA 线性平均！必须将 RG（主法线）与 BA（细节法线）分别反解码为两个独立的 3D 单位向量，
+ * 在 3D 空间各自 2×2 求和并重新单位归一化，再重新编码回 RG 与 BA。
+ * @param {Uint8Array} previousDualRgba - 上一级 RG+BA 双法线缓冲。
+ * @param {number} previousWidth - 上一级宽度。
+ * @param {number} previousHeight - 上一级高度。
+ * @returns {{ width: number, height: number, rgba: Uint8Array }} 下一级双法线 Mip。
+ */
+function downsampleOneDualNormalMipLevel(previousDualRgba, previousWidth, previousHeight) {
+  const nextWidth = Math.max(1, previousWidth >> 1);
+  const nextHeight = Math.max(1, previousHeight >> 1);
+  const nextRgba = new Uint8Array(nextWidth * nextHeight * 4);
+
+  for (let y = 0; y < nextHeight; y += 1) {
+    const sourceY0 = Math.min(previousHeight - 1, y * 2);
+    const sourceY1 = Math.min(previousHeight - 1, y * 2 + 1);
+
+    for (let x = 0; x < nextWidth; x += 1) {
+      const sourceX0 = Math.min(previousWidth - 1, x * 2);
+      const sourceX1 = Math.min(previousWidth - 1, x * 2 + 1);
+
+      const sampleOffsets = [
+        (sourceY0 * previousWidth + sourceX0) * 4,
+        (sourceY0 * previousWidth + sourceX1) * 4,
+        (sourceY1 * previousWidth + sourceX0) * 4,
+        (sourceY1 * previousWidth + sourceX1) * 4,
+      ];
+
+      let mainSumX = 0;
+      let mainSumY = 0;
+      let mainSumZ = 0;
+      let detailSumX = 0;
+      let detailSumY = 0;
+      let detailSumZ = 0;
+
+      for (let i = 0; i < 4; i += 1) {
+        const offset = sampleOffsets[i];
+        const mnx = decodeNormalByteToComponent(previousDualRgba[offset]);
+        const mny = decodeNormalByteToComponent(previousDualRgba[offset + 1]);
+        const mnz = reconstructNormalZ(mnx, mny);
+        mainSumX += mnx;
+        mainSumY += mny;
+        mainSumZ += mnz;
+
+        const dnx = decodeNormalByteToComponent(previousDualRgba[offset + 2]);
+        const dny = decodeNormalByteToComponent(previousDualRgba[offset + 3]);
+        const dnz = reconstructNormalZ(dnx, dny);
+        detailSumX += dnx;
+        detailSumY += dny;
+        detailSumZ += dnz;
+      }
+
+      const [unitMainX, unitMainY] = normalizeTangentNormalVector(mainSumX, mainSumY, mainSumZ);
+      const [unitDetailX, unitDetailY] = normalizeTangentNormalVector(detailSumX, detailSumY, detailSumZ);
+
+      const dstOffset = (y * nextWidth + x) * 4;
+      nextRgba[dstOffset] = encodeNormalComponentToByte(unitMainX);
+      nextRgba[dstOffset + 1] = encodeNormalComponentToByte(unitMainY);
+      nextRgba[dstOffset + 2] = encodeNormalComponentToByte(unitDetailX);
+      nextRgba[dstOffset + 3] = encodeNormalComponentToByte(unitDetailY);
+    }
+  }
+
+  return { width: nextWidth, height: nextHeight, rgba: nextRgba };
+}
+
+/**
+ * 为 RG+BA 双法线生成完整 3D 重归一化 Mip 链（每级分别对 RG 与 BA 执行 3D 向量重建 -> 2×2 均值 -> 单位归一化）。
+ * @param {Uint8Array | Uint8ClampedArray} dualOrMainNormalRgba - 已打包的 RG+BA 缓冲，或当传入 options.detailNormalRgba 时作为主法线。
+ * @param {number} width - 纹理宽度。
+ * @param {number} height - 纹理高度。
+ * @param {object} [options] - 选项。
+ * @param {Uint8Array | Uint8ClampedArray | null} [options.detailNormalRgba=null] - 可选细节法线输入（传入时先自动执行 packDualNormalRgBa）。
+ * @param {number | null} [options.maxLevels=null] - 可选最大 Mip 级数限制。
+ * @param {string} [options.targetFormat='astc-4x4-rgba'] - 目标格式校验（强检拒绝 BC5 / ASTC 8x8）。
+ * @returns {Array<{ levelIndex: number, width: number, height: number, rgba: Uint8Array }>} 双法线 3D 重归一化 Mip 链。
+ */
+export function generateDualNormalMipChain(dualOrMainNormalRgba, width, height, options = {}) {
+  assertDualNormalTargetFormat(options.targetFormat ?? options.astcBlock ?? 'astc-4x4-rgba');
+  let level0Rgba;
+  if (options.detailNormalRgba) {
+    const packed = packDualNormalRgBa(dualOrMainNormalRgba, options.detailNormalRgba, width, height, options);
+    level0Rgba = packed.dualRgba;
+  } else {
+    assertValidPixelBuffer(dualOrMainNormalRgba, width, height, 4);
+    level0Rgba = new Uint8Array(
+      dualOrMainNormalRgba.buffer,
+      dualOrMainNormalRgba.byteOffset,
+      width * height * 4
+    ).slice();
+  }
+
+  const fullLevelCount = computeFullMipLevelCount(width, height);
+  const targetLevelCount = options.maxLevels
+    ? Math.max(1, Math.min(fullLevelCount, options.maxLevels))
+    : fullLevelCount;
+
+  const levels = [
+    {
+      levelIndex: 0,
+      width,
+      height,
+      rgba: level0Rgba,
+    },
+  ];
+
+  for (let levelIndex = 1; levelIndex < targetLevelCount; levelIndex += 1) {
+    const previous = levels[levelIndex - 1];
+    const next = downsampleOneDualNormalMipLevel(previous.rgba, previous.width, previous.height);
+    levels.push({
+      levelIndex,
+      ...next,
+    });
+  }
+
+  return levels;
+}

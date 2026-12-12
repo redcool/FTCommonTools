@@ -10,15 +10,18 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `NormalMapXyEncoder.js` | 切线空间 RGB 法线转线性双通道 XY（`R=nx, G=ny`）、`reconstructNormalZ(nx, ny)` 精度往返校验（误差 `< 0.01`）、`packOrmChannels(ao, roughness, metallic)` 与全级 Mip 链降采样（sRGB 线性化 / 法线重归一化） |
-| `Ktx2ContainerCodec.js` | 严格符合 Khronos KTX2 v2.0 规范的二进制编解码器（12B 魔数、80B Header、Level Index、Basic DFD、按字节序排列的 KVD 元数据与 ZLIB 超压缩往返）及 `validateKtx2Buffer` 完整性校验器 |
-| `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、`toktx`/`basisu` 双后端探测与纯 JS 确定性回退、单文件/目录批处理、`--skip-existing` 增量跳过与 `ktx2-manifest.json` 显存预算清单生成 |
-| `pack-ktx2.mjs` | 离线命令行打包 CLI 入口 |
+| `NormalMapXyEncoder.js` | 切线空间 RGB 法线转线性双通道 XY（`R=nx, G=ny`）、`reconstructNormalZ(nx, ny)` 精度往返校验（误差 `< 0.01`）、**`RG+BA` 双法线打包（`packDualNormalRgBa` + 独立 3D Mip 重归一化 `generateDualNormalMipChain` + 强锁 `ASTC 4×4/BC7` 拒绝 `BC5/ASTC 8×8`）**、`packOrmChannels` 与全级 Mip 链降采样 |
+| `Ktx2ContainerCodec.js` | 严格符合 Khronos KTX2 v2.0 规范的二进制编解码器（12B 魔数、80B Header、Level Index、Basic DFD、`ASTC 4×4/6×6/8×8` 块级 VRAM 估算、`layerCount > 1` `Texture2DArray` 多层往返、按字节序排列的 KVD 元数据与 ZLIB 超压缩）及 `validateKtx2Buffer` 完整性校验器 |
+| `Ktx2TexturePacker.js` | 内置零依赖 PNG 编解码器（遇 WebP/JPG 可选调用 `ffmpeg`）、`toktx`/`basisu`/`astcenc` 探测与纯 JS 确定性回退、**`ASTC 6×6/8×8` 双变体与 `dual_normal` 打包**、`--skip-existing` 增量跳过与 `ktx2-manifest.json` 双变体显存预算清单生成 |
+| `pack-ktx2.mjs` | 离线命令行打包 CLI 入口（支持 `--astc-block 4x4|6x6|8x8`、`--type dual_normal`、`--detail-normal`） |
 | `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包器：强制锁死 `ORM`（拒 `ROM`）、强制 `splat_weight` 仅 `uastc` 且逐像素归一化 `R+G+B+A === 255`、输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
 | `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
+| `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙器（`layerCount=64`）：主路径无头 Blender 5.2+ Ocean Modifier（JONSWAP 谱两相时间闭环）+ 零依赖纯 JS 周期 JONSWAP 频谱回退；`RG=normalXY / B=height / A=foam`，逐层独立 2D Mip 重归一化（零跨帧串扰），支持 `--skip-existing` |
+| `LutAndMatcapGenerator.js` / `generate-lut-matcap.mjs` | Phase I 双舞台 ColorGrading Strip LUT（`256×16` 无 Mip 4 套废土色板）与低饱和废土 MatCap（`64×64` 3 套质感球）离线生成器 |
 | `index.js` | 统一 ESM 导出入口 |
-| `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / 隔离门禁单元测试 |
+| `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / ASTC 块级常量 / `layerCount=64` 容器与隔离门禁单元测试 |
 | `tests/TerrainSplatPacker.test.mjs` | Phase F1 地形套图 ORM/权重硬门禁、双档显存预算与跨仓兼容单元测试 |
+| `tests/PhaseIAssetPipelines.test.mjs` | Phase I 双法线 3D Mip 重归一与拒 `BC5/ASTC 8×8`、ASTC `6×6/8×8` 双变体、64 帧海面闭环/零跨帧 Mip 串扰、LUT/MatCap 单元测试 |
 
 ---
 
@@ -28,13 +31,16 @@
 
 | KVD 键名 | 示例值 | 说明 |
 | --- | --- | --- |
-| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.22` | 离线生成器标识 |
-| `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM）或远景轻载档位 |
-| `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` | 运行期着色器通道解包契约 |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.32` | 离线生成器标识 |
+| `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM/DualNormal）或远景轻载档位 |
+| `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` / `dual_normal_rgba_linear` / `ocean_array_rgba_linear` | 运行期着色器通道解包契约 |
 | `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |
+| `ft_astc_block_size` | `4x4` / `6x6` / `8x8` | 移动端 ASTC 块规格声明（`dual_normal` 强锁 `4x4`） |
 | `ft_estimated_gpu_bytes_bc7` | `5592432` | 桌面端 BC7 完整 Mip 链显存估算（字节） |
-| `ft_estimated_gpu_bytes_bc5` | `5592432` | 桌面端法线 BC5 双通道完整 Mip 链显存估算（字节） |
+| `ft_estimated_gpu_bytes_bc5` | `5592432` | 桌面端单法线 BC5 双通道完整 Mip 链显存估算（字节） |
 | `ft_estimated_gpu_bytes_astc4x4` | `5592432` | 移动端 ASTC 4×4 完整 Mip 链显存估算（字节） |
+| `ft_estimated_gpu_bytes_astc6x6` | `2485525` | 移动端 ASTC 6×6 完整 Mip 链显存估算（字节） |
+| `ft_estimated_gpu_bytes_astc8x8` | `1398108` | 移动端 ASTC 8×8 完整 Mip 链显存估算（字节） |
 | `ft_vram_saving_ratio` | `0.7500` | 相对未压缩 RGBA8 的保守显存节省比例（2K PBR 达 `75.0%`） |
 
 ---
@@ -66,6 +72,29 @@ node ./ktx2-pipeline/pack-terrain-splat.mjs \
   --base-size 512 \
   --splat-size 512 \
   --skip-existing
+
+# Phase I 双法线 RG+BA 打包（3D Mip 重归一，强锁 ASTC 4×4 / BC7）
+node ./ktx2-pipeline/pack-ktx2.mjs \
+  --input ./tmp/armor_main_normal.png \
+  --detail-normal ./tmp/armor_detail_normal.png \
+  --output ./tmp/out/armor_dual_normal.ktx2 \
+  --type dual_normal \
+  --astc-block 4x4 \
+  --fallback-js
+
+# Phase I 64 帧海面序列烘焙（Blender 5.2+ 主路径 / 纯 JS JONSWAP 回退）
+node ./ktx2-pipeline/bake-ocean-sequence.mjs \
+  --output ./tmp/ocean-ktx2 \
+  --tiers mobile,pc \
+  --frames 64 \
+  --backend auto \
+  --skip-existing
+
+# Phase I 双舞台 256×16 无 Mip LUT（4 套）与 64×64 低饱和废土 MatCap（3 套）
+node ./ktx2-pipeline/generate-lut-matcap.mjs \
+  --luts-dir ./tmp/luts-ktx2 \
+  --matcaps-dir ./tmp/matcaps-ktx2 \
+  --skip-existing
 ```
 
 ---
@@ -73,5 +102,5 @@ node ./ktx2-pipeline/pack-terrain-splat.mjs \
 ## 4. 验证方式
 
 ```bash
-node --test ./ktx2-pipeline/tests/Ktx2Pipeline.test.mjs ./ktx2-pipeline/tests/TerrainSplatPacker.test.mjs
+node --test ./ktx2-pipeline/tests/Ktx2Pipeline.test.mjs ./ktx2-pipeline/tests/TerrainSplatPacker.test.mjs ./ktx2-pipeline/tests/PhaseIAssetPipelines.test.mjs
 ```

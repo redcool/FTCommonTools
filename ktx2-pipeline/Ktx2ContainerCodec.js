@@ -467,7 +467,7 @@ export function encodeKtx2Container(options) {
     profile = 'uastc',
     channelLayout = 'rgba_srgb',
     colorSpace = channelLayout === 'rgba_srgb' ? 'srgb' : 'linear',
-    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.31',
+    writer = 'FTCommonTools/ktx2-pipeline 0.0.1.32',
     extraMetadata = {},
     alreadyCompressed = false,
   } = options || {};
@@ -862,6 +862,7 @@ export function validateKtx2Buffer(inputBuffer, options = {}) {
         'rgba_srgb',
         'normal_xy_linear',
         'orm_linear',
+        'dual_normal_rgba_linear',
         'dual_normal_rg_ba_linear',
         'ocean_array_rgba_linear',
       ].includes(keyValueData.ft_channel_layout)

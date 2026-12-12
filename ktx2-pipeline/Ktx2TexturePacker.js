@@ -15,8 +15,11 @@ import {
   validateKtx2Buffer,
 } from './Ktx2ContainerCodec.js';
 import {
+  assertDualNormalTargetFormat,
   encodeTangentNormalRgbToXy,
+  generateDualNormalMipChain,
   generateMipChain,
+  packDualNormalRgBa,
   verifyNormalXyRoundTrip,
 } from './NormalMapXyEncoder.js';
 
@@ -291,9 +294,11 @@ export function encodePngBuffer(rgba, width, height) {
   return output;
 }
 
+export const ASTC_BLOCK_OPTIONS = Object.freeze(['4x4', '6x6', '8x8']);
+
 /**
- * 探测本机 PATH 中是否安装外部 BasisU/KTX2 编码工具（toktx / basisu）与 ffmpeg。
- * @returns {{ toktxAvailable: boolean, basisuAvailable: boolean, ffmpegAvailable: boolean }} 探测结果。
+ * 探测本机 PATH 中是否安装外部 BasisU/KTX2/ASTC 编码工具（toktx / basisu / astcenc）与 ffmpeg。
+ * @returns {{ toktxAvailable: boolean, basisuAvailable: boolean, astcencAvailable: boolean, ffmpegAvailable: boolean }} 探测结果。
  */
 export function detectExternalKtx2Tools() {
   const probeCommand = (commandName, args) => {
@@ -307,8 +312,49 @@ export function detectExternalKtx2Tools() {
   return {
     toktxAvailable: probeCommand('toktx', ['--version']),
     basisuAvailable: probeCommand('basisu', ['-version']),
+    astcencAvailable: probeCommand('astcenc', ['-version']),
     ffmpegAvailable: probeCommand('ffmpeg', ['-version']),
   };
+}
+
+/**
+ * 根据纹理语义类型与显式参数解析目标移动端 ASTC 块规格（4x4 / 6x6 / 8x8）。
+ * - dual_normal 强锁 4x4，遇到 6x6 / 8x8 / bc5 立即抛错；
+ * - single normal / orm 默认 4x4；
+ * - albedo 默认 4x4（显式传 6x6 或 8x8 时遵循双变体高压缩规范）。
+ * @param {string | null | undefined} astcBlock - 显式块规格（'4x4' | '6x6' | '8x8' | null）。
+ * @param {'albedo' | 'normal' | 'orm' | 'dual_normal'} textureType - 纹理语义类型。
+ * @returns {'4x4' | '6x6' | '8x8'} 合法块规格。
+ */
+export function resolveAstcBlockSize(astcBlock, textureType) {
+  if (textureType === 'dual_normal') {
+    assertDualNormalTargetFormat(astcBlock ?? '4x4');
+    return '4x4';
+  }
+  if (astcBlock === null || astcBlock === undefined || astcBlock === '' || astcBlock === 'auto') {
+    return '4x4';
+  }
+  const normalized = String(astcBlock).trim().toLowerCase().replace(/×/g, 'x');
+  if (!ASTC_BLOCK_OPTIONS.includes(normalized)) {
+    throw new Error(`非法 ASTC 块规格：${astcBlock}（仅支持 4x4 | 6x6 | 8x8）`);
+  }
+  return normalized;
+}
+
+/**
+ * 计算桌面端（BasisU/BC）与移动端（ASTC）双变体运行期转码目标标识。
+ * @param {'albedo' | 'normal' | 'orm' | 'dual_normal'} textureType - 纹理类型。
+ * @param {'4x4' | '6x6' | '8x8'} astcBlock - 移动端 ASTC 块规格。
+ * @param {'srgb' | 'linear'} colorSpace - 色彩空间。
+ * @returns {{ desktopTarget: string, mobileTarget: string }} 双变体目标标识。
+ */
+export function resolveDualVariantTargets(textureType, astcBlock, colorSpace) {
+  const isSrgb = colorSpace === 'srgb';
+  const desktopTarget = textureType === 'normal'
+    ? 'bc5-rg'
+    : (isSrgb ? 'bc7-srgb' : 'bc7-rgba');
+  const mobileTarget = `astc-${astcBlock}-${isSrgb ? 'srgb' : 'rgba'}`;
+  return { desktopTarget, mobileTarget };
 }
 
 /**
@@ -329,10 +375,17 @@ export function inferTextureTypeFromFilename(filePath) {
 
 /**
  * 将业务纹理类型映射为标准通道布局与色彩空间契约。
- * @param {'albedo' | 'normal' | 'orm'} textureType - 纹理类型。
- * @returns {{ channelLayout: 'rgba_srgb' | 'normal_xy_linear' | 'orm_linear', colorSpace: 'srgb' | 'linear', vkFormat: number }} 布局信息。
+ * @param {'albedo' | 'normal' | 'orm' | 'dual_normal'} textureType - 纹理类型。
+ * @returns {{ channelLayout: 'rgba_srgb' | 'normal_xy_linear' | 'orm_linear' | 'dual_normal_rgba_linear', colorSpace: 'srgb' | 'linear', vkFormat: number }} 布局信息。
  */
 export function resolveChannelContract(textureType) {
+  if (textureType === 'dual_normal') {
+    return {
+      channelLayout: 'dual_normal_rgba_linear',
+      colorSpace: 'linear',
+      vkFormat: KTX2_VK_FORMATS.VK_FORMAT_R8G8B8A8_UNORM,
+    };
+  }
   if (textureType === 'normal') {
     return {
       channelLayout: 'normal_xy_linear',
@@ -464,32 +517,72 @@ function tryInvokeExternalToktx(inputPath, outputPath, { profile, textureType })
  */
 export function packRgbaPixelsToKtx2Buffer({
   rgba,
+  detailRgba = null,
   width,
   height,
   profile = 'uastc',
   textureType = 'albedo',
+  astcBlock = null,
   maxLevels = null,
 }) {
   const normalizedProfile = profile === 'etc1s' ? 'etc1s' : 'uastc';
-  const normalizedType = ['albedo', 'normal', 'orm'].includes(textureType) ? textureType : 'albedo';
+  const normalizedType = ['albedo', 'normal', 'orm', 'dual_normal'].includes(textureType)
+    ? textureType
+    : 'albedo';
+  if (normalizedType === 'dual_normal' && normalizedProfile === 'etc1s') {
+    assertDualNormalTargetFormat('etc1s');
+  }
+  const resolvedAstcBlock = resolveAstcBlockSize(astcBlock, normalizedType);
   const { channelLayout, colorSpace, vkFormat } = resolveChannelContract(normalizedType);
+  const { desktopTarget, mobileTarget } = resolveDualVariantTargets(
+    normalizedType,
+    resolvedAstcBlock,
+    colorSpace
+  );
 
   let normalRoundTrip = null;
-  if (normalizedType === 'normal') {
-    const encodedXy = encodeTangentNormalRgbToXy(rgba, width, height);
-    normalRoundTrip = verifyNormalXyRoundTrip(rgba, encodedXy.xyBytes, width, height);
-    if (!normalRoundTrip.passed) {
-      throw new Error(
-        `法线 XY 编码往返误差超标：rmsError=${normalRoundTrip.rmsError}, interiorMaxError=${normalRoundTrip.interiorMaxError}`
-      );
-    }
-  }
+  let dualNormalRoundTrip = null;
+  let mipChain;
 
-  const mipChain = generateMipChain(rgba, width, height, {
-    srgb: colorSpace === 'srgb',
-    isNormalXy: normalizedType === 'normal',
-    maxLevels,
-  });
+  if (normalizedType === 'dual_normal') {
+    let packedDualRgba = rgba;
+    if (detailRgba) {
+      const packedDual = packDualNormalRgBa(rgba, detailRgba, width, height, {
+        targetFormat: mobileTarget,
+      });
+      if (!packedDual.passedPrecisionThreshold) {
+        throw new Error(
+          `RG+BA 双法线往返误差超标：mainRms=${packedDual.mainRoundTrip.rmsError}, detailRms=${packedDual.detailRoundTrip.rmsError}`
+        );
+      }
+      packedDualRgba = packedDual.dualRgba;
+      dualNormalRoundTrip = {
+        main: packedDual.mainRoundTrip,
+        detail: packedDual.detailRoundTrip,
+        passed: packedDual.passedPrecisionThreshold,
+      };
+    }
+    mipChain = generateDualNormalMipChain(packedDualRgba, width, height, {
+      maxLevels,
+      targetFormat: mobileTarget,
+    });
+  } else {
+    if (normalizedType === 'normal') {
+      const encodedXy = encodeTangentNormalRgbToXy(rgba, width, height);
+      normalRoundTrip = verifyNormalXyRoundTrip(rgba, encodedXy.xyBytes, width, height);
+      if (!normalRoundTrip.passed) {
+        throw new Error(
+          `法线 XY 编码往返误差超标：rmsError=${normalRoundTrip.rmsError}, interiorMaxError=${normalRoundTrip.interiorMaxError}`
+        );
+      }
+    }
+
+    mipChain = generateMipChain(rgba, width, height, {
+      srgb: colorSpace === 'srgb',
+      isNormalXy: normalizedType === 'normal',
+      maxLevels,
+    });
+  }
 
   const ktx2Levels = mipChain.map((mipLevel) => {
     const payload = normalizedType === 'normal' ? mipLevel.xyBytes : mipLevel.rgba;
@@ -507,11 +600,20 @@ export function packRgbaPixelsToKtx2Buffer({
   const extraMetadata = {
     ft_backend: 'js-fallback',
     ft_texture_type: normalizedType,
+    ft_astc_block_size: resolvedAstcBlock,
+    ft_desktop_target: desktopTarget,
+    ft_mobile_target: mobileTarget,
   };
   if (normalRoundTrip) {
     extraMetadata.ft_normal_max_error = normalRoundTrip.maxError.toFixed(6);
     extraMetadata.ft_normal_interior_max_error = normalRoundTrip.interiorMaxError.toFixed(6);
     extraMetadata.ft_normal_rms_error = normalRoundTrip.rmsError.toFixed(6);
+  }
+  if (dualNormalRoundTrip) {
+    extraMetadata.ft_dual_normal_main_rms_error = dualNormalRoundTrip.main.rmsError.toFixed(6);
+    extraMetadata.ft_dual_normal_detail_rms_error = dualNormalRoundTrip.detail.rmsError.toFixed(6);
+    extraMetadata.ft_dual_normal_main_max_error = dualNormalRoundTrip.main.maxError.toFixed(6);
+    extraMetadata.ft_dual_normal_detail_max_error = dualNormalRoundTrip.detail.maxError.toFixed(6);
   }
 
   const ktx2Buffer = encodeKtx2Container({
@@ -541,9 +643,13 @@ export function packRgbaPixelsToKtx2Buffer({
     textureType: normalizedType,
     channelLayout,
     colorSpace,
+    astcBlockSize: resolvedAstcBlock,
+    desktopTarget,
+    mobileTarget,
     backend: 'js-fallback',
     budget,
     normalRoundTrip,
+    dualNormalRoundTrip,
   };
 }
 
@@ -562,24 +668,43 @@ export function packRgbaPixelsToKtx2Buffer({
 export async function packTextureFileToKtx2(options) {
   const inputPath = path.resolve(options.inputPath);
   const outputPath = path.resolve(options.outputPath);
+  const detailNormalPath = options.detailNormalPath ? path.resolve(options.detailNormalPath) : null;
   const profile = options.profile === 'etc1s' ? 'etc1s' : 'uastc';
   const resolvedType = !options.textureType || options.textureType === 'auto'
-    ? inferTextureTypeFromFilename(inputPath)
+    ? (detailNormalPath ? 'dual_normal' : inferTextureTypeFromFilename(inputPath))
     : options.textureType;
+  if (resolvedType === 'dual_normal' && profile === 'etc1s') {
+    assertDualNormalTargetFormat('etc1s');
+  }
+  const astcBlockSize = resolveAstcBlockSize(options.astcBlock, resolvedType);
   const contract = resolveChannelContract(resolvedType);
+  const { desktopTarget, mobileTarget } = resolveDualVariantTargets(
+    resolvedType,
+    astcBlockSize,
+    contract.colorSpace
+  );
 
   if (options.skipExisting && existsSync(outputPath)) {
-    const [sourceStat, targetStat] = await Promise.all([stat(inputPath), stat(outputPath)]);
-    if (targetStat.mtimeMs >= sourceStat.mtimeMs) {
+    const statPromises = [stat(inputPath), stat(outputPath)];
+    if (detailNormalPath && existsSync(detailNormalPath)) {
+      statPromises.push(stat(detailNormalPath));
+    }
+    const [sourceStat, targetStat, detailStat] = await Promise.all(statPromises);
+    const latestSourceMtime = detailStat
+      ? Math.max(sourceStat.mtimeMs, detailStat.mtimeMs)
+      : sourceStat.mtimeMs;
+    if (targetStat.mtimeMs >= latestSourceMtime) {
       try {
         const existingBytes = await readFile(outputPath);
         const validation = validateKtx2Buffer(existingBytes, { requireFtMetadata: true });
+        const parsed = parseKtx2Container(existingBytes);
+        const existingAstcBlock = parsed.keyValueData.ft_astc_block_size || '4x4';
         if (
           validation.valid &&
           validation.summary.profile === profile &&
-          validation.summary.channelLayout === contract.channelLayout
+          validation.summary.channelLayout === contract.channelLayout &&
+          existingAstcBlock === astcBlockSize
         ) {
-          const parsed = parseKtx2Container(existingBytes);
           const budget = estimateGpuMemoryBudget(
             parsed.header.pixelWidth,
             parsed.header.pixelHeight,
@@ -596,6 +721,9 @@ export async function packTextureFileToKtx2(options) {
             textureType: resolvedType,
             channelLayout: contract.channelLayout,
             colorSpace: contract.colorSpace,
+            astcBlockSize,
+            desktopTarget: parsed.keyValueData.ft_desktop_target || desktopTarget,
+            mobileTarget: parsed.keyValueData.ft_mobile_target || mobileTarget,
             backend: parsed.keyValueData.ft_backend || 'cached',
             fileByteSize: existingBytes.byteLength,
             budget,
@@ -617,7 +745,13 @@ export async function packTextureFileToKtx2(options) {
   await mkdir(path.dirname(outputPath), { recursive: true });
   const tools = options.toolStatus || detectExternalKtx2Tools();
 
-  if (!options.fallbackJs && tools.toktxAvailable && path.extname(inputPath).toLowerCase() === '.png') {
+  if (
+    !options.fallbackJs &&
+    resolvedType !== 'dual_normal' &&
+    astcBlockSize === '4x4' &&
+    tools.toktxAvailable &&
+    path.extname(inputPath).toLowerCase() === '.png'
+  ) {
     const toktxOk = tryInvokeExternalToktx(inputPath, outputPath, {
       profile,
       textureType: resolvedType,
@@ -641,22 +775,39 @@ export async function packTextureFileToKtx2(options) {
         textureType: resolvedType,
         channelLayout: contract.channelLayout,
         colorSpace: contract.colorSpace,
+        astcBlockSize,
+        desktopTarget,
+        mobileTarget,
         backend: 'toktx',
         fileByteSize: ktxBytes.byteLength,
         budget,
         normalMaxReconstructionError: null,
+        normalRmsReconstructionError: null,
         skipped: false,
       };
     }
   }
 
   const decoded = await loadTexturePixelsFromFile(inputPath);
+  let detailRgba = null;
+  if (resolvedType === 'dual_normal' && detailNormalPath) {
+    const decodedDetail = await loadTexturePixelsFromFile(detailNormalPath);
+    if (decodedDetail.width !== decoded.width || decodedDetail.height !== decoded.height) {
+      throw new Error(
+        `RG+BA 双法线主法线与细节法线尺寸不一致：main=${decoded.width}x${decoded.height}, detail=${decodedDetail.width}x${decodedDetail.height}`
+      );
+    }
+    detailRgba = decodedDetail.rgba;
+  }
+
   const packed = packRgbaPixelsToKtx2Buffer({
     rgba: decoded.rgba,
+    detailRgba,
     width: decoded.width,
     height: decoded.height,
     profile,
     textureType: resolvedType,
+    astcBlock: astcBlockSize,
   });
   await writeFile(outputPath, packed.ktx2Buffer);
 
@@ -670,11 +821,19 @@ export async function packTextureFileToKtx2(options) {
     textureType: packed.textureType,
     channelLayout: packed.channelLayout,
     colorSpace: packed.colorSpace,
+    astcBlockSize: packed.astcBlockSize,
+    desktopTarget: packed.desktopTarget,
+    mobileTarget: packed.mobileTarget,
     backend: packed.backend,
     fileByteSize: packed.ktx2Buffer.byteLength,
     budget: packed.budget,
-    normalMaxReconstructionError: packed.normalRoundTrip ? packed.normalRoundTrip.maxError : null,
-    normalRmsReconstructionError: packed.normalRoundTrip ? packed.normalRoundTrip.rmsError : null,
+    normalMaxReconstructionError: packed.normalRoundTrip
+      ? packed.normalRoundTrip.maxError
+      : (packed.dualNormalRoundTrip ? packed.dualNormalRoundTrip.main.maxError : null),
+    normalRmsReconstructionError: packed.normalRoundTrip
+      ? packed.normalRoundTrip.rmsError
+      : (packed.dualNormalRoundTrip ? packed.dualNormalRoundTrip.main.rmsError : null),
+    dualNormalDetailRmsError: packed.dualNormalRoundTrip ? packed.dualNormalRoundTrip.detail.rmsError : null,
     skipped: false,
   };
 }
@@ -715,6 +874,8 @@ export function buildKtx2Manifest(records, baseOutputDirectory, meta = {}) {
   let totalRgba8Bytes = 0;
   let totalBc7Bytes = 0;
   let totalAstc4x4Bytes = 0;
+  let totalAstc6x6Bytes = 0;
+  let totalAstc8x8Bytes = 0;
   let totalEtc2RgbBytes = 0;
   let totalDiskBytes = 0;
   let packedCount = 0;
@@ -724,12 +885,17 @@ export function buildKtx2Manifest(records, baseOutputDirectory, meta = {}) {
     totalRgba8Bytes += record.budget.rgba8Bytes;
     totalBc7Bytes += record.budget.bc7Bytes;
     totalAstc4x4Bytes += record.budget.astc4x4Bytes;
+    totalAstc6x6Bytes += record.budget.astc6x6Bytes ?? record.budget.astc4x4Bytes;
+    totalAstc8x8Bytes += record.budget.astc8x8Bytes ?? record.budget.astc4x4Bytes;
     totalEtc2RgbBytes += record.budget.etc2RgbBytes;
     totalDiskBytes += record.fileByteSize;
     if (record.skipped) skippedCount += 1;
     else packedCount += 1;
 
     const relativeOutput = path.relative(resolvedBase, record.outputPath).replace(/\\/g, '/');
+    const astcBlockSize = record.astcBlockSize || '4x4';
+    const desktopTarget = record.desktopTarget || (record.textureType === 'normal' ? 'bc5-rg' : 'bc7-rgba');
+    const mobileTarget = record.mobileTarget || `astc-${astcBlockSize}-${record.colorSpace === 'srgb' ? 'srgb' : 'rgba'}`;
     return {
       id: path.basename(record.outputPath, '.ktx2'),
       file: relativeOutput,
@@ -741,16 +907,37 @@ export function buildKtx2Manifest(records, baseOutputDirectory, meta = {}) {
       textureType: record.textureType,
       channelLayout: record.channelLayout,
       colorSpace: record.colorSpace,
+      astcBlockSize,
+      variants: {
+        desktopBasis: {
+          file: relativeOutput,
+          targetFormat: desktopTarget,
+          estimatedGpuBytes: record.textureType === 'normal' ? record.budget.bc5Bytes : record.budget.bc7Bytes,
+        },
+        mobileAstc: {
+          file: relativeOutput,
+          blockSize: astcBlockSize,
+          targetFormat: mobileTarget,
+          estimatedGpuBytes: astcBlockSize === '8x8'
+            ? (record.budget.astc8x8Bytes ?? record.budget.astc4x4Bytes)
+            : (astcBlockSize === '6x6'
+              ? (record.budget.astc6x6Bytes ?? record.budget.astc4x4Bytes)
+              : record.budget.astc4x4Bytes),
+        },
+      },
       backend: record.backend,
       fileByteSize: record.fileByteSize,
       estimatedGpuBytesRgba8: record.budget.rgba8Bytes,
       estimatedGpuBytesBc7: record.budget.bc7Bytes,
       estimatedGpuBytesBc5: record.budget.bc5Bytes,
       estimatedGpuBytesAstc4x4: record.budget.astc4x4Bytes,
+      estimatedGpuBytesAstc6x6: record.budget.astc6x6Bytes ?? record.budget.astc4x4Bytes,
+      estimatedGpuBytesAstc8x8: record.budget.astc8x8Bytes ?? record.budget.astc4x4Bytes,
       estimatedGpuBytesEtc2Rgb: record.budget.etc2RgbBytes,
       vramSavingRatio: record.budget.vramSavingRatio,
       normalMaxReconstructionError: record.normalMaxReconstructionError,
       normalRmsReconstructionError: record.normalRmsReconstructionError ?? null,
+      dualNormalDetailRmsError: record.dualNormalDetailRmsError ?? null,
       skipped: record.skipped,
     };
   });
@@ -761,9 +948,9 @@ export function buildKtx2Manifest(records, baseOutputDirectory, meta = {}) {
     : 0;
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     pipeline: 'FTCommonTools/ktx2-pipeline',
-    version: '0.0.1.22',
+    version: '0.0.1.32',
     generatedAt: meta.generatedAt || new Date().toISOString(),
     summary: {
       totalTextures: entries.length,
@@ -773,6 +960,8 @@ export function buildKtx2Manifest(records, baseOutputDirectory, meta = {}) {
       totalRgba8Bytes,
       totalBc7Bytes,
       totalAstc4x4Bytes,
+      totalAstc6x6Bytes,
+      totalAstc8x8Bytes,
       totalEtc2RgbBytes,
       overallVramSavingRatio,
     },
@@ -796,7 +985,7 @@ export async function packTexturesBatch(options) {
   const resolvedInput = path.resolve(options.input);
   const inputStat = await stat(resolvedInput);
   const toolStatus = options.fallbackJs
-    ? { toktxAvailable: false, basisuAvailable: false, ffmpegAvailable: false }
+    ? { toktxAvailable: false, basisuAvailable: false, astcencAvailable: false, ffmpegAvailable: false }
     : detectExternalKtx2Tools();
 
   const records = [];
@@ -810,9 +999,11 @@ export async function packTexturesBatch(options) {
     manifestDirectory = path.dirname(resolvedOutput);
     const record = await packTextureFileToKtx2({
       inputPath: resolvedInput,
+      detailNormalPath: options.detailNormalPath || null,
       outputPath: resolvedOutput,
       profile: options.profile || 'uastc',
       textureType: options.textureType || 'auto',
+      astcBlock: options.astcBlock || null,
       skipExisting: Boolean(options.skipExisting),
       fallbackJs: Boolean(options.fallbackJs),
       toolStatus,
@@ -834,6 +1025,7 @@ export async function packTexturesBatch(options) {
         outputPath,
         profile: options.profile || 'uastc',
         textureType: options.textureType || 'auto',
+        astcBlock: options.astcBlock || null,
         skipExisting: Boolean(options.skipExisting),
         fallbackJs: Boolean(options.fallbackJs),
         toolStatus,

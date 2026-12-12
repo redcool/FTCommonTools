@@ -1,16 +1,22 @@
 // index.js — FTCommonTools 离线 ktx2-pipeline 模块统一导出入口。
 
 export {
+  DUAL_NORMAL_ALLOWED_TARGETS,
+  DUAL_NORMAL_FORBIDDEN_TARGETS,
+  assertDualNormalTargetFormat,
   computeFullMipLevelCount,
   decodeNormalByteToComponent,
   encodeNormalComponentToByte,
   encodeTangentNormalRgbToXy,
+  generateDualNormalMipChain,
   generateMipChain,
   linearToSrgbByte,
   normalizeTangentNormalVector,
+  packDualNormalRgBa,
   packOrmChannels,
   reconstructNormalZ,
   srgbByteToLinear,
+  verifyDualNormalRgBaRoundTrip,
   verifyNormalXyRoundTrip,
 } from './NormalMapXyEncoder.js';
 
@@ -34,6 +40,7 @@ export {
 } from './Ktx2ContainerCodec.js';
 
 export {
+  ASTC_BLOCK_OPTIONS,
   buildKtx2Manifest,
   decodePngBuffer,
   detectExternalKtx2Tools,
@@ -43,7 +50,9 @@ export {
   packRgbaPixelsToKtx2Buffer,
   packTextureFileToKtx2,
   packTexturesBatch,
+  resolveAstcBlockSize,
   resolveChannelContract,
+  resolveDualVariantTargets,
 } from './Ktx2TexturePacker.js';
 
 export {
@@ -59,3 +68,32 @@ export {
   normalizeAndValidateSplatWeights,
   packTerrainSplatSet,
 } from './TerrainSplatPacker.js';
+
+export {
+  OCEAN_CHANNEL_LAYOUT,
+  OCEAN_COLOR_SPACE,
+  OCEAN_DEFAULT_FRAME_COUNT,
+  OCEAN_PRESET_TIERS,
+  bakeOceanSequenceSet,
+  bakeOceanTierToKtx2,
+  buildPeriodicJonswapWaveComponents,
+  detectBlenderCli,
+  packOceanFramesToKtx2Array,
+  synthesizeJonswapOceanFrames,
+} from './OceanSequenceBaker.js';
+
+export {
+  LUT_CUBE_SIZE,
+  LUT_PRESET_NAMES,
+  LUT_STRIP_HEIGHT,
+  LUT_STRIP_WIDTH,
+  MATCAP_DEFAULT_SIZE,
+  MATCAP_PRESET_NAMES,
+  evaluateColorGradingLutSample,
+  generateColorGradingLutRgba,
+  generateLutKtx2Set,
+  generateMatcapKtx2Set,
+  generateWastelandMatcapRgba,
+  packColorGradingLutToKtx2Buffer,
+  packWastelandMatcapToKtx2Buffer,
+} from './LutAndMatcapGenerator.js';
