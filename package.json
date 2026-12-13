@@ -1,6 +1,6 @@
 {
   "name": "ft-common-tools",
-  "version": "0.0.1.39",
+  "version": "0.0.1.40",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "private": true,
