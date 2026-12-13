@@ -37,10 +37,12 @@ import {
 import { runBakeOceanCli } from '../bake-ocean-sequence.mjs';
 import { runGenerateLutMatcapCli } from '../generate-lut-matcap.mjs';
 import {
+  generateBoxDecalAtlas2x2Rgba,
   generateDissolveRustNoiseRgba,
   generateScanHexRingRgba,
   generateSmokeFlipbook4x4Rgba,
   generateSparkRadialMaskRgba,
+  generateTrailSlashMaskRgba,
   runGenerateVfxCli,
 } from '../generate-vfx-textures.mjs';
 import { runPackKtx2Cli } from '../pack-ktx2.mjs';
@@ -602,7 +604,7 @@ test('Phase I — 原生 toktx（BasisU UASTC/ETC1S）与原生 astcenc（ASTC 6
   }
 });
 
-test('Phase J-1 — PowerVFX 4 套废土噪点/序列图生成（无缝消融、柔边零方块、4×4 Flipbook、六边形扫描）、--skip-existing 与零盘符 manifest', async () => {
+test('Phase J-1 & R1-DEF-14 — PowerVFX 6 套废土噪点/序列/刀光拖尾/2×2贴花图集生成、--skip-existing 与零盘符 manifest', async () => {
   // 1. 像素级质量边界断言
   const dissolve = generateDissolveRustNoiseRgba(64);
   let minR = 255;
@@ -628,6 +630,16 @@ test('Phase J-1 — PowerVFX 4 套废土噪点/序列图生成（无缝消融、
   assert.equal(smoke.frameCount, 16);
   assert.equal(smoke.rgba[3], 0, 'smoke Flipbook 首格边角必须严格 alpha=0 防跨格渗色');
 
+  const trail = generateTrailSlashMaskRgba(64);
+  assert.equal(trail.rgba[3], 0, 'trail 上边界（v=0）必须严格 alpha=0 杜绝拖尾硬边');
+  assert.equal(trail.rgba[(63 * 64 + 16) * 4 + 3], 0, 'trail 下边界（v=1）必须严格 alpha=0');
+  assert.ok(trail.rgba[(32 * 64 + 8) * 4 + 3] > 120, 'trail 头部中脊应具备清晰高亮不透明度');
+
+  const decal = generateBoxDecalAtlas2x2Rgba(128);
+  assert.equal(decal.decalCount, 4);
+  assert.equal(decal.rgba[3], 0, 'decal 图集首格边角必须严格 alpha=0 防跨格渗色');
+  assert.ok(decal.rgba[(32 * 128 + 32) * 4 + 3] > 120, 'decal 格 0 弹孔中心应具备可见不透明度');
+
   // 2. CLI 双跑 --skip-existing 与零盘符 manifest 验证（纯 JS 回退模式保证任意环境高速确定性通过）
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'ft-phasej1-vfx-'));
   try {
@@ -638,15 +650,15 @@ test('Phase J-1 — PowerVFX 4 套废土噪点/序列图生成（无缝消融、
     const manifestRaw = await readFile(manifestPath, 'utf8');
     assert.equal(/[A-Za-z]:\\/.test(manifestRaw), false, 'vfx-textures-manifest.json 不得含盘符');
     const manifest1 = JSON.parse(manifestRaw);
-    assert.equal(manifest1.summary.totalTextures, 4);
-    assert.equal(manifest1.summary.packedCount, 4);
+    assert.equal(manifest1.summary.totalTextures, 6);
+    assert.equal(manifest1.summary.packedCount, 6);
     assert.equal(manifest1.noCommercialFallbackSupported, true);
     assert.equal(manifest1.entries.every((e) => Boolean(e.proceduralFallback)), true);
 
     const code2 = await runGenerateVfxCli(['--output', tempDir, '--fallback-js', '--skip-existing']);
     assert.equal(code2, 0);
     const manifest2 = JSON.parse(await readFile(manifestPath, 'utf8'));
-    assert.equal(manifest2.summary.skippedCount, 4);
+    assert.equal(manifest2.summary.skippedCount, 6);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

@@ -23,7 +23,7 @@
 | `OceanKtx2ArrayEncoder.js` | Blender 5.2+ 无头海面桥接与 64 帧海面 KTX2 Texture2DArray（纯 JS ZLIB + 原生 `astcenc` 并发块压）编码核心子单元（`<= 600L`，零反向导入） |
 | `OceanSequenceBaker.js` / `blender_ocean_baker.py` / `bake-ocean-sequence.mjs` | Phase I 64 帧无缝循环海面烘焙主调度器（`<= 550L`，100% 兼容重导出上述子单元符号）：支持 `--native-astc` 与 `--skip-existing` |
 | `LutAndMatcapGenerator.js` / `generate-lut-matcap.mjs` | Phase I 双舞台 ColorGrading Strip LUT（`256×16` 无 Mip 无损 `VK_FORMAT_R8G8B8A8_SRGB` 4 套废土色板，严禁有损块压）与低饱和废土 MatCap（`64×64` 3 套质感球，支持 `--native-astc` 原生 `astcenc 4×4 SRGB`）离线生成器 |
-| `generate-vfx-textures.mjs` | Phase J-1 PowerVFX 4 套废土噪点/序列图离线生成与原生 `toktx`/`astcenc` 压缩 CLI（无缝 Perlin-Worley 消融、`4×4` 硝烟 Flipbook、`VFX-DEFLECT-0` 柔边火花、奥森 `BoxScan` 六边形脉冲环 + `--no-commercial` 兜底规格） |
+| `VfxProceduralPatterns.js` / `generate-vfx-textures.mjs` | PowerVFX 6 套废土噪点/序列/刀光拖尾/2×2 贴花图集程序化纯子单元与原生 `toktx`/`astcenc` 压缩 CLI（无缝 Perlin-Worley 消融、`4×4` 硝烟 Flipbook、`VFX-DEFLECT-0` 柔边火花、奥森 `BoxScan` 六边形脉冲环、`vfx_trail_slash_256` 刀光拖尾遮罩、`vfx_box_decal_atlas_512` 2×2 弹痕/焦痕/油渍/划痕贴花图集 + `--no-commercial` 兜底规格） |
 | `index.js` | 统一 ESM 导出入口 |
 | `tests/Ktx2Pipeline.test.mjs` | 基础 KTX2 / 法线 XY / ASTC 块级常量 / `layerCount=64` 容器与隔离门禁单元测试 |
 | `tests/TerrainSplatPacker.test.mjs` | Phase F1 地形套图 ORM/权重硬门禁、双档显存预算与跨仓兼容单元测试 |
@@ -37,7 +37,7 @@
 
 | KVD 键名 | 示例值 | 说明 |
 | --- | --- | --- |
-| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.40` | 离线生成器标识 |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.41` | 离线生成器标识 |
 | `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM/DualNormal）或远景轻载档位 |
 | `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` / `dual_normal_rgba_linear` / `ocean_array_rgba_linear` | 运行期着色器通道解包契约 |
 | `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |

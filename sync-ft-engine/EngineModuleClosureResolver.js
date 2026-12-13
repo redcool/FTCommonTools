@@ -308,10 +308,17 @@ export function extractCrossModuleDependenciesFromSource(
     }
 
     const oneSegTarget = segments[0];
+    // 当 2 段子目录（如 editor/viewport）通过 ../ 引用父 1 段域的顶层文件或未登记兄弟子目录（如 ../EditorCameraMath.js）时，
+    // 必须自动闭合父 1 段域以杜绝同步遗漏与运行期 404；但对同一 2 段子目录内部相对引用保持原样跳过。
+    const currentSubSegment = normalizedCurrent.includes('/') ? normalizedCurrent.split('/')[1] : '';
+    const isChildEscapingToParentDomain =
+      normalizedCurrent.startsWith(`${oneSegTarget}/`) &&
+      segments.length >= 2 &&
+      segments[1] !== currentSubSegment;
     if (
-      oneSegTarget !== normalizedCurrent &&
-      !normalizedCurrent.startsWith(`${oneSegTarget}/`) &&
-      availableModules.has(oneSegTarget)
+      availableModules.has(oneSegTarget) &&
+      (isChildEscapingToParentDomain ||
+        (oneSegTarget !== normalizedCurrent && !normalizedCurrent.startsWith(`${oneSegTarget}/`)))
     ) {
       dependencies.add(oneSegTarget);
     }

@@ -102,9 +102,11 @@ export {
 
 export {
   VFX_TEXTURE_SPECS,
+  generateBoxDecalAtlas2x2Rgba,
   generateDissolveRustNoiseRgba,
   generateScanHexRingRgba,
   generateSmokeFlipbook4x4Rgba,
   generateSparkRadialMaskRgba,
+  generateTrailSlashMaskRgba,
   generateVfxKtx2Suite,
 } from './generate-vfx-textures.mjs';

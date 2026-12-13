@@ -2,6 +2,7 @@
 // Phase L2C（v0.0.1.40）拆解核心子单元独立单测、0 反向导入校验及全仓合规自检。
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -47,12 +48,16 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     file: 'sync-ft-engine/EngineLegacyShimScanner.js',
     forbiddenImports: ['SyncFtEngineCore.js', 'EngineModuleClosureResolver.js'],
   },
+  {
+    file: 'ktx2-pipeline/VfxProceduralPatterns.js',
+    forbiddenImports: ['generate-vfx-textures.mjs', 'Ktx2TexturePacker.js'],
+  },
 ]);
 
 /**
  * 存量历史超 600 行文件显式豁免清单（只减不增水位锁死）：
  * - physics-core/ 下 3 份为 FTEngine/physics/core/ 跨仓 SHA-256 同源镜像锁死文件；
- * - 其余 11 份为历史 630~924 行存量文件，严禁继续膨胀（超过登记行上限立即失败）。
+ * - 其余 10 份为历史 630~924 行存量文件，严禁继续膨胀（超过登记行上限立即失败）。
  * 一切未列入此表的现有与未来新增非测试 .js/.mjs 文件一律受 600 行硬门禁约束。
  */
 const LEGACY_SHRINK_ONLY_ALLOWLIST = Object.freeze({
@@ -66,7 +71,6 @@ const LEGACY_SHRINK_ONLY_ALLOWLIST = Object.freeze({
   'qa-automation-toolkit/HeadlessSmokeRunner.js': 883,
   'anim-texture/SocketRegistry.js': 857,
   'ktx2-pipeline/NormalMapXyEncoder.js': 823,
-  'ktx2-pipeline/generate-vfx-textures.mjs': 757,
   'qa-automation-toolkit/ComplianceGateScanner.js': 701,
   'meshlet-bake-pipeline/MeshletBinaryBaker.js': 695,
   'qa-automation-toolkit/QaProbeProtocol.js': 688,
@@ -465,4 +469,45 @@ test('5. sync-ft-engine 拆分子单元（EngineModuleClosureResolver / EngineLe
   assert.match(summaryText, /mode=check ok=false/);
   assert.match(summaryText, /lockDetail: missing lock/);
   assert.match(summaryText, /staleFiles \(not deleted\): 1/);
+});
+
+test('6. 双仓 physics-core 6/6 SHA-256 跨仓防漂移自动断言（仅当 ../FTEngine/physics/core 存在时执行，零静态跨仓 import）', async () => {
+  const mirroredFiles = [
+    'CollisionShapes.js',
+    'ContinuousCollisionSweeper.js',
+    'ForceFieldMath.js',
+    'PhysicsCoreContracts.js',
+    'TriangleFlatBvh.js',
+    'XpbdParticleSolver.js',
+  ];
+  const localPhysicsCoreDir = path.join(COMMON_TOOLS_ROOT, 'physics-core');
+  const enginePhysicsCoreDir = path.resolve(COMMON_TOOLS_ROOT, '..', 'FTEngine', 'physics', 'core');
+
+  for (const fileName of mirroredFiles) {
+    assert.equal(
+      existsSync(path.join(localPhysicsCoreDir, fileName)),
+      true,
+      `FTCommonTools/physics-core 缺失核心镜像文件：${fileName}`
+    );
+  }
+
+  if (!existsSync(enginePhysicsCoreDir)) {
+    return;
+  }
+
+  const mismatches = [];
+  for (const fileName of mirroredFiles) {
+    const localPath = path.join(localPhysicsCoreDir, fileName);
+    const enginePath = path.join(enginePhysicsCoreDir, fileName);
+    if (!existsSync(enginePath)) {
+      mismatches.push(`${fileName}: FTEngine/physics/core 缺失镜像文件`);
+      continue;
+    }
+    const localSha = createHash('sha256').update(await readFile(localPath)).digest('hex');
+    const engineSha = createHash('sha256').update(await readFile(enginePath)).digest('hex');
+    if (localSha !== engineSha) {
+      mismatches.push(`${fileName}: FTCommonTools=${localSha.slice(0, 12)} vs FTEngine=${engineSha.slice(0, 12)}`);
+    }
+  }
+  assert.deepEqual(mismatches, [], `发现 physics-core 跨仓镜像 SHA-256 漂移：\n${mismatches.join('\n')}`);
 });

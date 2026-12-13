@@ -11,10 +11,10 @@
    - 强制传入 `--disable-webgpu` 验证 **SteamDeck WebGL2 保底（`1280×800`）** 与 **手机竖屏（`390×844`）**，捕获 `console.error`、`pageerror`、`HTTP >= 400` 与横向滚动条溢出。
    - 零侵入注入统一只读探针 **`window.__FT_QA_PROBE__.getMetrics()`**（兼容 5 款游戏既有 `__FEITU_DEBUG__` / `__FEITU_RPG_DEBUG__` / `__feituTeamDebug` / `__omGame` 并被动统计 WebGL DrawCall / 三角面 / `renderer.info.memory.{geometries,textures}` / FPS / `blur` 防卡键监听）。
    - 支持 `--memory-rounds 10` 连续重开显存单调增长泄漏判定，以及 `--no-commercial`（`dev-server --no-commercial` + CDP 网络拦截 `/shared-assets/*` 与 `synty/*`）程序化回退实机验证。
-3. **商业资产零泄漏与 GPL-3.0 隔离门禁（`ComplianceGateScanner.js`）**
-   - 扫描 `git ls-files`、暂存区（或 `--git-ref <commit>` 历史树），拦截非白名单 `.glb`/`.fbx`/`.unitypackage`/`.mp4`/`.mp3`/`SharedAssets/`/`.dsh-vision-toolkit/`、`Forma` 运行期 GPL-3.0 引用、外部 CDN 与硬编码本机路径，并核对 `.gitignore` 必备规则。
+3. **商业资产零泄漏、GPL-3.0 与开发态编辑器隔离门禁（`ComplianceGateScanner.js`）**
+   - 扫描 `git ls-files`、暂存区（或 `--git-ref <commit>` 历史树），拦截非白名单 `.glb`/`.fbx`/`.unitypackage`/`.mp4`/`.mp3`/`SharedAssets/`/`.dsh-vision-toolkit/`、`Forma` 运行期 GPL-3.0 引用、外部 CDN、硬编码本机路径、`static-dev-server`、以及非开发加载器源码直接导入 `(?:ft-)?editor/*`（含 `editor/viewport/*`、`editor/workbench/*`，仅放行 `*.editor.dev.js`、`*.ft-editor.dev.js`、`tools/`、`tests/` 与 L1 `core/AiDebugSnapshotContract.js`；建议各游戏开发态按需加载器统一采用 `*.editor.dev.js` 命名规范，例如 RPG 的 `FtEditorDevLoader.js` 在 Stage 2 按规范托管），并核对 `.gitignore` 必备规则。
 4. **跨端发行包体检器（`ReleaseBundleAuditor.js`）**
-   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、完整放行 9 类运行期声明式 JSON 资产目录，同时对 `SimpleFileBrain/`、`ft-editor/`（含空目录与 `*.ft-editor.dev.js`）、`content/data/editor-layouts/`（含空目录）、`ftInspector`/`__ftEditor` 开发态入口引用及测试与调试残留报 `ERROR` 红线阻断。
+   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、完整放行 9 类运行期声明式 JSON 资产目录，同时对 `SimpleFileBrain/`、`editor/` & `ft-editor/`（含空目录、`*.editor.dev.js` / `*.ft-editor.dev.js` 及任意 `(?:ft-)?editor/*` 残留静态引用）、`content/data/editor-layouts/`（含空目录）、`static-dev-server/`、`ftInspector`/`__ftEditor`/`AiDebugGizmosOverlay` 开发态引用及测试与调试残留报 `ERROR` 红线阻断。
 
 ## 二、统一只读探针协议（`window.__FT_QA_PROBE__`）
 

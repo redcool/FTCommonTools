@@ -30,7 +30,8 @@ const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
 
 const PLUGIN_PATH_SEGMENT_PATTERN = /(?:^|\/)plugins(?:\/([^/]+))?(?:\/|$)/i;
 
-const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN = /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`/\\])editor\/AiDebug|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/i;
+const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN =
+  /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`/\\])(?:ft-)?editor\/|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/i;
 const ALLOWED_AI_DEBUG_CONTRACT_PATH_PATTERN = /(?:^|\/)core\/aidebugsnapshotcontract\.js$/i;
 const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs']);
 
@@ -479,6 +480,7 @@ export function auditReleaseBundle(options) {
         if (devEntryMatch) {
           const isStaticDevServer = /static-dev-server/i.test(devEntryMatch[0]);
           const isAiGizmo = !isStaticDevServer && /AiDebugGizmosOverlay|_debug_ai|editor\/AiDebug/i.test(devEntryMatch[0]);
+          const isEditorSubpath = !isStaticDevServer && !isAiGizmo && /(?:ft-)?editor\//i.test(devEntryMatch[0]);
           issues.push({
             severity: 'ERROR',
             category: isStaticDevServer
@@ -491,7 +493,9 @@ export function auditReleaseBundle(options) {
               ? `离线发行包包含 Node 开发服务器模块引用残留（${devEntryMatch[0]}，违反 0 KB 剥离红线）`
               : isAiGizmo
                 ? `离线发行包包含 AI Debug Gizmos 开发态引用残留（${devEntryMatch[0]}，违反 0 KB 剥离红线）`
-                : `离线发行包包含开发态编辑器入口引用残留（${devEntryMatch[0]}）`,
+                : isEditorSubpath
+                  ? `离线发行包包含开发态编辑器子路径引用残留（${devEntryMatch[0]}，发包 0 KB 剥离将致 404；开发加载器须命名为 *.editor.dev.js 或 *.ft-editor.dev.js）`
+                  : `离线发行包包含开发态编辑器入口引用残留（${devEntryMatch[0]}）`,
           });
         }
       }

@@ -1024,3 +1024,55 @@ test('ReleaseBundleAuditor & ComplianceGateScanner block static-dev-server leak 
     fs.rmSync(leakedBundle, { recursive: true, force: true });
   }
 });
+
+test('ComplianceGateScanner & ReleaseBundleAuditor block runtime src/ imports of editor/viewport/* and editor/workbench/* while allowing *.editor.dev.js and core/AiDebugSnapshotContract.js (R1-DEF-09)', () => {
+  const bundleWithDeadEditorRef = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-editor-viewport-ref-'));
+  try {
+    // 1. 负向：非开发加载器 src/main.js 直接导入 editor/viewport/* 与 editor/workbench/* 必须被 ComplianceGateScanner 拦截
+    const viewportLeak = scanRuntimeSourceText(
+      'src/main.js',
+      "import { createViewportMath } from '../vendor/FTEngine/editor/viewport/ViewportMathAndPicking.js';\nconsole.log(createViewportMath);\n"
+    );
+    assert.equal(viewportLeak.some((v) => v.category === 'editor-runtime-leak'), true);
+
+    const workbenchLeak = scanRuntimeSourceText(
+      'src/ui/Hud.js',
+      "const mod = await import('../vendor/FTEngine/editor/workbench/FtEditorWorkbenchPanelsRenderer.js');\nconsole.log(mod);\n"
+    );
+    assert.equal(workbenchLeak.some((v) => v.category === 'editor-runtime-leak'), true);
+
+    // 2. 正向：合法 *.editor.dev.js、*.ft-editor.dev.js 与 L1 core/AiDebugSnapshotContract.js 必须放行
+    const allowedDevLoader1 = scanRuntimeSourceText(
+      'src/dev/FtEditorBoot.editor.dev.js',
+      "import { mount } from '../../vendor/FTEngine/editor/viewport/ViewportMathAndPicking.js';\nexport { mount };\n"
+    );
+    assert.equal(allowedDevLoader1.length, 0);
+
+    const allowedDevLoader2 = scanRuntimeSourceText(
+      'src/editor/FeiTuEditorHost.ft-editor.dev.js',
+      "import { mount } from '../../vendor/FTEngine/editor/FtEditorWorkbench.js';\nexport { mount };\n"
+    );
+    assert.equal(allowedDevLoader2.length, 0);
+
+    const allowedContract = scanRuntimeSourceText(
+      'vendor/FTEngine/core/AiDebugSnapshotContract.js',
+      'export const AI_DEBUG_SCHEMA = 1;\n'
+    );
+    assert.equal(allowedContract.length, 0);
+
+    // 3. 负向：已剥离 editor/ 的 dist-web 中若残留 src/main.js -> editor/viewport/* 引用，ReleaseBundleAuditor 必须报 ERROR 阻断发版
+    fs.mkdirSync(path.join(bundleWithDeadEditorRef, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bundleWithDeadEditorRef, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(bundleWithDeadEditorRef, 'src', 'main.js'),
+      "import { pick } from '../vendor/FTEngine/editor/viewport/ViewportMathAndPicking.js';\nconsole.log(pick);\n",
+      'utf8'
+    );
+
+    const audit = auditReleaseBundle({ bundleDirectory: bundleWithDeadEditorRef, targetPlatform: 'web' });
+    assert.equal(audit.passed, false);
+    assert.equal(audit.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-dev-reference-leftover'), true);
+  } finally {
+    fs.rmSync(bundleWithDeadEditorRef, { recursive: true, force: true });
+  }
+});

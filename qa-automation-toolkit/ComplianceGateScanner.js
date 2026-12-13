@@ -94,31 +94,17 @@ const STATIC_DEV_SERVER_RUNTIME_PATTERNS = Object.freeze([
   /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*(?:^|[/\\])static-dev-server(?:[/\\][^"']*)?["']/gi,
 ]);
 
-// FTEngine 历史过渡薄壳目录权威清单（覆盖 Stage R1 全部 23 个旧顶级薄壳目录，含圆桌 M-20261212-002 所列 19 运行期旧壳 + ft-editor 与同级过渡壳；严防误判新 13-Domain 路径如 rendering/box-render）
+// 严禁运行期非开发加载器源码导入开发态编辑器目录（editor/* 或 ft-editor/*），正式包 0 KB 剥离将致 404；合法开发加载器须命名为 *.editor.dev.js 或 *.ft-editor.dev.js
+const EDITOR_RUNTIME_IMPORT_PATTERNS = Object.freeze([
+  /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*(?:^|[/\\])(?:ft-)?editor(?:[/\\][^"']*)?["']/gi,
+]);
+
+// FTEngine 历史过渡薄壳目录权威清单（覆盖 Stage R1 全部 23 个旧顶级薄壳目录；严防误判新 13-Domain 路径如 rendering/box-render）
 export const FT_ENGINE_LEGACY_SHIM_DIRECTORIES = Object.freeze([
-  'ai-kit',
-  'box-render',
-  'character-camera-rig',
-  'character-controller',
-  'ft-animation',
-  'ft-editor',
-  'ft-pbr',
-  'gpu-driven-render',
-  'interactive-field',
-  'physics-kit',
-  'prefab-assembly',
-  'procedural-assets',
-  'scene-spatial',
-  'sky-environment',
-  'splitscreen-ui-timeline',
-  'story-runtime',
-  'terrain-rvt',
-  'terrain-system',
-  'traversal-optics-kit',
-  'vfx-runtime',
-  'weather-daytime',
-  'world-overhead-ui',
-  'world-scale-render',
+  'ai-kit', 'box-render', 'character-camera-rig', 'character-controller', 'ft-animation', 'ft-editor',
+  'ft-pbr', 'gpu-driven-render', 'interactive-field', 'physics-kit', 'prefab-assembly', 'procedural-assets',
+  'scene-spatial', 'sky-environment', 'splitscreen-ui-timeline', 'story-runtime', 'terrain-rvt', 'terrain-system',
+  'traversal-optics-kit', 'vfx-runtime', 'weather-daytime', 'world-overhead-ui', 'world-scale-render',
 ]);
 
 const LEGACY_SHIM_DIRECTORY_SET = new Set(FT_ENGINE_LEGACY_SHIM_DIRECTORIES);
@@ -320,6 +306,7 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
   const normalizedRel = normalizeRelativePath(relativePath).toLowerCase();
   const isDevEditorOwnedFile =
     /(?:^|\/)(?:editor|ft-editor)\//.test(normalizedRel) ||
+    /\.(?:ft-)?editor\.dev\.(?:js|mjs)$/.test(normalizedRel) ||
     /(?:^|\/)core\/aidebugsnapshotcontract\.js$/.test(normalizedRel);
   if (!isDevEditorOwnedFile) {
     for (const gizmoPattern of AI_DEBUG_GIZMOS_RUNTIME_PATTERNS) {
@@ -331,6 +318,19 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
           category: 'ai-debug-gizmos-runtime-leak',
           file: relativePath,
           detail: `运行期源码严禁引入开发态 AI Debug Gizmos（仅允许 L1 core/AiDebugSnapshotContract.js）：${gizmoMatch[0]}`,
+        });
+        break;
+      }
+    }
+    for (const editorPattern of EDITOR_RUNTIME_IMPORT_PATTERNS) {
+      editorPattern.lastIndex = 0;
+      const editorMatch = editorPattern.exec(codeWithoutComments);
+      if (editorMatch) {
+        violations.push({
+          severity: 'ERROR',
+          category: 'editor-runtime-leak',
+          file: relativePath,
+          detail: `运行期源码严禁直接引入开发态编辑器模块（正式包 0 KB 剥离将致 404；开发加载器请命名为 *.editor.dev.js 或 *.ft-editor.dev.js）：${editorMatch[0]}`,
         });
         break;
       }

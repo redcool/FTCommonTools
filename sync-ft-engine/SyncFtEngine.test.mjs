@@ -389,6 +389,58 @@ test('6. sync-ft-engine v2 离线 Worker URL 依赖闭合：自动识别 new URL
   }
 });
 
+test('8. sync-ft-engine 2 段子目录父域闭包修复（R1-DEF-11）：editor/viewport 引用 ../Editor*.js 自动闭合父域 editor 且不拉爆已登记 2 段兄弟域', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-parent-closure-'));
+  try {
+    const engineDir = path.join(root, 'FTEngine');
+    const projectDir = path.join(root, 'ParentClosureGame');
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    writeTextFile(path.join(engineDir, 'package.json'), JSON.stringify({ name: 'ft-engine', version: '0.3.1.0' }, null, 2));
+
+    // editor 顶层含直属脚本 + 无 index.js 的 viewport 子目录反向引用 ../EditorCameraMath.js
+    writeTextFile(path.join(engineDir, 'editor', 'EditorCameraMath.js'), 'export const cam = 1;\n');
+    writeTextFile(path.join(engineDir, 'editor', 'GizmoAxisPicker.js'), 'export const gizmo = 2;\n');
+    writeTextFile(
+      path.join(engineDir, 'editor', 'viewport', 'ViewportMeshBatcher.js'),
+      "import { cam } from '../EditorCameraMath.js';\nimport { gizmo } from '../GizmoAxisPicker.js';\nimport { helper } from './ViewportMath.js';\nexport { cam, gizmo, helper };\n"
+    );
+    writeTextFile(path.join(engineDir, 'editor', 'viewport', 'ViewportMath.js'), 'export const helper = 3;\n');
+
+    // 同时验证已登记 2 段兄弟域 rendering/box-render -> ../common/Gpu.js 仍精准只拉 rendering/common 不拉爆 rendering
+    writeTextFile(path.join(engineDir, 'rendering', 'common', 'index.js'), 'export const gpu = true;\n');
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'box-render', 'index.js'),
+      "import { gpu } from '../common/index.js';\nexport { gpu };\n"
+    );
+    writeTextFile(path.join(engineDir, 'rendering', 'pipeline', 'index.js'), 'export const heavy = true;\n');
+
+    const editorClosure = await resolveModuleDependencyClosure(engineDir, ['editor/viewport'], {
+      allowDevEditorClosure: true,
+    });
+    assert.ok(editorClosure.resolvedModules.includes('editor'), 'editor/viewport 必须自动闭合父域 editor');
+    assert.ok(editorClosure.autoAddedModules.includes('editor'));
+
+    const syncReport = await syncFtEngineToProject({
+      projectRootDirectory: projectDir,
+      manifestOverride: {
+        enginePath: '../FTEngine',
+        targetDir: 'vendor/FTEngine',
+        modules: ['editor/viewport', 'rendering/box-render'],
+        includeDevEditor: false,
+      },
+    });
+    assert.equal(syncReport.ok, true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'editor', 'EditorCameraMath.js')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'editor', 'GizmoAxisPicker.js')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'editor', 'viewport', 'ViewportMeshBatcher.js')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'common', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(projectDir, 'vendor', 'FTEngine', 'rendering', 'pipeline')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('7. sync-ft-engine --check-legacy-shims 精准区分新 13-Domain 路径与历史薄壳旧路径', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-legacy-shims-'));
   try {
