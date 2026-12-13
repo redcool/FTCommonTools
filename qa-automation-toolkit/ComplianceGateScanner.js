@@ -6,18 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const BLOCKED_COMMERCIAL_EXTENSIONS = Object.freeze([
-  '.glb',
-  '.gltf',
-  '.fbx',
-  '.unitypackage',
-  '.ktx2',
-  '.mp4',
-  '.mov',
-  '.mp3',
-  '.wav',
-  '.ogg',
-  '.blend',
-  '.psd',
+  '.glb', '.gltf', '.fbx', '.unitypackage', '.ktx2', '.mp4',
+  '.mov', '.mp3', '.wav', '.ogg', '.blend', '.psd',
 ]);
 
 export const BLOCKED_BRAIN_BINARY_EXTENSIONS = Object.freeze([
@@ -324,8 +314,9 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
     }
     for (const editorPattern of EDITOR_RUNTIME_IMPORT_PATTERNS) {
       editorPattern.lastIndex = 0;
-      const editorMatch = editorPattern.exec(codeWithoutComments);
-      if (editorMatch) {
+      let editorMatch;
+      while ((editorMatch = editorPattern.exec(codeWithoutComments)) !== null) {
+        if (/^import\s*\(\s*["'][^"']*\.(?:ft-)?editor\.dev\.(?:js|mjs)(?:[?#][^"']*)?["']$/i.test(editorMatch[0])) continue;
         violations.push({
           severity: 'ERROR',
           category: 'editor-runtime-leak',

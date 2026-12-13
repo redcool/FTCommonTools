@@ -15,10 +15,11 @@ const COMMON_TOOLS_ROOT = path.resolve(CURRENT_DIR, '..');
 /** SPEC-ENG-KISS-001 单文件非测试源码硬上限（行） */
 const DEFAULT_MAX_SOURCE_LINES = 600;
 
-/** 本轮重构的 3 个主调度器强制上限（行） */
+/** 本轮及历史重构的主调度器强制上限（行） */
 const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'hlod-bake-pipeline/ChunkHlodMeshMerger.js': 550,
   'ktx2-pipeline/OceanSequenceBaker.js': 550,
+  'ktx2-pipeline/TerrainSplatPacker.js': 480,
   'sync-ft-engine/SyncFtEngineCore.js': 550,
 });
 
@@ -52,12 +53,16 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     file: 'ktx2-pipeline/VfxProceduralPatterns.js',
     forbiddenImports: ['generate-vfx-textures.mjs', 'Ktx2TexturePacker.js'],
   },
+  {
+    file: 'ktx2-pipeline/TerrainSplatGenerator.js',
+    forbiddenImports: ['TerrainSplatPacker.js', 'Ktx2TexturePacker.js'],
+  },
 ]);
 
 /**
  * 存量历史超 600 行文件显式豁免清单（只减不增水位锁死）：
  * - physics-core/ 下 3 份为 FTEngine/physics/core/ 跨仓 SHA-256 同源镜像锁死文件；
- * - 其余 10 份为历史 630~924 行存量文件，严禁继续膨胀（超过登记行上限立即失败）。
+ * - 其余 9 份为历史 630~898 行存量文件，严禁继续膨胀（超过登记行上限立即失败）。
  * 一切未列入此表的现有与未来新增非测试 .js/.mjs 文件一律受 600 行硬门禁约束。
  */
 const LEGACY_SHRINK_ONLY_ALLOWLIST = Object.freeze({
@@ -65,8 +70,7 @@ const LEGACY_SHRINK_ONLY_ALLOWLIST = Object.freeze({
   'physics-core/CollisionShapes.js': 1354,
   'physics-core/XpbdParticleSolver.js': 1002,
   'physics-core/TriangleFlatBvh.js': 858,
-  // 历史存量 601~924 行文件（只减不增）
-  'ktx2-pipeline/TerrainSplatPacker.js': 924,
+  // 历史存量 601~898 行文件（只减不增）
   'ktx2-pipeline/Ktx2ContainerCodec.js': 898,
   'qa-automation-toolkit/HeadlessSmokeRunner.js': 883,
   'anim-texture/SocketRegistry.js': 857,
@@ -374,6 +378,31 @@ test('4. ktx2-pipeline 拆分子单元（JonswapOceanSpectrum / OceanKtx2ArrayEn
     await encoder.tryBakeOceanViaBlender({ width: 8, height: 8, frameCount: 4, blenderInfo: { available: false, version: null } }),
     null
   );
+
+  // TerrainSplatGenerator 拆分子单元 100% 绑定等价与纯函数契约校验（v0.0.1.42）
+  const terrainGen = await import(pathToFileURL(path.join(COMMON_TOOLS_ROOT, 'ktx2-pipeline/TerrainSplatGenerator.js')).href);
+  const terrainPacker = await import(pathToFileURL(path.join(COMMON_TOOLS_ROOT, 'ktx2-pipeline/TerrainSplatPacker.js')).href);
+  for (const name of [
+    'TERRAIN_ORM_CHANNEL_ORDER',
+    'TERRAIN_SPLAT_LAYER_COUNT',
+    'TERRAIN_LOW_POWER_VRAM_BUDGET_BYTES',
+    'DEFAULT_WASTELAND_SPLAT_LAYERS',
+    'assertTerrainOrmChannelOrder',
+    'assertTerrainWeightProfile',
+    'normalizeAndValidateSplatWeights',
+    'generateProceduralTerrainLayerTextures',
+    'generateProceduralBaseAndWeightMaps',
+    'generateSharedMicroNoiseTextures',
+  ]) {
+    assert.strictEqual(terrainPacker[name], terrainGen[name], `TerrainSplatPacker.${name} 必须与 TerrainSplatGenerator 严格同引用`);
+    assert.strictEqual(facade[name], terrainGen[name], `ktx2-pipeline/index.js.${name} 必须与 TerrainSplatGenerator 严格同引用`);
+  }
+  assert.throws(() => terrainGen.assertTerrainOrmChannelOrder('ROM'), /ORM/);
+  assert.throws(() => terrainGen.assertTerrainWeightProfile('etc1s'), /uastc/);
+  const norm = terrainGen.normalizeAndValidateSplatWeights(new Uint8Array([0, 0, 0, 0, 100, 100, 100, 100]), 2, 1);
+  assert.equal(norm.zeroWeightFallbackCount, 1);
+  assert.equal(norm.normalizedRgba[0] + norm.normalizedRgba[1] + norm.normalizedRgba[2] + norm.normalizedRgba[3], 255);
+  assert.equal(norm.normalizedRgba[4] + norm.normalizedRgba[5] + norm.normalizedRgba[6] + norm.normalizedRgba[7], 255);
 });
 
 test('5. sync-ft-engine 拆分子单元（EngineModuleClosureResolver / EngineLegacyShimScanner）独立单测与 100% 导出等价', async () => {

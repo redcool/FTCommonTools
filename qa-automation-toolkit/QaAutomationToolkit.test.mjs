@@ -1076,3 +1076,60 @@ test('ComplianceGateScanner & ReleaseBundleAuditor block runtime src/ imports of
     fs.rmSync(bundleWithDeadEditorRef, { recursive: true, force: true });
   }
 });
+
+test('ReleaseBundleAuditor & ComplianceGateScanner allow sanctioned *.editor.dev.js and *.ft-editor.dev.js dynamic loader specifiers while blocking direct editor/* imports (R2-DEF-08)', () => {
+  const cleanDevLoaderBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-r2def08-clean-'));
+  const bypassBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-r2def08-bypass-'));
+  try {
+    // 1. 正向：dist-web 中 src/main.js 按需动态引用 GW FeiTuEditorHost.ft-editor.dev.js 与 RPG FtEditorWorkbenchLoader.editor.dev.js 绝不误拦
+    fs.mkdirSync(path.join(cleanDevLoaderBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDevLoaderBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanDevLoaderBundle, 'src', 'main.js'),
+      [
+        "async function loadDev(isLocal) {",
+        "  if (!isLocal) return null;",
+        "  const modA = await import('./editor/FeiTuEditorHost.ft-editor.dev.js').catch(() => null);",
+        "  const modB = await import('./editor/FtEditorWorkbenchLoader.editor.dev.js').catch(() => null);",
+        "  return { modA, modB };",
+        "}",
+        "export { loadDev };",
+      ].join('\n'),
+      'utf8'
+    );
+    const cleanAudit = auditReleaseBundle({ bundleDirectory: cleanDevLoaderBundle, targetPlatform: 'web' });
+    assert.equal(cleanAudit.passed, true, `合法 *.ft-editor.dev.js / *.editor.dev.js 动态加载器不得被误拦：${JSON.stringify(cleanAudit.issues)}`);
+
+    // ComplianceGateScanner 对上述动态 import('...*.ft-editor.dev.js') 亦放行，但静态 import 仍阻断（防止发行包 404）
+    const dynamicDevScan = scanRuntimeSourceText(
+      'src/main.js',
+      "if (isLocal) { import('./editor/FeiTuEditorHost.ft-editor.dev.js').catch(() => null); }\n"
+    );
+    assert.equal(dynamicDevScan.length, 0);
+
+    const staticDevImportScan = scanRuntimeSourceText(
+      'src/main.js',
+      "import { boot } from './editor/FeiTuEditorHost.ft-editor.dev.js';\nconsole.log(boot);\n"
+    );
+    assert.equal(staticDevImportScan.some((v) => v.category === 'editor-runtime-leak'), true);
+
+    // 2. 负向防绕过：同一文件前有合法 *.ft-editor.dev.js，后夹带普通 vendor/FTEngine/editor/viewport/* 引用仍必须被阻断
+    fs.mkdirSync(path.join(bypassBundle, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(bypassBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(bypassBundle, 'src', 'main.js'),
+      [
+        "const okLoader = './editor/FeiTuEditorHost.ft-editor.dev.js';",
+        "import { pick } from '../vendor/FTEngine/editor/viewport/ViewportMathAndPicking.js';",
+        "console.log(okLoader, pick);",
+      ].join('\n'),
+      'utf8'
+    );
+    const bypassAudit = auditReleaseBundle({ bundleDirectory: bypassBundle, targetPlatform: 'web' });
+    assert.equal(bypassAudit.passed, false);
+    assert.equal(bypassAudit.issues.some((item) => item.severity === 'ERROR' && item.category === 'ft-editor-dev-reference-leftover'), true);
+  } finally {
+    fs.rmSync(cleanDevLoaderBundle, { recursive: true, force: true });
+    fs.rmSync(bypassBundle, { recursive: true, force: true });
+  }
+});

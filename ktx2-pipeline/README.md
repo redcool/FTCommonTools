@@ -17,7 +17,8 @@
 | `Ktx2PresetPlanner.js` | 纹理语义类型推断、`ASTC 4×4/6×6/8×8` / `RG+BA` 双法线锁 `4×4` 拒 `BC5/8×8` 契约、桌面/移动双变体映射与零盘符 `ktx2-manifest.json` 显存预算规划器 |
 | `Ktx2TexturePacker.js` | 离线 KTX2 单文件/批处理编排器（`<750` 行）：协调纯 JS 回退、原生 `toktx`/`astcenc` 双轨编码与 `--skip-existing` 增量跳过，并 100% 重导出上述子模块既有公开符号以保持向后兼容 |
 | `pack-ktx2.mjs` | 离线命令行打包 CLI 入口（支持 `--astc-block 4x4|6x6|8x8`、`--type dual_normal`、`--detail-normal`、`--tools-bin`、`--fallback-js`） |
-| `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包器：强制锁死 `ORM`（拒 `ROM`）、强制 `splat_weight` 仅 `uastc` 且逐像素归一化 `R+G+B+A === 255`、输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
+| `TerrainSplatGenerator.js` | Phase F1 地形 `BaseMap + 4-Splat` 契约校验（锁死 `ORM` 拒 `ROM`、`splat_weight` 强制 `uastc` 逐像素归一化）、程序化无缝地表与清单显存预算纯核心子单元（`<= 550L`，零 fs 依赖、零反向导入） |
+| `TerrainSplatPacker.js` | Phase F1 地形 `BaseMap + 4-Splat` 双档套图打包主调度器（`<= 480L`，100% 兼容重导出 `TerrainSplatGenerator` 既有符号）：输出省电档（`<= 3.0 MB`）与高配档（`+4 Normal_XY +4 ORM`，降幅 `>= 70%`）及零盘符 `terrain-splat-manifest.json` |
 | `pack-terrain-splat.mjs` | 地形 `BaseMap + 4-Splat` 双档套图离线 CLI 入口 |
 | `JonswapOceanSpectrum.js` | 纯无状态周期 JONSWAP 频谱海面合成器与单层 2D 3D 法线重归一降采样核心子单元（`<= 600L`，零 fs/子进程依赖、零反向导入） |
 | `OceanKtx2ArrayEncoder.js` | Blender 5.2+ 无头海面桥接与 64 帧海面 KTX2 Texture2DArray（纯 JS ZLIB + 原生 `astcenc` 并发块压）编码核心子单元（`<= 600L`，零反向导入） |
@@ -37,7 +38,7 @@
 
 | KVD 键名 | 示例值 | 说明 |
 | --- | --- | --- |
-| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.41` | 离线生成器标识 |
+| `KTXwriter` | `FTCommonTools/ktx2-pipeline 0.0.1.42` | 离线生成器标识 |
 | `ft_profile` | `uastc` / `etc1s` | 高画质（Albedo/Normal/ORM/DualNormal）或远景轻载档位 |
 | `ft_channel_layout` | `rgba_srgb` / `normal_xy_linear` / `orm_linear` / `dual_normal_rgba_linear` / `ocean_array_rgba_linear` | 运行期着色器通道解包契约 |
 | `ft_color_space` | `srgb` / `linear` | 纹理采样色彩空间 |
