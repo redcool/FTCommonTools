@@ -444,3 +444,48 @@ test('7. Ktx2ContainerCodec 支持 layerCount=64 Texture2DArray（ASTC 6x6 64 �
     /layers 数量不匹配/
   );
 });
+
+test('7. Ktx2TexturePacker.js 巨石拆解结构守门（<750 行）与全量既有导出 100% 向后兼容', async () => {
+  const packerPath = path.join(MODULE_ROOT, 'Ktx2TexturePacker.js');
+  const packerSource = await readFile(packerPath, 'utf8');
+  const lineCount = packerSource.split(/\r?\n/).length;
+  assert.ok(lineCount < 750, `Ktx2TexturePacker.js 行数必须 < 750，实际为 ${lineCount}`);
+
+  // 校验拆出的 3 个高内聚子模块均存在且零跨模块相对引用
+  for (const subModuleFile of ['PngPixelCodec.js', 'NativeCliToolDiscovery.js', 'Ktx2PresetPlanner.js']) {
+    const subSource = await readFile(path.join(MODULE_ROOT, subModuleFile), 'utf8');
+    assert.equal(
+      /^\s*(?:import|export)\s+[\s\S]*?from\s+['"]\.\.\//m.test(subSource),
+      false,
+      `${subModuleFile} 严禁跨模块 import`
+    );
+  }
+
+  // 校验 Ktx2TexturePacker.js 与 ktx2-pipeline/index.js 完整保留全部 14 个既有公开导出且严格同引用
+  const packerNs = await import('../Ktx2TexturePacker.js');
+  const indexNs = await import('../index.js');
+  const expectedLegacyExports = [
+    'ASTC_BLOCK_OPTIONS',
+    'buildKtx2Manifest',
+    'decodePngBuffer',
+    'detectExternalKtx2Tools',
+    'encodePngBuffer',
+    'inferTextureTypeFromFilename',
+    'loadTexturePixelsFromFile',
+    'packRgbaPixelsToKtx2Buffer',
+    'packTextureFileToKtx2',
+    'packTexturesBatch',
+    'resolveAstcBlockSize',
+    'resolveChannelContract',
+    'resolveDualVariantTargets',
+    'resolveNativeToolsBinDirectories',
+  ];
+  for (const exportName of expectedLegacyExports) {
+    assert.notEqual(packerNs[exportName], undefined, `Ktx2TexturePacker.js 缺失既有导出：${exportName}`);
+    assert.strictEqual(
+      indexNs[exportName],
+      packerNs[exportName],
+      `ktx2-pipeline/index.js 导出 ${exportName} 必须与 Ktx2TexturePacker.js 保持严格同引用`
+    );
+  }
+});

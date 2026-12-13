@@ -234,3 +234,32 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
     await rm(tempProjectRoot, { recursive: true, force: true });
   }
 });
+
+test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
+  const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.name, 'ft-common-tools');
+  assert.equal(pkg.version, '0.0.1.39');
+  assert.equal(pkg.type, 'module');
+
+  const netSyncIndexSource = await readFile(path.join(COMMON_TOOLS_ROOT, 'net-sync', 'index.js'), 'utf8');
+  assert.match(netSyncIndexSource, /@deprecated-in-favor-of\s+FTEngine\/network\//);
+
+  const netSyncReadme = await readFile(path.join(COMMON_TOOLS_ROOT, 'net-sync', 'Readme.md'), 'utf8');
+  assert.match(netSyncReadme, /@deprecated-in-favor-of\s+FTEngine\/network\//);
+
+  const rootReadme = await readFile(path.join(COMMON_TOOLS_ROOT, 'README.md'), 'utf8');
+  assert.match(rootReadme, /双仓单一真源与职责边界表/);
+  assert.match(rootReadme, /@deprecated-in-favor-of\s+FTEngine\/network\//);
+
+  // 确保标注 @deprecated 后 net-sync 既有运行期导出 100% 保持兼容
+  const netSyncNs = await import(pathToFileURL(path.join(COMMON_TOOLS_ROOT, 'net-sync', 'index.js')).href);
+  for (const symbolName of [
+    'encodePacket',
+    'decodePacket',
+    'createSnapshotInterpolator',
+    'createClientPredictionRollback',
+    'createLoopbackTransportPair',
+  ]) {
+    assert.equal(typeof netSyncNs[symbolName], 'function', `net-sync 必须保持向后兼容导出：${symbolName}`);
+  }
+});
