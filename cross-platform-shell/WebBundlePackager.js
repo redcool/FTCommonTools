@@ -32,6 +32,7 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'ft-editor',
   'editor-layouts',
   '_debug_ai',
+  'static-dev-server',
   '.trash',
   'tmp',
   '.dsh-vision-toolkit',

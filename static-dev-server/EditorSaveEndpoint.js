@@ -58,6 +58,40 @@ export function isLoopbackRemoteAddress(remoteAddress) {
   );
 }
 
+const ALLOWED_LOOPBACK_ORIGIN_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * 判断 HTTP Origin 头是否为允许的本机回环源（无 Origin 头的本机 Node/CLI 请求直接放行）。
+ * 严格放行 http://127.0.0.1[:port]、http://localhost[:port]、http://[::1][:port]，拒绝外部域名与 null 源。
+ * @param {string | undefined | null} originHeader - 请求头 Origin。
+ * @returns {boolean} 允许返回 true。
+ */
+export function isAllowedLoopbackOrigin(originHeader) {
+  if (originHeader === undefined || originHeader === null) return true;
+  const trimmed = String(originHeader).trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:') return false;
+    return ALLOWED_LOOPBACK_ORIGIN_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 判断请求是否被浏览器标注为跨站请求（Sec-Fetch-Site: cross-site）。
+ * @param {import('node:http').IncomingMessage | { headers?: Record<string, string | string[] | undefined> }} request - HTTP 请求。
+ * @returns {boolean} 为跨站请求返回 true。
+ */
+export function isCrossSiteFetchRequest(request) {
+  const rawValue = request?.headers?.['sec-fetch-site'];
+  const normalized = String(Array.isArray(rawValue) ? rawValue[0] : rawValue || '')
+    .trim()
+    .toLowerCase();
+  return normalized === 'cross-site';
+}
+
 /**
  * 归一化允许写入的相对路径前缀列表。
  * @param {readonly string[] | undefined} allowedPrefixes - 前缀数组。
@@ -346,6 +380,25 @@ export function createEditorSaveHandler(options) {
         ok: false,
         error: 'forbidden_non_loopback',
         message: '安全拒绝：FTEditor 本地端点仅允许回环地址（127.0.0.1 / ::1）访问',
+      });
+      return true;
+    }
+
+    if (isCrossSiteFetchRequest(request)) {
+      sendJsonResponse(response, 403, {
+        ok: false,
+        error: 'forbidden_cross_site_request',
+        message: '安全拒绝：禁止跨站请求（Sec-Fetch-Site: cross-site）访问本机开发端点',
+      });
+      return true;
+    }
+
+    const originHeader = request?.headers?.origin;
+    if (originHeader !== undefined && !isAllowedLoopbackOrigin(Array.isArray(originHeader) ? originHeader[0] : originHeader)) {
+      sendJsonResponse(response, 403, {
+        ok: false,
+        error: 'forbidden_origin',
+        message: '安全拒绝：Origin 非法或非本机回环源（仅允许 http://127.0.0.1 / localhost / [::1]）',
       });
       return true;
     }

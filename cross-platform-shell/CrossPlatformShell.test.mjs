@@ -456,3 +456,46 @@ test('WebBundlePackager strips AiDebugGizmosOverlay and _debug_ai (0 KB) while p
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('WebBundlePackager strips vendor/FTCommonTools/static-dev-server (0 KB) from release dist-web', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-shell-devserver-strip-'));
+  try {
+    const projectDirectory = path.join(tempRoot, 'FeiTuDevServerStripSample');
+    fs.mkdirSync(path.join(projectDirectory, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTCommonTools', 'static-dev-server'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'vendor', 'FTCommonTools', 'core-math'), { recursive: true });
+    fs.mkdirSync(path.join(projectDirectory, 'tools'), { recursive: true });
+
+    fs.writeFileSync(path.join(projectDirectory, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'src', 'main.js'), 'export const ok = true;\n', 'utf8');
+    fs.writeFileSync(path.join(projectDirectory, 'vendor', 'FTCommonTools', 'core-math', 'index.js'), 'export const PI2 = 6.28;\n', 'utf8');
+    fs.writeFileSync(
+      path.join(projectDirectory, 'vendor', 'FTCommonTools', 'static-dev-server', 'StaticDevServer.js'),
+      'import http from "node:http";\nexport const server = http;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(projectDirectory, 'vendor', 'FTCommonTools', 'static-dev-server', 'EditorSaveEndpoint.js'),
+      'export const save = true;\n',
+      'utf8'
+    );
+
+    const cfg = Object.assign(
+      buildDefaultShellConfigTemplate({ projectId: 'FeiTuDevServerStripSample', productName: '开发服剥离测试', version: '0.1.0.0' }),
+      { runtimeEntries: ['index.html', 'src', 'vendor'] }
+    );
+    fs.writeFileSync(path.join(projectDirectory, 'tools', 'shell.config.json'), JSON.stringify(cfg), 'utf8');
+
+    const report = await runCrossPlatformShellOrchestrator({
+      action: 'bundle',
+      projectRootDirectory: projectDirectory,
+      outputRootDirectory: path.join(projectDirectory, 'tmp', 'dist-no-devserver'),
+    });
+    assert.equal(report.ok, true);
+    const distDir = report.webBundle.outputDirectory;
+    assert.equal(fs.existsSync(path.join(distDir, 'vendor', 'FTCommonTools', 'core-math', 'index.js')), true);
+    assert.equal(fs.existsSync(path.join(distDir, 'vendor', 'FTCommonTools', 'static-dev-server')), false);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

@@ -89,6 +89,11 @@ const AI_DEBUG_GIZMOS_RUNTIME_PATTERNS = Object.freeze([
   /["'`](?:[^"'`]*[/\\])?_debug_ai[/\\][^"'`]*["'`]/gi,
 ]);
 
+// 严禁浏览器运行期源码（src/ 等）引入 Node 开发服务器模块 static-dev-server（tools/dev-server.mjs 与测试脚本已由 isRuntimeCodeFile 放行）
+const STATIC_DEV_SERVER_RUNTIME_PATTERNS = Object.freeze([
+  /(?:from\s+|import\s*\(\s*|import\s+|require\s*\(\s*)["'][^"']*(?:^|[/\\])static-dev-server(?:[/\\][^"']*)?["']/gi,
+]);
+
 // FTEngine 历史过渡薄壳目录权威清单（覆盖 Stage R1 全部 23 个旧顶级薄壳目录，含圆桌 M-20261212-002 所列 19 运行期旧壳 + ft-editor 与同级过渡壳；严防误判新 13-Domain 路径如 rendering/box-render）
 export const FT_ENGINE_LEGACY_SHIM_DIRECTORIES = Object.freeze([
   'ai-kit',
@@ -326,6 +331,23 @@ export function scanRuntimeSourceText(relativePath, fileContent) {
           category: 'ai-debug-gizmos-runtime-leak',
           file: relativePath,
           detail: `运行期源码严禁引入开发态 AI Debug Gizmos（仅允许 L1 core/AiDebugSnapshotContract.js）：${gizmoMatch[0]}`,
+        });
+        break;
+      }
+    }
+  }
+
+  const isInsideStaticDevServerModule = /(?:^|\/)static-dev-server\//.test(normalizedRel);
+  if (!isInsideStaticDevServerModule) {
+    for (const devServerPattern of STATIC_DEV_SERVER_RUNTIME_PATTERNS) {
+      devServerPattern.lastIndex = 0;
+      const devServerMatch = devServerPattern.exec(codeWithoutComments);
+      if (devServerMatch) {
+        violations.push({
+          severity: 'ERROR',
+          category: 'static-dev-server-runtime-leak',
+          file: relativePath,
+          detail: `浏览器运行期源码严禁引入 Node 开发服务器模块 static-dev-server（仅允许 tools/dev-server.mjs 使用）：${devServerMatch[0]}`,
         });
         break;
       }

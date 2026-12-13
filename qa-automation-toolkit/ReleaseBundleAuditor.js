@@ -10,6 +10,7 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor(\/|$)/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts(\/|$)/i },
   { id: 'ai-debug-gizmos-leftover', label: 'AI Debug Gizmos 开发态调试残留（AiDebugGizmosOverlay/_debug_ai）', matcher: /(?:^|\/)(?:_debug_ai(?:\/|$)|(?:.*\/)?aidebuggizmos(?:overlay)?[^/]*\.(?:js|mjs|cjs|ts)$|(?:.*\/)?editor\/aidebug[^/]*)/i },
+  { id: 'static-dev-server-leftover', label: 'Node 开发服务器模块残留（static-dev-server/）', matcher: /(^|\/)static-dev-server(\/|$)/i },
   { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.(?:ft-)?editor\.dev\.(?:js|mjs)$/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
@@ -24,11 +25,12 @@ const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor$/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts$/i },
   { id: 'ai-debug-gizmos-leftover', label: 'AI Debug Gizmos 调试目录残留（_debug_ai/）', matcher: /(^|\/)_debug_ai$/i },
+  { id: 'static-dev-server-leftover', label: 'Node 开发服务器目录残留（static-dev-server/）', matcher: /(^|\/)static-dev-server$/i },
 ]);
 
 const PLUGIN_PATH_SEGMENT_PATTERN = /(?:^|\/)plugins(?:\/([^/]+))?(?:\/|$)/i;
 
-const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN = /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`/\\])editor\/AiDebug/i;
+const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN = /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`/\\])editor\/AiDebug|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/i;
 const ALLOWED_AI_DEBUG_CONTRACT_PATH_PATTERN = /(?:^|\/)core\/aidebugsnapshotcontract\.js$/i;
 const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs']);
 
@@ -475,14 +477,21 @@ export function auditReleaseBundle(options) {
           : textContent.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
         const devEntryMatch = FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN.exec(strippedForDevCheck);
         if (devEntryMatch) {
-          const isAiGizmo = /AiDebugGizmosOverlay|_debug_ai|editor\/AiDebug/i.test(devEntryMatch[0]);
+          const isStaticDevServer = /static-dev-server/i.test(devEntryMatch[0]);
+          const isAiGizmo = !isStaticDevServer && /AiDebugGizmosOverlay|_debug_ai|editor\/AiDebug/i.test(devEntryMatch[0]);
           issues.push({
             severity: 'ERROR',
-            category: isAiGizmo ? 'ai-debug-gizmos-reference-leftover' : 'ft-editor-dev-reference-leftover',
+            category: isStaticDevServer
+              ? 'static-dev-server-reference-leftover'
+              : isAiGizmo
+                ? 'ai-debug-gizmos-reference-leftover'
+                : 'ft-editor-dev-reference-leftover',
             file: relativePath,
-            detail: isAiGizmo
-              ? `离线发行包包含 AI Debug Gizmos 开发态引用残留（${devEntryMatch[0]}，违反 0 KB 剥离红线）`
-              : `离线发行包包含开发态编辑器入口引用残留（${devEntryMatch[0]}）`,
+            detail: isStaticDevServer
+              ? `离线发行包包含 Node 开发服务器模块引用残留（${devEntryMatch[0]}，违反 0 KB 剥离红线）`
+              : isAiGizmo
+                ? `离线发行包包含 AI Debug Gizmos 开发态引用残留（${devEntryMatch[0]}，违反 0 KB 剥离红线）`
+                : `离线发行包包含开发态编辑器入口引用残留（${devEntryMatch[0]}）`,
           });
         }
       }

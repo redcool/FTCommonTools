@@ -11,6 +11,7 @@ import test from 'node:test';
 import {
   FT_ENGINE_LEGACY_SHIM_DIRECTORIES,
   auditGitignoreRules,
+  isRuntimeCodeFile,
   runComplianceGateScan,
   scanLegacyShimImports,
   scanRuntimeSourceText,
@@ -980,5 +981,46 @@ test('ComplianceGateScanner scanLegacyShimImports passes on clean 13-Domain impo
   } finally {
     fs.rmSync(cleanProject, { recursive: true, force: true });
     fs.rmSync(legacyProject, { recursive: true, force: true });
+  }
+});
+
+test('ReleaseBundleAuditor & ComplianceGateScanner block static-dev-server leak in dist-web and browser src/ while allowing tools/', () => {
+  const leakedBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-devserver-bundle-'));
+  try {
+    fs.mkdirSync(path.join(leakedBundle, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(leakedBundle, 'vendor', 'FTCommonTools', 'static-dev-server'), { recursive: true });
+    fs.writeFileSync(path.join(leakedBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(leakedBundle, 'src', 'main.js'),
+      "import { startStaticDevServer } from '../vendor/FTCommonTools/static-dev-server/StaticDevServer.js';\nconsole.log(startStaticDevServer);\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(leakedBundle, 'vendor', 'FTCommonTools', 'static-dev-server', 'StaticDevServer.js'),
+      'export const x = 1;\n',
+      'utf8'
+    );
+
+    const audit = auditReleaseBundle({ bundleDirectory: leakedBundle, targetPlatform: 'web' });
+    assert.equal(audit.passed, false);
+    assert.equal(audit.issues.some((item) => item.category === 'static-dev-server-leftover'), true);
+    assert.equal(audit.issues.some((item) => item.category === 'static-dev-server-reference-leftover'), true);
+
+    // 浏览器运行期 src/ 静态导入 static-dev-server 必须阻断
+    const srcLeak = scanRuntimeSourceText(
+      'src/bootstrap.js',
+      "import { createEditorSaveHandler } from '../vendor/FTCommonTools/static-dev-server/EditorSaveEndpoint.js';\n"
+    );
+    assert.equal(srcLeak.some((v) => v.category === 'static-dev-server-runtime-leak'), true);
+
+    // tools/dev-server.mjs 不在运行期扫描范围（放行开发工具），且 static-dev-server 内部自身文件不误报
+    assert.equal(isRuntimeCodeFile('tools/dev-server.mjs'), false);
+    const selfScan = scanRuntimeSourceText(
+      'vendor/FTCommonTools/static-dev-server/StaticDevServer.js',
+      "import { createEditorSaveHandler } from './EditorSaveEndpoint.js';\n"
+    );
+    assert.equal(selfScan.length, 0);
+  } finally {
+    fs.rmSync(leakedBundle, { recursive: true, force: true });
   }
 });

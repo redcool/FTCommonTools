@@ -15,6 +15,8 @@ import {
   DEFAULT_EDITOR_SAVE_PREFIXES,
   EDITOR_HEALTH_ENDPOINT_PATH,
   EDITOR_SAVE_ENDPOINT_PATH,
+  isAllowedLoopbackOrigin,
+  isCrossSiteFetchRequest,
   isLoopbackRemoteAddress,
   validateEditorSaveRelativePath,
 } from './EditorSaveEndpoint.js';
@@ -26,6 +28,8 @@ export {
   DEFAULT_EDITOR_SAVE_PREFIXES,
   EDITOR_HEALTH_ENDPOINT_PATH,
   EDITOR_SAVE_ENDPOINT_PATH,
+  isAllowedLoopbackOrigin,
+  isCrossSiteFetchRequest,
   isLoopbackRemoteAddress,
   validateEditorSaveRelativePath,
 };
@@ -96,9 +100,22 @@ export async function startStaticDevServer(options) {
         return;
       }
 
-      const requestedPath = requestUrl.pathname === '/'
+      let decodedPathname = requestUrl.pathname;
+      if (decodedPathname !== '/') {
+        try {
+          decodedPathname = decodeURIComponent(decodedPathname);
+        } catch (decodeError) {
+          if (decodeError instanceof URIError) {
+            response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+            response.end('Bad Request: Malformed URI');
+            return;
+          }
+          throw decodeError;
+        }
+      }
+      const requestedPath = decodedPathname === '/'
         ? DEFAULT_ENTRY_FILE
-        : decodeURIComponent(requestUrl.pathname).replace(/^\/+/, '');
+        : decodedPathname.replace(/^\/+/, '');
       const resolvedPath = path.resolve(rootDirectory, requestedPath);
 
       // 防止路径穿越读到站点根目录之外的文件。

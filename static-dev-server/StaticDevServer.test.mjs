@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_EDITOR_SAVE_PREFIXES,
+  isAllowedLoopbackOrigin,
   isLoopbackRemoteAddress,
   parseStaticDevServerCliArguments,
   startStaticDevServer,
@@ -520,6 +521,95 @@ test('StaticDevServer 为 .wgsl 与 .ktx2 返回正确 MIME（Stage R2 WebGPU/KT
     const ktx2Res = await fetch(new URL('assets/albedo.ktx2', server.url));
     assert.equal(ktx2Res.status, 200);
     assert.equal(ktx2Res.headers.get('content-type'), 'image/ktx2');
+  } finally {
+    await server.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('StaticDevServer 畸形 percent-encoding URL 返回 400 Bad Request（防 URIError 500）', async () => {
+  const rootDirectory = await createFixtureSite();
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4395,
+    onReady: () => {},
+  });
+  try {
+    for (const malformedPath of ['/%E0%A4%A', '/%ZZ', '/assets/%c0%af']) {
+      const res = await fetch(`http://127.0.0.1:${server.port}${malformedPath}`);
+      assert.equal(res.status, 400, `畸形 URL ${malformedPath} 应返回 400，实际 ${res.status}`);
+      assert.match(await res.text(), /Bad Request/i);
+    }
+  } finally {
+    await server.close();
+    await rm(rootDirectory, { recursive: true, force: true });
+  }
+});
+
+test('EditorSaveEndpoint 严格校验 Origin 与 Sec-Fetch-Site CSRF 防护（外域/cross-site 拒返 403，回环与无 Origin CLI 放行）', async () => {
+  assert.equal(isAllowedLoopbackOrigin(undefined), true);
+  assert.equal(isAllowedLoopbackOrigin(''), true);
+  assert.equal(isAllowedLoopbackOrigin('http://127.0.0.1:4180'), true);
+  assert.equal(isAllowedLoopbackOrigin('http://localhost:5173'), true);
+  assert.equal(isAllowedLoopbackOrigin('http://[::1]:4180'), true);
+  assert.equal(isAllowedLoopbackOrigin('https://evil.example'), false);
+  assert.equal(isAllowedLoopbackOrigin('http://evil.example:4180'), false);
+  assert.equal(isAllowedLoopbackOrigin('https://127.0.0.1:4180'), false);
+  assert.equal(isAllowedLoopbackOrigin('null'), false);
+
+  const rootDirectory = await createFixtureSite();
+  const server = await startStaticDevServer({
+    rootDirectory,
+    port: 4400,
+    enableEditorSave: true,
+    onReady: () => {},
+  });
+  try {
+    // 1. 外部 Origin 拒绝 403
+    for (const badOrigin of ['https://evil.example', 'http://attacker.local:8080', 'null']) {
+      const res = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: badOrigin,
+        },
+        body: JSON.stringify({ path: 'content/data/prefabs/csrf.prefab.json', content: { ok: false } }),
+      });
+      assert.equal(res.status, 403, `外部 Origin=${badOrigin} 必须返回 403`);
+      assert.equal((await res.json()).error, 'forbidden_origin');
+    }
+
+    // 2. Sec-Fetch-Site: cross-site 拒绝 403（覆盖 /save 与 /health）
+    const crossSiteSave = await fetch(new URL('/__ft-editor/save', server.url), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({ path: 'content/data/prefabs/csrf2.prefab.json', content: { ok: false } }),
+    });
+    assert.equal(crossSiteSave.status, 403);
+    assert.equal((await crossSiteSave.json()).error, 'forbidden_cross_site_request');
+
+    const crossSiteHealth = await fetch(new URL('/__ft-editor/health', server.url), {
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(crossSiteHealth.status, 403);
+    assert.equal((await crossSiteHealth.json()).error, 'forbidden_cross_site_request');
+
+    // 3. 合法回环 Origin + same-origin 放行 200
+    for (const goodOrigin of [`http://127.0.0.1:${server.port}`, `http://localhost:${server.port}`, `http://[::1]:${server.port}`]) {
+      const okRes = await fetch(new URL('/__ft-editor/save', server.url), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: goodOrigin,
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ path: 'content/data/prefabs/loopback_ok.prefab.json', content: { origin: goodOrigin } }),
+      });
+      assert.equal(okRes.status, 200, `合法回环 Origin=${goodOrigin} 应放行 200`);
+    }
   } finally {
     await server.close();
     await rm(rootDirectory, { recursive: true, force: true });
