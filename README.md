@@ -1,8 +1,10 @@
-# FTCommonTools (`v0.0.1.36`)
+# FTCommonTools (`v0.0.1.37`)
 
 Reusable, framework-free modules shared by our game projects (mobile + Steam).
 
-通用模块库（当前基线 **`v0.0.1.36`** · 共 **24 个独立模块** · **28 套 / 168 条零依赖 Node 单测全绿**）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+通用模块库（当前基线 **`v0.0.1.37`** · 共 **24 个独立模块** · **16 个统一 `index.js` 门面** · **29 套 / 172 条零依赖 Node 单测全绿**）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+
+> **统一门面（`index.js` · 16/24 模块）**：`core-math`、`data-memory`、`physics-core`、`net-sync`、`ktx2-pipeline`、`hlod-bake-pipeline`、`sync-ft-engine`、`anim-texture`、`input-actions`、`cross-platform-shell`、`audio-mixer`、`world-streaming`、`responsive-viewport`、`floating-joystick`、`csv-binary-table`、`structured-logger`（全部严守零跨模块 `import` 与 100% 向后兼容细粒度子文件路径导入；其余 8 个离线 CLI / 单文件工具保持独立入口）。
 
 ---
 
@@ -47,7 +49,7 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 ## Verify / 验证
 
 ```powershell
-node --test .\core-math\CoreMath.test.mjs .\physics-core\PhysicsCore.test.mjs .\data-memory\DataMemory.test.mjs .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\audio-mixer\AudioMixer.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\anim-texture\MultiClipBlendTree.test.mjs .\anim-texture\SocketAndSpring.test.mjs .\world-streaming\WorldStreaming.test.mjs .\net-sync\NetSync.test.mjs .\static-dev-server\StaticDevServer.test.mjs .\unitypackage-fbx-glb-pipeline\SyntyGlbPipeline.test.mjs .\mesh-decimation-pipeline\MeshDecimationPipeline.test.mjs .\meshlet-bake-pipeline\MeshletBakePipeline.test.mjs .\fracture-bake-pipeline\FractureBakePipeline.test.mjs .\ktx2-pipeline\tests\Ktx2Pipeline.test.mjs .\ktx2-pipeline\tests\TerrainSplatPacker.test.mjs .\ktx2-pipeline\tests\PhaseIAssetPipelines.test.mjs .\hlod-bake-pipeline\tests\HlodBakePipeline.test.mjs .\qa-automation-toolkit\QaAutomationToolkit.test.mjs .\cross-platform-shell\CrossPlatformShell.test.mjs .\sync-ft-engine\SyncFtEngine.test.mjs .\module-sync\ModuleSynchronizer.test.mjs
+node --test .\core-math\CoreMath.test.mjs .\physics-core\PhysicsCore.test.mjs .\data-memory\DataMemory.test.mjs .\responsive-viewport\ViewportLayout.test.mjs .\floating-joystick\JoystickMath.test.mjs .\structured-logger\StructuredLogger.test.mjs .\procedural-audio\ProceduralAudio.test.mjs .\audio-mixer\AudioMixer.test.mjs .\csv-binary-table\CsvBinaryTable.test.mjs .\input-actions\ActionSnapshot.test.mjs .\anim-texture\AnimTexture.test.mjs .\anim-texture\MultiClipBlendTree.test.mjs .\anim-texture\SocketAndSpring.test.mjs .\world-streaming\WorldStreaming.test.mjs .\net-sync\NetSync.test.mjs .\static-dev-server\StaticDevServer.test.mjs .\unitypackage-fbx-glb-pipeline\SyntyGlbPipeline.test.mjs .\mesh-decimation-pipeline\MeshDecimationPipeline.test.mjs .\meshlet-bake-pipeline\MeshletBakePipeline.test.mjs .\fracture-bake-pipeline\FractureBakePipeline.test.mjs .\ktx2-pipeline\tests\Ktx2Pipeline.test.mjs .\ktx2-pipeline\tests\TerrainSplatPacker.test.mjs .\ktx2-pipeline\tests\PhaseIAssetPipelines.test.mjs .\hlod-bake-pipeline\tests\HlodBakePipeline.test.mjs .\qa-automation-toolkit\QaAutomationToolkit.test.mjs .\cross-platform-shell\CrossPlatformShell.test.mjs .\sync-ft-engine\SyncFtEngine.test.mjs .\module-sync\ModuleSynchronizer.test.mjs .\module-sync\RuntimeModuleFacades.test.mjs
 ```
 
 ## Consuming / 引用方式
