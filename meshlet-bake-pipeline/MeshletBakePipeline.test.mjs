@@ -1,7 +1,7 @@
 // MeshletBakePipeline.test.mjs — 离线 .mlet.bin Sidecar 预切管线单元测试。
 // 覆盖：
 //   1. 零依赖 GLB 2.0 解析器（节点 TRS 变换、索引/非索引网格、材质 doubleSided / alphaMode 检测）。
-//   2. 64-Tri 莫顿聚类切分 + .mlet.bin 编码，与 FTEngine/gpu-driven-render (v0.0.1.8) 的 decodeMeshletAssetBinary 100% 无损往返解析及逐字节一致校验。
+//   2. 64-Tri 莫顿聚类切分 + .mlet.bin 编码，与 FTEngine/rendering/meshlet 的 decodeMeshletAssetBinary 100% 无损往返解析及逐字节一致校验。
 //   3. 批处理 --skip-existing 查库跳过幂等更新 + SharedAssets/catalog.json & CATALOG.md 的 meshletBin 字段回写。
 
 import assert from 'node:assert/strict';
@@ -31,8 +31,8 @@ import { bakeMeshletsBatch } from './bake-meshlets.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(THIS_DIR, '..', '..');
-const FTENGINE_MESHLET_BUILDER = path.join(WORKSPACE_ROOT, 'FTEngine', 'gpu-driven-render', 'MeshletBuilder.js');
-const FTENGINE_GPU_CONTRACTS = path.join(WORKSPACE_ROOT, 'FTEngine', 'gpu-driven-render', 'GpuDrivenContracts.js');
+const FTENGINE_MESHLET_BUILDER = path.join(WORKSPACE_ROOT, 'FTEngine', 'rendering', 'meshlet', 'MeshletBuilder.js');
+const FTENGINE_GPU_CONTRACTS = path.join(WORKSPACE_ROOT, 'FTEngine', 'rendering', 'meshlet', 'GpuDrivenContracts.js');
 
 async function loadFtEngineMeshletApi() {
   const [builderMod, contractsMod] = await Promise.all([
@@ -202,7 +202,7 @@ test('GLB 解析器正确应用节点 TRS 变换、识别材质分桶并生成�
   assert.equal(check.cullableConeCount, 0);
 });
 
-test('离线 .mlet.bin 与 FTEngine/gpu-driven-render decodeMeshletAssetBinary 100% 无损往返且逐字节一致', async () => {
+test('离线 .mlet.bin 与 FTEngine/rendering/meshlet decodeMeshletAssetBinary 100% 无损往返且逐字节一致', async () => {
   assert.equal(existsSync(FTENGINE_MESHLET_BUILDER), true, `未找到 FTEngine 模块：${FTENGINE_MESHLET_BUILDER}`);
   const ftEngine = await loadFtEngineMeshletApi();
 

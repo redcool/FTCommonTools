@@ -204,7 +204,7 @@ test('3. 路径穿越 targetDir 拦截与真实 FTEngine 只读 --dry-run 兼容
         manifestOverride: {
           enginePath: realEngineDir,
           targetDir: 'vendor/FTEngine',
-          modules: ['ft-animation', 'weather-daytime'],
+          modules: ['animation/ft-animation', 'world/weather-daytime'],
           includeDevEditor: false,
         },
         dryRun: true,

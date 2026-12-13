@@ -179,7 +179,7 @@ test('3. 双档输出（low_power <= 3MB / full_pbr 降幅 >= 70%）、CLI、--s
     assert.equal(out2.skippedCount, 16);
 
     // 若工作区存在运行期 Ktx2RuntimeTranscoder，做动态只读跨仓格式解析验证（无静态跨仓 import）
-    const runtimeTranscoderPath = path.join(WORKSPACE_ROOT, 'FTEngine', 'ft-pbr', 'Ktx2RuntimeTranscoder.js');
+    const runtimeTranscoderPath = path.join(WORKSPACE_ROOT, 'FTEngine', 'rendering', 'pbr', 'Ktx2RuntimeTranscoder.js');
     if (existsSync(runtimeTranscoderPath)) {
       const runtimeMod = await import(pathToFileURL(runtimeTranscoderPath).href);
       for (const sampleFile of [
