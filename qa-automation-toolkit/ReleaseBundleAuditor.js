@@ -39,10 +39,10 @@ const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.m
 const HTML_RESOURCE_ATTR_PATTERN = /(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
 const EXTERNAL_URL_PATTERN = /^https?:\/\//i;
 const IGNORED_URI_PREFIX_PATTERN = /^(?:data:|mailto:|tel:|javascript:|blob:|#)/i;
-const WORKER_SCRIPT_FILENAME_PATTERN = /\.worker\.(?:js|mjs)$/i;
+const WORKER_SCRIPT_FILENAME_PATTERN = /(?:(?:^|\/|\.|[_-])worker|[A-Za-z0-9]Worker)\.(?:js|mjs)$/;
 const JS_OFFLINE_WORKER_URL_PATTERNS = Object.freeze([
-  /\bnew\s+URL\s*\(\s*['"]([^'"]+\.worker\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
-  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+  /\bnew\s+URL\s*\(\s*['"](\.[^'"]*\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
+  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"](\.[^'"]*\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
 ]);
 const JS_OFFLINE_WGSL_URL_PATTERNS = Object.freeze([
   /\bnew\s+URL\s*\(\s*['"]([^'"]+\.wgsl(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
@@ -176,7 +176,7 @@ export function auditJsOfflineWorkerReferences(bundleRootDirectory, scriptRelati
   const missingWorkerReferences = [];
   let checkedWorkerReferences = 0;
 
-  const text = String(scriptContent || '');
+  const text = String(scriptContent || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
   for (const pattern of JS_OFFLINE_WORKER_URL_PATTERNS) {
     pattern.lastIndex = 0;
     let match;
@@ -224,7 +224,7 @@ export function auditJsOfflineWgslReferences(bundleRootDirectory, scriptRelative
   const missingWgslReferences = [];
   let checkedWgslReferences = 0;
 
-  const text = String(scriptContent || '');
+  const text = String(scriptContent || '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
   for (const pattern of JS_OFFLINE_WGSL_URL_PATTERNS) {
     pattern.lastIndex = 0;
     let match;

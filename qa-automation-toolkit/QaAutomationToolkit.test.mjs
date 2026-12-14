@@ -1133,3 +1133,88 @@ test('ReleaseBundleAuditor & ComplianceGateScanner allow sanctioned *.editor.dev
     fs.rmSync(bypassBundle, { recursive: true, force: true });
   }
 });
+
+test('ReleaseBundleAuditor audits two-line variable Worker URLs (WorkerJobPoolWorker.js / *Worker.js), blocks bare specifiers & 404s, and allows clean relative Workers', () => {
+  const cleanBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-worker-var-clean-'));
+  const badBundle = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-qa-worker-var-bad-'));
+  try {
+    // 1. 正向：两行变量写法 new URL('./WorkerJobPoolWorker.js', import.meta.url) + 纯相对依赖 + 非 JS 数据 URL -> 全绿放行
+    fs.mkdirSync(path.join(cleanBundle, 'vendor', 'FTEngine', 'core'), { recursive: true });
+    fs.writeFileSync(path.join(cleanBundle, 'index.html'), '<!doctype html><script type="module" src="./vendor/FTEngine/core/WorkerJobSystem.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(cleanBundle, 'vendor', 'FTEngine', 'core', 'WorkerJobSystem.js'),
+      [
+        "// 注释示例不应触发 404：new URL('./NonExistentCommentWorker.js', import.meta.url)",
+        "const scriptUrl = new URL('./WorkerJobPoolWorker.js', import.meta.url);",
+        "const metaUrl = new URL('./manifest.json', import.meta.url);",
+        "export const spawn = () => new Worker(scriptUrl, { type: 'module' });",
+        'export { metaUrl };',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cleanBundle, 'vendor', 'FTEngine', 'core', 'WorkerKernelMath.js'),
+      'export const square = (x) => x * x;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(cleanBundle, 'vendor', 'FTEngine', 'core', 'WorkerJobPoolWorker.js'),
+      "import { square } from './WorkerKernelMath.js';\nself.onmessage = (e) => self.postMessage(square(e.data));\n",
+      'utf8'
+    );
+
+    const refOk = auditJsOfflineWorkerReferences(
+      cleanBundle,
+      'vendor/FTEngine/core/WorkerJobSystem.js',
+      fs.readFileSync(path.join(cleanBundle, 'vendor', 'FTEngine', 'core', 'WorkerJobSystem.js'), 'utf8')
+    );
+    assert.equal(refOk.checkedWorkerReferences, 1);
+    assert.deepEqual(refOk.resolvedWorkerRelativePaths, ['vendor/FTEngine/core/WorkerJobPoolWorker.js']);
+    assert.equal(refOk.missingWorkerReferences.length, 0);
+
+    const cleanAudit = auditReleaseBundle({ bundleDirectory: cleanBundle, targetPlatform: 'tauri' });
+    assert.equal(cleanAudit.passed, true, `合法两行变量 Worker 不应误报：${JSON.stringify(cleanAudit.issues)}`);
+    assert.equal(cleanAudit.issues.length, 0);
+
+    // 2. 负向：两行变量指向含 bare specifier 的 FooWorker.js + 缺失的 MissingPoolWorker.mjs + 独立 BarWorker.js 含 bare specifier -> 全部阻断
+    fs.mkdirSync(path.join(badBundle, 'src', 'jobs'), { recursive: true });
+    fs.writeFileSync(path.join(badBundle, 'index.html'), '<!doctype html><script type="module" src="./src/main.js"></script>', 'utf8');
+    fs.writeFileSync(
+      path.join(badBundle, 'src', 'main.js'),
+      [
+        "const fooUrl = new URL('./jobs/FooWorker.js', import.meta.url);",
+        "const missingUrl = new URL('./jobs/MissingPoolWorker.mjs', import.meta.url);",
+        "export const workers = [new Worker(fooUrl, { type: 'module' }), missingUrl];",
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(badBundle, 'src', 'jobs', 'FooWorker.js'),
+      "import * as THREE from 'three';\nself.onmessage = () => THREE.REVISION;\n",
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(badBundle, 'src', 'jobs', 'BarWorker.js'),
+      "import { encode } from 'some-bare-pkg';\nself.onmessage = (e) => encode(e.data);\n",
+      'utf8'
+    );
+
+    const badAudit = auditReleaseBundle({ bundleDirectory: badBundle, targetPlatform: 'tauri' });
+    assert.equal(badAudit.passed, false);
+    const missingIssues = badAudit.issues.filter(
+      (item) => item.severity === 'ERROR' && item.category === 'broken-offline-worker-reference'
+    );
+    assert.equal(missingIssues.length, 1);
+    assert.match(missingIssues[0].detail, /MissingPoolWorker\.mjs/);
+
+    const bareIssues = badAudit.issues.filter(
+      (item) => item.severity === 'ERROR' && item.category === 'worker-bare-specifier-forbidden'
+    );
+    assert.equal(bareIssues.length, 2);
+    assert.ok(bareIssues.some((item) => item.file === 'src/jobs/FooWorker.js' && /three/.test(item.detail)));
+    assert.ok(bareIssues.some((item) => item.file === 'src/jobs/BarWorker.js' && /some-bare-pkg/.test(item.detail)));
+  } finally {
+    fs.rmSync(cleanBundle, { recursive: true, force: true });
+    fs.rmSync(badBundle, { recursive: true, force: true });
+  }
+});

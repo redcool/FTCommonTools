@@ -1,10 +1,10 @@
 # sync-ft-engine
 
-FT 工作室官方零依赖 `FTEngine` 统一递归同步与漂移门禁 CLI（`v0.0.1.40` · sync-ft-engine v2 · 决策 #49 / #54 / #63），用于替代各游戏项目手工碎片化的同步脚本。离线工具模块，已加入 `module-sync` 离线排除名单，不会同步入游戏运行期目录。
+FT 工作室官方零依赖 `FTEngine` 统一递归同步与漂移门禁 CLI（`v0.0.1.43` · sync-ft-engine v2 · 决策 #49 / #54 / #63 / #66），用于替代各游戏项目手工碎片化的同步脚本。离线工具模块，已加入 `module-sync` 离线排除名单，不会同步入游戏运行期目录。
 
 ### 模块分层（践行 `SPEC-ENG-KISS-001`）
 
-- `EngineModuleClosureResolver.js`（`<= 600L`）：1/2 段子域发现、安全路径校验、文件白名单过滤与 BFS/Kahn 依赖闭合纯核心子单元（零反向导入）；
+- `EngineModuleClosureResolver.js`（`<= 600L`）：1/2 段子域发现、安全路径校验、文件白名单过滤与 BFS/Kahn 依赖闭合纯核心子单元（零反向导入，同时覆盖内联 `new Worker(new URL(...))` 与两行变量 `new URL('./...Worker.js', import.meta.url)` 静态依赖闭合）；
 - `EngineLegacyShimScanner.js`（`<= 600L`）：SHA-256 指纹计算、版本读取、报告格式化与 23 个历史薄壳 0 引用扫描核心子单元（零反向导入）；
 - `SyncFtEngineCore.js`（`<= 550L`）：清单读取、零删盘递归落盘与锁文件状态机主调度器，100% 向后兼容重导出全部既有公开符号。
 

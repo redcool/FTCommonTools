@@ -59,8 +59,9 @@ const SAFE_MODULE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const RELATIVE_IMPORT_SPECIFIER_PATTERN =
   /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 const RELATIVE_WORKER_URL_PATTERNS = Object.freeze([
-  /\bnew\s+URL\s*\(\s*['"]([^'"]+\.worker\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
-  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"]([^'"]+\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/g,
+  /\bnew\s+URL\s*\(\s*['"](\.[^'"]*(?:\.worker|Worker)\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
+  /\bnew\s+URL\s*\(\s*['"](\.[^'"]*\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
+  /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*['"](\.[^'"]*\.(?:js|mjs)(?:[?#][^'"]*)?)['"]\s*,\s*import\.meta\.url\s*\)/gi,
 ]);
 
 /**
@@ -102,7 +103,9 @@ export function isDevEditorModuleSpec(moduleSpec) {
  */
 export function extractRelativeWorkerUrlSpecifiers(sourceText) {
   const results = new Set();
-  const text = String(sourceText || '');
+  const text = String(sourceText || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
   for (const pattern of RELATIVE_WORKER_URL_PATTERNS) {
     pattern.lastIndex = 0;
     let match;

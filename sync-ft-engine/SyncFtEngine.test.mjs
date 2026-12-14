@@ -476,3 +476,68 @@ test('7. sync-ft-engine --check-legacy-shims 精准区分新 13-Domain 路径与
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('9. 两行变量 Worker URL（new URL("./...Worker.js", import.meta.url)）精准纳入 2 段闭包且不误拉非 JS 数据或注释', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-sync-worker-url-vars-'));
+  try {
+    const engineDir = path.join(root, 'FTEngine');
+    const projectDir = path.join(root, 'WorkerVarGame');
+    fs.mkdirSync(engineDir, { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    writeTextFile(path.join(engineDir, 'package.json'), JSON.stringify({ name: 'ft-engine', version: '0.4.0.0' }, null, 2));
+
+    // 1. 被测场景：rendering/graphics 通过两行变量引用 ../common/Ktx2Header.js 与 ../../core/worker-jobs/Ktx2DecodeWorker.js
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'common', 'index.js'),
+      'export const checkKtx2Header = () => true;\n'
+    );
+    writeTextFile(
+      path.join(engineDir, 'core', 'worker-jobs', 'index.js'),
+      "export * from './Ktx2DecodeWorker.js';\n"
+    );
+    writeTextFile(
+      path.join(engineDir, 'core', 'worker-jobs', 'Ktx2DecodeWorker.js'),
+      "import { checkKtx2Header } from '../../rendering/common/index.js';\nself.onmessage = () => self.postMessage(checkKtx2Header());\n"
+    );
+    writeTextFile(
+      path.join(engineDir, 'core', 'WorkerJobSystem.js'),
+      [
+        "// 示例注释：new URL('../heavy/ShouldIgnoreWorker.js', import.meta.url)",
+        "const scriptUrl = new URL('./worker-jobs/Ktx2DecodeWorker.js?v=1', import.meta.url);",
+        "const dataUrl = new URL('../heavy/atlas.png', import.meta.url);",
+        "export const boot = () => new Worker(scriptUrl, { type: 'module' });",
+        'export { dataUrl };',
+      ].join('\n')
+    );
+    writeTextFile(
+      path.join(engineDir, 'rendering', 'graphics', 'index.js'),
+      [
+        "const workerScript = new URL('../../core/worker-jobs/Ktx2DecodeWorker.js', import.meta.url);",
+        "const rawJson = new URL('../../heavy/table.json', import.meta.url);",
+        "export const spawnDecodeWorker = () => new Worker(workerScript, { type: 'module' });",
+        'export { rawJson };',
+      ].join('\n')
+    );
+    writeTextFile(path.join(engineDir, 'heavy', 'index.js'), 'export const HEAVY = true;\n');
+    writeTextFile(path.join(engineDir, 'rendering', 'pipeline', 'index.js'), 'export const PIPELINE = true;\n');
+
+    // 验证两行变量提取器忽略注释与非 JS 资源，精准命中 *Worker.js
+    const extracted = extractRelativeWorkerUrlSpecifiers(
+      fs.readFileSync(path.join(engineDir, 'core', 'WorkerJobSystem.js'), 'utf8')
+    );
+    assert.deepEqual(extracted, ['./worker-jobs/Ktx2DecodeWorker.js']);
+
+    // 请求 rendering/graphics：必须精准闭合 core/worker-jobs + rendering/common，绝不拉爆 core / rendering / rendering/pipeline / heavy
+    const closure = await resolveModuleDependencyClosure(engineDir, ['rendering/graphics']);
+    assert.deepEqual(
+      [...closure.resolvedModules].sort(),
+      ['core/worker-jobs', 'rendering/common', 'rendering/graphics']
+    );
+    assert.equal(closure.resolvedModules.includes('heavy'), false);
+    assert.equal(closure.resolvedModules.includes('rendering'), false);
+    assert.equal(closure.resolvedModules.includes('rendering/pipeline'), false);
+    assert.equal(closure.resolvedModules.includes('core'), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

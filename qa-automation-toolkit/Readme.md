@@ -14,7 +14,7 @@
 3. **商业资产零泄漏、GPL-3.0 与开发态编辑器隔离门禁（`ComplianceGateScanner.js`）**
    - 扫描 `git ls-files`、暂存区（或 `--git-ref <commit>` 历史树），拦截非白名单 `.glb`/`.fbx`/`.unitypackage`/`.mp4`/`.mp3`/`SharedAssets/`/`.dsh-vision-toolkit/`、`Forma` 运行期 GPL-3.0 引用、外部 CDN、硬编码本机路径、`static-dev-server`、以及非开发加载器源码直接导入 `(?:ft-)?editor/*`（含 `editor/viewport/*`、`editor/workbench/*`，仅放行 `*.editor.dev.js`、`*.ft-editor.dev.js`、`tools/`、`tests/` 与 L1 `core/AiDebugSnapshotContract.js`；建议各游戏开发态按需加载器统一采用 `*.editor.dev.js` 命名规范，例如 RPG 的 `FtEditorDevLoader.js` 在 Stage 2 按规范托管），并核对 `.gitignore` 必备规则。
 4. **跨端发行包体检器（`ReleaseBundleAuditor.js`）**
-   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、完整放行 9 类运行期声明式 JSON 资产目录，同时对 `SimpleFileBrain/`、`editor/` & `ft-editor/`（含空目录、`*.editor.dev.js` / `*.ft-editor.dev.js` 及任意 `(?:ft-)?editor/*` 残留静态引用）、`content/data/editor-layouts/`（含空目录）、`static-dev-server/`、`ftInspector`/`__ftEditor`/`AiDebugGizmosOverlay` 开发态引用及测试与调试残留报 `ERROR` 红线阻断。
+   - 体检 `dist-web` / Tauri 2 / Capacitor 产物：校验 `index.html` 与所有本地引用离线存在（零 404）、零外部 CDN、完整放行 9 类运行期声明式 JSON 资产目录；同时覆盖 `*.worker.(js|mjs)` / `*Worker.(js|mjs)` 文件与单行/两行变量 `new URL('./...js', import.meta.url)` Worker 入口的离线 200 与 bare specifier 阻断体检，并对 `SimpleFileBrain/`、`editor/` & `ft-editor/`（含空目录、`*.editor.dev.js` / `*.ft-editor.dev.js` 及任意 `(?:ft-)?editor/*` 残留静态引用）、`content/data/editor-layouts/`（含空目录）、`static-dev-server/`、`ftInspector`/`__ftEditor`/`AiDebugGizmosOverlay` 开发态引用及测试与调试残留报 `ERROR` 红线阻断。
 
 ## 二、统一只读探针协议（`window.__FT_QA_PROBE__`）
 
