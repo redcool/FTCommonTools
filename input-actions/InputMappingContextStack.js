@@ -42,7 +42,7 @@ export function createDefaultWastelandInputContexts() {
         { actionId: 'ShoulderCannonLeft', modifier: 'ShiftLeft', key: 'MouseLeft' },
         { actionId: 'ShoulderCannonRight', modifier: 'ShiftLeft', key: 'MouseRight' },
       ],
-      consumeKeys: [],
+      consumeKeys: ['GamepadRT'],
     },
     {
       id: 'CAMERA_DRAG_OVERLAY', priority: INPUT_CONTEXT_PRIORITY.CAMERA_DRAG_OVERLAY, blockLowerContexts: false,

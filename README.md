@@ -1,8 +1,8 @@
-# FTCommonTools (`v0.1.3.0`)
+# FTCommonTools (`v0.1.3.1`)
 
 Reusable, framework-free modules shared by our game projects (mobile + Steam).
 
-通用模块库（当前基线 **`v0.1.3.0`** · **决策 #73 Wave 1：打包审计拆解 + `docs/` `0 B` 物理剥离 + L0 `FTAT v2` 双层压缩 + L0 `input-actions` 6 层栈与零延迟触发器 + 2 份文档归仓** · 含完整 `"exports"` 根 `package.json` · 共 **27 个独立模块** · **19 个统一 `index.js` 门面** · 全仓执行 `SPEC-ENG-KISS-001` `<= 600` 行防膨胀门禁、跨仓双层哈希防拷贝红灯门禁）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+通用模块库（当前基线 **`v0.1.3.1`** · **决策 #75 Wave 1：补齐 `MECH_PILOT.consumeKeys: ['GamepadRT']` 显式消费分流与回归断言** · 承接决策 #73 打包审计拆解 + `docs/` `0 B` 物理剥离 + L0 `FTAT v2` 双层压缩 + L0 `input-actions` 6 层栈与零延迟触发器 + 2 份文档归仓 · 含完整 `"exports"` 根 `package.json` · 共 **27 个独立模块** · **19 个统一 `index.js` 门面** · 全仓执行 `SPEC-ENG-KISS-001` `<= 600` 行防膨胀门禁、跨仓双层哈希防拷贝红灯门禁）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
 
 > **统一门面（`index.js` · 19/27 模块）**：`core-math`、`data-memory`、`physics-core`、`scene-graph`、`compute-shader`、`worker-job-system`、`net-sync`、`ktx2-pipeline`、`hlod-bake-pipeline`、`sync-ft-engine`、`anim-texture`、`input-actions`、`cross-platform-shell`、`audio-mixer`、`world-streaming`、`responsive-viewport`、`floating-joystick`、`csv-binary-table`、`structured-logger`（全部严守零跨模块 `import` 与 100% 向后兼容细粒度子文件路径导入；其余 8 个离线 CLI / 单文件工具保持独立入口）。
 

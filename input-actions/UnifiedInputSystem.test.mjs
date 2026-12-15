@@ -201,3 +201,29 @@ test('TC-INP-05/06/07: 修饰器死区/尖峰钳制、失焦归零、JSON 改键
     assert.strictEqual(out.primaryAttack, primaryRef);
   }
 });
+
+test('TC-INP-08: MECH_PILOT 与 ON_FOOT_COMBAT 并发激活时 GamepadRT 显式消费分流（0 冲突且不泄漏触发 HeavyAttack）', () => {
+  const presets = createDefaultWastelandInputContexts();
+  const mechCtx = presets.find((c) => c.id === 'MECH_PILOT');
+  const footCtx = presets.find((c) => c.id === 'ON_FOOT_COMBAT');
+  assert.ok(mechCtx.consumeKeys.includes('GamepadRT'), 'MECH_PILOT 必须显式声明 consumeKeys 包含 GamepadRT');
+
+  // 1. 静态同键冲突校验：同时激活 MECH_PILOT + ON_FOOT_COMBAT 返回 valid=true（0 冲突）
+  const staticCheck = validateActiveContextCollisions([mechCtx, footCtx]);
+  assert.equal(staticCheck.valid, true);
+  assert.equal(staticCheck.collisions.length, 0);
+
+  // 2. 运行期输入栈分流：同时激活两层时按下 GamepadRT 仅触发 ShoulderCannonRight，绝不泄漏给 HeavyAttack
+  const stack = createInputMappingContextStack({ pointerLockMode: true });
+  stack.setContextActive('MECH_PILOT', true);
+  assert.equal(stack.validateCurrentStack().valid, true);
+  let snap = stack.step({ pressedKeys: ['GamepadRT'] }, 0.016);
+  assert.equal(snap.actions.ShoulderCannonRight, true);
+  assert.equal(snap.actions.HeavyAttack, false);
+
+  // 3. 退出 MECH_PILOT 后，GamepadRT 自动归还给下层 ON_FOOT_COMBAT.HeavyAttack
+  stack.setContextActive('MECH_PILOT', false);
+  snap = stack.step({ pressedKeys: ['GamepadRT'] }, 0.016);
+  assert.equal(snap.actions.ShoulderCannonRight, false);
+  assert.equal(snap.actions.HeavyAttack, true);
+});
