@@ -4,16 +4,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  CAPSULE_STRIDE_FLOATS,
   COMPUTE_FALLBACK_REASONS,
   CS_LIB_WGSL,
   GLSL300_COMMON_LIB,
+  WGSL_XPBD_PARTICLE_BONE_CAPSULE_KERNEL,
   composeShaderSource,
   computeDispatchDimensions,
   createComputeKernelRegistry,
   createPingPongStorageBuffer,
   dispatchComputeOrFallback,
+  evaluateBoneCapsulesFromAtlasInto,
   evaluateIgnNoiseCpu,
   evaluateLumaRec709Cpu,
+  stepXpbdParticlesWithBoneCapsules,
 } from './index.js';
 
 test('1. computeDispatchDimensions 防 0 派发与 out 槽零 GC 复用', () => {
@@ -120,4 +124,41 @@ test('3. PingPongStorageBuffer 16B 对齐交换释放与 ShaderLib 去重拼装�
   const ign = evaluateIgnNoiseCpu(12, 34);
   assert.ok(ign >= 0 && ign < 1);
   assert.ok(Math.abs(evaluateLumaRec709Cpu(1, 1, 1) - 1) < 1e-6);
+});
+
+test('4. WGSL XPBD 粒子与 BoneTexture 骨骼胶囊 0 回读核及同源零 GC JS 求解器', () => {
+  assert.ok(WGSL_XPBD_PARTICLE_BONE_CAPSULE_KERNEL.includes('textureLoad(uBoneTexture'));
+  assert.ok(WGSL_XPBD_PARTICLE_BONE_CAPSULE_KERNEL.includes('@compute @workgroup_size(64)'));
+
+  // 1 骨平移 (2, 1, 0) 的 3x4 行主序图集
+  const atlasFloatData = new Float32Array([
+    1, 0, 0, 2,
+    0, 1, 0, 1,
+    0, 0, 1, 0,
+  ]);
+  const outCaps = new Float32Array(CAPSULE_STRIDE_FLOATS);
+  const count = evaluateBoneCapsulesFromAtlasInto(
+    atlasFloatData, 1, 0,
+    [{ boneIndex: 0, localA: [0, 0, 0], localB: [0, 1.0, 0], radius: 0.45 }],
+    null,
+    outCaps,
+  );
+  assert.equal(count, 1);
+  assert.equal(outCaps[0], 2);
+  assert.equal(outCaps[1], 1);
+  assert.equal(outCaps[5], 2);
+  assert.ok(Math.abs(outCaps[3] - 0.45) < 1e-6);
+
+  // 粒子位于胶囊内部 (2.05, 1.5, 0) 必须被推离至距轴 >= 0.45m
+  const posInvMass = new Float32Array([2.05, 1.5, 0, 1.0]);
+  const prevPos = new Float32Array(4);
+  const velPad = new Float32Array(4);
+  const res = stepXpbdParticlesWithBoneCapsules({
+    posInvMass, prevPos, velPad, particleCount: 1,
+    capsules: outCaps, capsuleCount: 1,
+    dt: 1 / 60, gravityY: 0, damping: 0, floorY: 0, iterations: 2,
+  });
+  assert.ok(res.capsulePushCount > 0, '胶囊防穿模推离必须生效');
+  const distFromAxis = Math.hypot(posInvMass[0] - 2.0, posInvMass[2] - 0.0);
+  assert.ok(distFromAxis >= 0.449, `推离后距轴 ${distFromAxis} 应 >= 0.45m`);
 });

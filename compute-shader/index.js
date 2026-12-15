@@ -3,3 +3,4 @@
 export * from './ComputeDispatchMathAndBuffers.js';
 export * from './ComputeShaderTools.js';
 export * from './ShaderLibTools.js';
+export * from './GpuParticleAndCapsuleKernels.js';

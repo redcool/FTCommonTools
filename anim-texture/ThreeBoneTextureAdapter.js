@@ -18,6 +18,10 @@ import {
   samplePlaybackBoneMatrix,
   writePlaybackInstanceAttributes,
 } from './AnimTexturePlayback.js';
+import {
+  probeHalfFloatTextureSupport,
+  resolveBoneTexturePrecision,
+} from './SharedBoneTexturePool.js';
 
 /**
  * 构建注入到 Three.js 顶点着色器的 GLSL 辅助函数（声明段）。
@@ -115,7 +119,6 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
   options = {}
 ) {
   const sampleFrameRate = Number(options.sampleFrameRate || 30);
-  const precision = options.precision || 'float16';
   const loopingClipSet = options.nonLoopingClipNames
     ? new Set(options.nonLoopingClipNames)
     : new Set();
@@ -132,6 +135,33 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
   const boneInverses = skeleton.boneInverses;
   const boneCount = bones.length;
   const boneNames = bones.map((bone, index) => bone.name || `bone_${index}`);
+
+  // 估算骨架最大跨度（米），供 precision='auto' 识别 71 骨 6.8m 机甲等大跨度骨架自动选 float32 防微颤
+  let maxSpanMeters = Number(options.maxSpanMeters || 0);
+  if (!(maxSpanMeters > 0) && bones.length > 1) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < bones.length; i += 1) {
+      const e = bones[i]?.matrixWorld?.elements;
+      if (!e) continue;
+      if (e[12] < minX) minX = e[12]; if (e[12] > maxX) maxX = e[12];
+      if (e[13] < minY) minY = e[13]; if (e[13] > maxY) maxY = e[13];
+      if (e[14] < minZ) minZ = e[14]; if (e[14] > maxZ) maxZ = e[14];
+    }
+    if (Number.isFinite(minX)) {
+      maxSpanMeters = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    }
+  }
+  const halfFloatProbe = (options.renderer || options.gl || options.gpuDevice || options.capabilities)
+    ? probeHalfFloatTextureSupport(options)
+    : null;
+  const precisionDecision = resolveBoneTexturePrecision({
+    precision: options.precision || 'auto',
+    boneCount,
+    maxSpanMeters,
+    halfFloatProbe,
+  });
+  const precision = precisionDecision.precision;
 
   // 寻找动画驱动根节点（包含骨骼与网格的最近公共祖先或根场景对象）
   const animationRoot = options.animationRoot || skinnedMesh.parent || skinnedMesh;
@@ -260,11 +290,27 @@ export function bakeBoneTextureFromThreeSkinnedMesh(
 }
 
 /**
- * 从已烘焙的图集创建 Three.js DataTexture。
- * 强制使用 NearestFilter + 关闭 mipmap/flipY，保证 WebGL2 全平台兼容。
+ * 从已烘焙的图集创建 Three.js DataTexture（根治仅检查 HalfFloatType 常量的假探测漏洞）。
+ * 强制使用 NearestFilter + 关闭 mipmap/flipY，并写入真实硬件探测依据。
  */
-export function createBoneDataTexture(threeNamespace, atlas) {
-  const useHalfFloat = atlas.precision === 'float16' && atlas.halfData && threeNamespace.HalfFloatType !== undefined;
+export function createBoneDataTexture(threeNamespace, atlas, options = {}) {
+  const probe = probeHalfFloatTextureSupport({
+    renderer: options.renderer || null,
+    gl: options.gl || null,
+    gpuDevice: options.gpuDevice || null,
+    capabilities: options.capabilities || null,
+  });
+  const precisionDecision = resolveBoneTexturePrecision({
+    precision: options.precision || atlas.precision || 'auto',
+    boneCount: atlas.boneCount,
+    maxSpanMeters: options.maxSpanMeters || 0,
+    halfFloatProbe: probe,
+  });
+  const useHalfFloat =
+    precisionDecision.precision === 'float16' &&
+    probe.supported === true &&
+    Boolean(atlas.halfData) &&
+    threeNamespace.HalfFloatType !== undefined;
   const textureData = useHalfFloat ? atlas.halfData : atlas.floatData;
   const textureType = useHalfFloat ? threeNamespace.HalfFloatType : threeNamespace.FloatType;
 
@@ -281,6 +327,12 @@ export function createBoneDataTexture(threeNamespace, atlas) {
   dataTexture.flipY = false;
   dataTexture.wrapS = threeNamespace.ClampToEdgeWrapping;
   dataTexture.wrapT = threeNamespace.ClampToEdgeWrapping;
+  dataTexture.userData = {
+    ...(dataTexture.userData || {}),
+    ftPrecision: useHalfFloat ? 'float16' : 'float32',
+    ftPrecisionReason: precisionDecision.reason,
+    ftHalfFloatProbe: probe,
+  };
   dataTexture.needsUpdate = true;
   return dataTexture;
 }
@@ -418,7 +470,7 @@ export function createInstancedAnimCrowd(
   geometry.setAttribute('aAnimationCurrent', currentAttribute);
   geometry.setAttribute('aAnimationNext', nextAttribute);
 
-  const boneDataTexture = options.boneDataTexture || createBoneDataTexture(threeNamespace, atlas);
+  const boneDataTexture = options.boneDataTexture || createBoneDataTexture(threeNamespace, atlas, options);
   const material = sourceMaterial.clone();
   patchMaterialWithBoneTexture(threeNamespace, material, boneDataTexture, atlas, {
     enableHitFlash: options.enableHitFlash !== false,

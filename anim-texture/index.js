@@ -5,4 +5,5 @@ export * from './AnimTexturePlayback.js';
 export * from './MultiClipBlendTree.js';
 export * from './SocketRegistry.js';
 export * from './BoneSpringPhysics.js';
+export * from './SharedBoneTexturePool.js';
 export * from './ThreeBoneTextureAdapter.js';

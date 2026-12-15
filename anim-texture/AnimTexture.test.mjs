@@ -28,7 +28,13 @@ import {
 import {
   bakeBoneTextureFromThreeSkinnedMesh,
   buildBoneTextureVertexDeclarations,
+  createBoneDataTexture,
 } from './ThreeBoneTextureAdapter.js';
+import {
+  createSharedBoneTexturePool,
+  probeHalfFloatTextureSupport,
+  resolveBoneTexturePrecision,
+} from './SharedBoneTexturePool.js';
 
 function makeTranslationRotationYMatrix(translationX, translationY, translationZ, angleRadians) {
   const cosAngle = Math.cos(angleRadians);
@@ -315,4 +321,77 @@ test('循环剪辑烘焙跳过重复末帧，保证末帧回绕首帧时无停�
 
   const dieTimes = sampledTimes.filter((entry) => entry.clipName === 'Die').map((entry) => entry.timeSeconds);
   assert.equal(dieTimes[dieTimes.length - 1], 0.5);
+});
+
+test('Phase M4: 真硬件 Float16 探测、71 骨机甲自动 float32 防微颤与 SharedBoneTexturePool 4 轮 +0/+0', () => {
+  // 1) 无真渲染器上下文必须诚实返回 supported=false, verifiedHardware=false（严禁假报 true）
+  const unverified = probeHalfFloatTextureSupport({});
+  assert.equal(unverified.supported, false);
+  assert.equal(unverified.verifiedHardware, false);
+  assert.equal(unverified.reason, 'no_renderer_context_unverified');
+
+  // 2) 真实 WebGL2 渲染器能力探测返回 true；缺扩展 WebGL1 诚实返回 false；WebGPU 返回 true
+  const webgl2Probe = probeHalfFloatTextureSupport({ renderer: { capabilities: { isWebGL2: true } } });
+  assert.equal(webgl2Probe.supported, true);
+  assert.equal(webgl2Probe.verifiedHardware, true);
+  assert.equal(webgl2Probe.backend, 'webgl2');
+
+  const webgl1NoExt = probeHalfFloatTextureSupport({ gl: { getExtension: () => null } });
+  assert.equal(webgl1NoExt.supported, false);
+  assert.equal(webgl1NoExt.verifiedHardware, true);
+
+  const webgpuProbe = probeHalfFloatTextureSupport({ gpuDevice: { features: { has: () => true } } });
+  assert.equal(webgpuProbe.supported, true);
+  assert.equal(webgpuProbe.backend, 'webgpu');
+
+  // 3) 71 骨 6.8m 机甲在 auto 下强制选 float32；50 骨 1.8m 人形在 WebGL2 下选 float16
+  const mechPrec = resolveBoneTexturePrecision({ precision: 'auto', boneCount: 71, maxSpanMeters: 6.8, halfFloatProbe: webgl2Probe });
+  assert.equal(mechPrec.precision, 'float32');
+  assert.equal(mechPrec.reason, 'large_rig_anti_jitter_float32');
+
+  const humanPrec = resolveBoneTexturePrecision({ precision: 'auto', boneCount: 50, maxSpanMeters: 1.8, halfFloatProbe: webgl2Probe });
+  assert.equal(humanPrec.precision, 'float16');
+
+  // 4) createBoneDataTexture 无真上下文绝不误用 HalfFloatType，传入 WebGL2 渲染器才用 HalfFloatType
+  const fakeThree = {
+    HalfFloatType: 1016,
+    FloatType: 1015,
+    RGBAFormat: 1023,
+    NearestFilter: 1003,
+    ClampToEdgeWrapping: 1001,
+    DataTexture: class {
+      constructor(data, w, h, fmt, type) {
+        this.data = data; this.width = w; this.height = h; this.format = fmt; this.type = type;
+        this.userData = {};
+      }
+      dispose() { this._disposed = true; }
+    },
+  };
+  const halfAtlas = createSampleTwoBoneAtlas('float16');
+  const texNoCtx = createBoneDataTexture(fakeThree, halfAtlas);
+  assert.equal(texNoCtx.type, fakeThree.FloatType, '无渲染器上下文严禁假报 HalfFloatType');
+  assert.equal(texNoCtx.userData.ftHalfFloatProbe.verifiedHardware, false);
+
+  const texWebGl2 = createBoneDataTexture(fakeThree, halfAtlas, { renderer: { capabilities: { isWebGL2: true } } });
+  assert.equal(texWebGl2.type, fakeThree.HalfFloatType, '真 WebGL2 上下文且 2 骨小骨架应启用 HalfFloatType');
+  assert.equal(texWebGl2.userData.ftHalfFloatProbe.verifiedHardware, true);
+
+  // 5) SharedBoneTexturePool 14 村民共享唯一贴图 + 4 轮创建/销毁严格 +0/+0
+  const pool = createSharedBoneTexturePool();
+  let liveTextures = 0;
+  for (let round = 0; round < 4; round += 1) {
+    const acquired = [];
+    for (let i = 0; i < 14; i += 1) {
+      acquired.push(pool.acquire('villager_50bone_v1', () => {
+        liveTextures += 1;
+        return { texture: { id: `tex_${round}`, dispose() { liveTextures -= 1; } }, precision: 'float16' };
+      }));
+    }
+    assert.equal(liveTextures, 1, '14 名村民必须共享唯一 1 张 GPU BoneTexture');
+    assert.equal(pool.getStats().activeEntries, 1);
+    assert.equal(pool.getStats().totalRefCount, 14);
+    for (let i = 0; i < 14; i += 1) pool.release('villager_50bone_v1');
+    assert.equal(liveTextures, 0, `第 ${round + 1} 轮全部释放后活贴图必须归零 (+0)`);
+    assert.equal(pool.getStats().activeEntries, 0);
+  }
 });
