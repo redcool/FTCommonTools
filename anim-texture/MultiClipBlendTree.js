@@ -6,9 +6,12 @@ import { sampleBoneMatrixAtCursor } from './BoneTextureCodec.js';
 import { requireClipInfo, resolveFrameCursor } from './AnimTexturePlayback.js';
 
 export const DEFAULT_MAX_GPU_BLEND_CLIPS = 8;
+export const DEFAULT_NORMAL_ACTIVE_SLOTS = 5;
+export const HARD_MAX_ACTIVE_SLOTS = 10;
 
 const scratchBoneMatrix = new Float32Array(16);
 const scratchBaseMatrix = new Float32Array(16);
+const scratchRefMatrix = new Float32Array(16);
 
 /**
  * 根据骨骼名称关键字或正则数组构建 [0, 1] 骨骼遮罩（例如仅对上半身脊柱/手臂叠加挥刀或持盾动作）。
@@ -39,11 +42,26 @@ export function createBoneMaskFromNames(atlas, nameMatchers, defaultWeight = 0, 
  * 创建多动作 GPU 混合树状态对象。
  */
 export function createMultiClipBlendState(atlas, initialLayers = [], options = {}) {
-  const maxActiveClips = Math.max(2, Math.min(16, Math.floor(Number(options.maxActiveClips ?? DEFAULT_MAX_GPU_BLEND_CLIPS))));
+  const requestedMax = Math.floor(Number(options.maxActiveClips ?? DEFAULT_MAX_GPU_BLEND_CLIPS));
+  const maxActiveClips = Math.max(2, Math.min(HARD_MAX_ACTIVE_SLOTS, requestedMax));
+  const normalSlotBudget = Math.max(
+    1,
+    Math.min(maxActiveClips, Math.floor(Number(options.normalSlotBudget ?? DEFAULT_NORMAL_ACTIVE_SLOTS)))
+  );
   const state = {
     maxActiveClips,
+    normalSlotBudget,
     layers: [],
     customEffectWeight: Number(options.customEffectWeight || 0),
+    lastBudgetStats: {
+      totalActiveSlots: 0,
+      normalSlotBudget,
+      hardMaxSlots: maxActiveClips,
+      exceededNormalBudget: false,
+      trimmedAdditiveCount: 0,
+      trimmedTotalCount: 0,
+      trimmedLayerIds: [],
+    },
   };
 
   for (const layerSpec of initialLayers) {
@@ -53,11 +71,17 @@ export function createMultiClipBlendState(atlas, initialLayers = [], options = {
   return state;
 }
 
+function normalizeLayerMode(rawMode) {
+  if (rawMode === 'masked' || rawMode === 'additive') return rawMode;
+  return 'base';
+}
+
 /**
  * 新增或更新混合树中的一个动作层。
  * layerMode:
- *   - 'base'（默认）：参与全身归一化混合（例如 Idle / Walk / Run / Strafe 四向混合）
- *   - 'masked'：按 boneMask 叠加覆盖指定骨骼（例如上半身挥刀 / 举盾 / 受击仰头）
+ *   - 'base'（默认）：参与全身归一化混合（L0 基础层：Idle / Walk / Run / Strafe）
+ *   - 'masked'：按 boneMask 叠加覆盖指定骨骼（L1 上半身遮罩：举盾 / 举枪 / 喝药）
+ *   - 'additive'：增量叠加在 L0+L1 之上（L2 局部叠加：机甲左右肩炮后坐力 / 格挡震颤 / 轻受击微颤）
  */
 export function upsertBlendLayer(blendState, atlas, layerSpec) {
   requireClipInfo(atlas, layerSpec.clipName);
@@ -77,10 +101,16 @@ export function upsertBlendLayer(blendState, atlas, layerSpec) {
       existingLayer.playTimeSeconds = Math.max(0, Number(layerSpec.playTimeSeconds));
     }
     if (layerSpec.layerMode !== undefined) {
-      existingLayer.layerMode = layerSpec.layerMode === 'masked' ? 'masked' : 'base';
+      existingLayer.layerMode = normalizeLayerMode(layerSpec.layerMode);
     }
     if (layerSpec.boneMask !== undefined) {
       existingLayer.boneMask = layerSpec.boneMask;
+    }
+    if (layerSpec.priority !== undefined) {
+      existingLayer.priority = Number(layerSpec.priority) || 0;
+    }
+    if (layerSpec.referenceFrame !== undefined) {
+      existingLayer.referenceFrame = layerSpec.referenceFrame;
     }
     return existingLayer;
   }
@@ -91,8 +121,10 @@ export function upsertBlendLayer(blendState, atlas, layerSpec) {
     playTimeSeconds: Math.max(0, Number(layerSpec.playTimeSeconds || 0)),
     playbackSpeed: layerSpec.playbackSpeed !== undefined ? Number(layerSpec.playbackSpeed) : 1,
     weight: Math.max(0, Number(layerSpec.weight ?? 1)),
-    layerMode: layerSpec.layerMode === 'masked' ? 'masked' : 'base',
+    layerMode: normalizeLayerMode(layerSpec.layerMode),
     boneMask: layerSpec.boneMask || null,
+    priority: Number(layerSpec.priority) || 0,
+    referenceFrame: layerSpec.referenceFrame ?? null,
     isFinished: false,
   };
   blendState.layers.push(createdLayer);
@@ -134,6 +166,8 @@ export function advanceMultiClipBlendState(blendState, atlas, deltaSeconds) {
 export function resolveActiveBlendEntries(blendState, atlas) {
   const activeBaseLayers = [];
   const activeMaskedLayers = [];
+  const activeAdditiveLayers = [];
+  const hardLimit = Math.min(HARD_MAX_ACTIVE_SLOTS, Math.max(2, blendState.maxActiveClips || DEFAULT_MAX_GPU_BLEND_CLIPS));
 
   for (const layer of blendState.layers) {
     if (layer.weight <= 0.0001) {
@@ -145,15 +179,20 @@ export function resolveActiveBlendEntries(blendState, atlas) {
       layerId: layer.layerId,
       clipName: layer.clipName,
       layerMode: layer.layerMode,
+      priority: Number(layer.priority) || 0,
       rawWeight: layer.weight,
       normalizedWeight: 0,
       boneMask: layer.boneMask,
+      referenceFrame: layer.referenceFrame ?? clip.startFrame,
       frameIndexA: cursor.frameIndexA,
       frameIndexB: cursor.frameIndexB,
       frameFraction: cursor.frameFraction,
     };
 
-    if (layer.layerMode === 'masked' && layer.boneMask) {
+    if (layer.layerMode === 'additive') {
+      entry.normalizedWeight = clampUnitWeight(layer.weight);
+      activeAdditiveLayers.push(entry);
+    } else if (layer.layerMode === 'masked' && layer.boneMask) {
       entry.normalizedWeight = clampUnitWeight(layer.weight);
       activeMaskedLayers.push(entry);
     } else {
@@ -161,28 +200,61 @@ export function resolveActiveBlendEntries(blendState, atlas) {
     }
   }
 
-  // 当 base 层超过上限时优先保留权重最高的剪辑，避免 GPU 采样预算失控
-  activeBaseLayers.sort((first, second) => second.rawWeight - first.rawWeight);
-  const maxBaseSlots = Math.max(1, blendState.maxActiveClips - activeMaskedLayers.length);
-  const selectedBaseLayers = activeBaseLayers.slice(0, maxBaseSlots);
+  const compareByPriorityThenWeight = (a, b) =>
+    b.priority !== a.priority ? b.priority - a.priority : b.rawWeight - a.rawWeight;
+  activeBaseLayers.sort(compareByPriorityThenWeight);
+  activeMaskedLayers.sort(compareByPriorityThenWeight);
+  activeAdditiveLayers.sort(compareByPriorityThenWeight);
+
+  // 槽位硬预算裁剪顺序：先保 L0 Base 与 L1 Masked，超出硬上限优先裁剪最低优先级/最低权重 L2 Additive 槽
+  const trimmedLayerIds = [];
+  let trimmedAdditiveCount = 0;
+
+  const selectedBaseLayers = activeBaseLayers.slice(0, hardLimit);
+  for (let i = selectedBaseLayers.length; i < activeBaseLayers.length; i += 1) {
+    trimmedLayerIds.push(activeBaseLayers[i].layerId);
+  }
+  const remainAfterBase = Math.max(0, hardLimit - selectedBaseLayers.length);
+  const selectedMaskedLayers = activeMaskedLayers.slice(0, remainAfterBase);
+  for (let i = selectedMaskedLayers.length; i < activeMaskedLayers.length; i += 1) {
+    trimmedLayerIds.push(activeMaskedLayers[i].layerId);
+  }
+  const remainAfterMasked = Math.max(0, remainAfterBase - selectedMaskedLayers.length);
+  const selectedAdditiveLayers = activeAdditiveLayers.slice(0, remainAfterMasked);
+  for (let i = selectedAdditiveLayers.length; i < activeAdditiveLayers.length; i += 1) {
+    trimmedLayerIds.push(activeAdditiveLayers[i].layerId);
+    trimmedAdditiveCount += 1;
+  }
 
   let baseWeightSum = 0;
   for (const entry of selectedBaseLayers) {
     baseWeightSum += entry.rawWeight;
   }
-
   if (baseWeightSum > 0) {
     for (const entry of selectedBaseLayers) {
       entry.normalizedWeight = entry.rawWeight / baseWeightSum;
     }
   }
 
-  const remainingSlots = Math.max(0, blendState.maxActiveClips - selectedBaseLayers.length);
-  const selectedMaskedLayers = activeMaskedLayers.slice(0, remainingSlots);
+  const totalActiveSlots =
+    selectedBaseLayers.length + selectedMaskedLayers.length + selectedAdditiveLayers.length;
+  const normalBudget = blendState.normalSlotBudget ?? DEFAULT_NORMAL_ACTIVE_SLOTS;
+  const stats = {
+    totalActiveSlots,
+    normalSlotBudget: normalBudget,
+    hardMaxSlots: hardLimit,
+    exceededNormalBudget: totalActiveSlots > normalBudget,
+    trimmedAdditiveCount,
+    trimmedTotalCount: trimmedLayerIds.length,
+    trimmedLayerIds,
+  };
+  blendState.lastBudgetStats = stats;
 
   return {
     baseEntries: selectedBaseLayers,
     maskedEntries: selectedMaskedLayers,
+    additiveEntries: selectedAdditiveLayers,
+    stats,
   };
 }
 
@@ -197,8 +269,8 @@ export function packMultiClipBlendBuffer(
   outputFloatArray = new Float32Array(blendState.maxActiveClips * 4)
 ) {
   outputFloatArray.fill(0);
-  const { baseEntries, maskedEntries } = resolveActiveBlendEntries(blendState, atlas);
-  const combinedEntries = [...baseEntries, ...maskedEntries];
+  const { baseEntries, maskedEntries, additiveEntries, stats } = resolveActiveBlendEntries(blendState, atlas);
+  const combinedEntries = [...baseEntries, ...maskedEntries, ...additiveEntries];
 
   const writeCount = Math.min(blendState.maxActiveClips, combinedEntries.length);
   for (let slotIndex = 0; slotIndex < writeCount; slotIndex += 1) {
@@ -214,6 +286,9 @@ export function packMultiClipBlendBuffer(
     activeClipCount: writeCount,
     baseClipCount: baseEntries.length,
     maskedClipCount: maskedEntries.length,
+    additiveClipCount: additiveEntries.length,
+    trimmedAdditiveCount: stats.trimmedAdditiveCount,
+    stats,
     buffer: outputFloatArray,
   };
 }
@@ -228,9 +303,9 @@ export function sampleMultiClipBoneMatrix(
   boneIndex,
   outputMatrixElements = new Float32Array(16)
 ) {
-  const { baseEntries, maskedEntries } = resolveActiveBlendEntries(blendState, atlas);
+  const { baseEntries, maskedEntries, additiveEntries } = resolveActiveBlendEntries(blendState, atlas);
 
-  if (baseEntries.length === 0 && maskedEntries.length === 0) {
+  if (baseEntries.length === 0 && maskedEntries.length === 0 && additiveEntries.length === 0) {
     setIdentityColumnMajorMatrix(outputMatrixElements);
     return outputMatrixElements;
   }
@@ -283,6 +358,36 @@ export function sampleMultiClipBoneMatrix(
         outputMatrixElements[elementIndex] * inverseAlpha +
         scratchBoneMatrix[elementIndex] * effectiveAlpha;
     }
+  }
+
+  // 叠加 L2 Additive 增量层（如机甲双肩炮后坐力 / 受击微颤：M_out += (M_add - M_ref) * effectiveAlpha）
+  for (const entry of additiveEntries) {
+    const boneMaskWeight =
+      entry.boneMask && boneIndex < entry.boneMask.length ? entry.boneMask[boneIndex] : 1;
+    const effectiveAlpha = clampUnitWeight(entry.normalizedWeight * boneMaskWeight);
+    if (effectiveAlpha <= 0.0001) {
+      continue;
+    }
+    sampleBoneMatrixAtCursor(
+      atlas,
+      boneIndex,
+      entry.frameIndexA,
+      entry.frameIndexB,
+      entry.frameFraction,
+      scratchBoneMatrix
+    );
+    if (entry.referenceFrame !== null && entry.referenceFrame !== undefined) {
+      sampleBoneMatrixAtCursor(atlas, boneIndex, entry.referenceFrame, entry.referenceFrame, 0, scratchRefMatrix);
+    } else {
+      setIdentityColumnMajorMatrix(scratchRefMatrix);
+    }
+    for (let elementIndex = 0; elementIndex < 15; elementIndex += 1) {
+      outputMatrixElements[elementIndex] += (scratchBoneMatrix[elementIndex] - scratchRefMatrix[elementIndex]) * effectiveAlpha;
+    }
+    outputMatrixElements[3] = 0;
+    outputMatrixElements[7] = 0;
+    outputMatrixElements[11] = 0;
+    outputMatrixElements[15] = 1;
   }
 
   return outputMatrixElements;

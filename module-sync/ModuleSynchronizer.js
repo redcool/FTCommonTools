@@ -24,6 +24,7 @@ export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'sync-ft-engine',
   'module-sync',
   'examples',
+  'docs',
   'Human_AI_Sync_Info',
   'tmp',
 ]);
@@ -42,7 +43,7 @@ export function shouldCopyRuntimeFile(sourcePath) {
   const normalized = sourcePath.replace(/\\/g, '/');
   const baseName = path.basename(normalized);
   if (baseName.endsWith('.test.mjs') || baseName.endsWith('.test.js')) return false;
-  if (baseName.toLowerCase() === 'readme.md') return false;
+  if (baseName.toLowerCase().endsWith('.md')) return false;
   if (baseName.startsWith('.')) return false;
   return true;
 }

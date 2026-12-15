@@ -12,6 +12,8 @@ import path from 'node:path';
 import {
   BUNDLED_COMMON_DIR_NAME,
   BUNDLED_ENGINE_DIR_NAME,
+  RELEASE_BUNDLE_FLAG_SCRIPT,
+  injectReleaseBundleFlag,
   packZeroCopyWorkspaceClosure,
   parseWorkspaceSpecifier,
   rewriteBundledHtmlImportMap,
@@ -20,6 +22,8 @@ import {
 export {
   BUNDLED_COMMON_DIR_NAME,
   BUNDLED_ENGINE_DIR_NAME,
+  RELEASE_BUNDLE_FLAG_SCRIPT,
+  injectReleaseBundleFlag,
   packZeroCopyWorkspaceClosure,
   parseWorkspaceSpecifier,
   rewriteBundledHtmlImportMap,
@@ -43,6 +47,7 @@ function normalizePosixPath(rawPath) {
 
 const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   'simplefilebrain',
+  'docs',
   'editor',
   'ft-editor',
   'editor-layouts',
@@ -53,6 +58,10 @@ const EXCLUDED_DIRECTORY_SEGMENTS = new Set([
   '.dsh-vision-toolkit',
   '.git',
 ]);
+
+// 严禁进入正式发行包的非 *.editor.dev.js 调试面板/性能浮窗脚本
+const FORBIDDEN_DEBUG_PANEL_FILENAME_PATTERN =
+  /^(?:unitystatsprofilerpanel|debug(?:overlay|panel)|devtools(?:overlay|panel)|perfpanel|statsoverlay)\.(?:js|mjs|cjs|ts)$/i;
 
 // 严禁进入正式发行包的 AI 调试 Gizmos 叠加层文件（显式豁免 L1 零 GC 纯数据契约 core/AiDebugSnapshotContract.js）
 const FORBIDDEN_AI_DEBUG_GIZMOS_FILENAME_PATTERN =
@@ -89,7 +98,8 @@ export function shouldIncludeInReleaseWebBundle(sourcePath, options = {}) {
   }
   const baseName = path.posix.basename(normalized);
   const lowerBase = baseName.toLowerCase();
-  if (EXCLUDED_BASENAMES.has(lowerBase)) return false;
+  if (EXCLUDED_BASENAMES.has(lowerBase) || lowerBase.endsWith('.md')) return false;
+  if (FORBIDDEN_DEBUG_PANEL_FILENAME_PATTERN.test(lowerBase)) return false;
   if (lowerBase.endsWith('.test.mjs') || lowerBase.endsWith('.test.js') || lowerBase.endsWith('.test.cjs')) {
     return false;
   }
@@ -270,7 +280,14 @@ export async function packageReleaseWebBundle(options) {
     : path.resolve(projectRootDirectory, '..', 'FTCommonTools');
   const zeroCopyClosure =
     options.enableWorkspaceClosure === false
-      ? { engineFiles: [], commonFiles: [], rewrittenHtmlFiles: [] }
+      ? {
+          engineFiles: [],
+          commonFiles: [],
+          rewrittenHtmlFiles: [],
+          engineFileCount: 0,
+          commonFileCount: 0,
+          rewrittenHtmlFileCount: 0,
+        }
       : await packZeroCopyWorkspaceClosure({
           outputDirectory,
           engineRootDirectory,
@@ -351,8 +368,9 @@ export async function packageReleaseWebBundle(options) {
     enabledPlugins: bundleFilterOptions.enabledPlugins,
     sharedAssetCount: copiedSharedAssets.length,
     zeroCopyClosure: {
-      engineFileCount: zeroCopyClosure.engineFiles.length,
-      commonFileCount: zeroCopyClosure.commonFiles.length,
+      engineFileCount: zeroCopyClosure.engineFileCount,
+      commonFileCount: zeroCopyClosure.commonFileCount,
+      rewrittenHtmlFileCount: zeroCopyClosure.rewrittenHtmlFileCount,
       rewrittenHtmlFiles: zeroCopyClosure.rewrittenHtmlFiles,
     },
     runtimeFileCount: statsBeforeManifest.fileCount + 1,

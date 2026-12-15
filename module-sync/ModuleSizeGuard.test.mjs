@@ -73,6 +73,30 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     file: 'qa-automation-toolkit/SourceCopyGuard.js',
     forbiddenImports: ['ComplianceGateScanner.js', 'QaSuiteOrchestrator.js'],
   },
+  {
+    file: 'qa-automation-toolkit/ReleaseDevAndDocsAuditor.js',
+    forbiddenImports: ['ReleaseBundleAuditor.js', 'QaSuiteOrchestrator.js', 'ImportMapBundleAuditor.js'],
+  },
+  {
+    file: 'anim-texture/AnimTextureV2Math.js',
+    forbiddenImports: ['AnimTextureV2Codec.js', 'ThreeBoneTextureAdapter.js', 'MultiClipBlendTree.js'],
+  },
+  {
+    file: 'anim-texture/AnimTextureV2Codec.js',
+    forbiddenImports: ['ThreeBoneTextureAdapter.js', 'MultiClipBlendTree.js'],
+  },
+  {
+    file: 'input-actions/InputModifierPipeline.js',
+    forbiddenImports: ['InputTriggerProcessor.js', 'InputMappingContextStack.js', 'InputActionResolver.js'],
+  },
+  {
+    file: 'input-actions/InputTriggerProcessor.js',
+    forbiddenImports: ['InputMappingContextStack.js', 'InputActionResolver.js'],
+  },
+  {
+    file: 'input-actions/InputMappingContextStack.js',
+    forbiddenImports: ['InputActionResolver.js'],
+  },
 ]);
 
 /**

@@ -21,6 +21,7 @@ const IGNORED_DIRECTORY_SEGMENTS = new Set([
   'tmp',
   '.trash',
   'simplefilebrain',
+  'docs',
   'examples',
   'dist',
   'dist-web',

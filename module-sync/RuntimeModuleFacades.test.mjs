@@ -155,7 +155,7 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
 test('3. 全仓 24 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp')
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
@@ -251,7 +251,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.1.2.0');
+  assert.equal(pkg.version, '0.1.3.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 

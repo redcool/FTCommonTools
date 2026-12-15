@@ -1,0 +1,184 @@
+// InputTriggerProcessor.js — L0 零 DOM 零 GC 触发器状态机与 0.18s 动作缓冲环（<= 280L）。
+// 落实圆桌 M-20261215-ANIM-INPUT-DOCS 条款 #2：
+//   1. Tap / Hold 同键分离（Space / South：<=0.22s 松手触发 DodgeRoll，>=0.22s 进入 Sprint，松手不补翻滚）；
+//   2. PressImmediateWithChargeUpgrade（按下 0ms 立即置位 lightAttackTriggered=true，安全前摇窗 <=0.22s
+//      内持续按住无缝升级 charging=true 蓄力态并连续输出 chargeRatio，支持 allowChargeUpgrade=false）；
+//   3. 并行独立重击键 HeavyAttack 与 Chord 组合键单帧消费拦截；
+//   4. 固定槽 0.18s 零 GC 动作缓冲队列（consumeBufferedAction 精确消费一次，超时自动失效）。
+
+export const DEFAULT_TAP_HOLD_THRESHOLD_SEC = 0.22;
+export const DEFAULT_CHARGE_UPGRADE_SEC = 0.22;
+export const DEFAULT_FULL_CHARGE_SEC = 1.1;
+export const DEFAULT_INPUT_BUFFER_SEC = 0.18;
+
+const DEFAULT_BUFFER_ACTIONS = Object.freeze([
+  'DodgeRoll', 'PrimaryAttack', 'HeavyAttack', 'Jump', 'UseItem', 'Interact', 'ShoulderCannonLeft', 'ShoulderCannonRight',
+]);
+
+const DEFAULT_EDGE_ACTIONS = Object.freeze([
+  'HeavyAttack', 'SecondaryAction', 'Jump', 'UseItem', 'Interact', 'LockOnOrRecenter',
+  'WeaponCyclePrev', 'WeaponCycleNext', 'ItemCyclePrev', 'ItemCycleNext',
+  'ShoulderCannonLeft', 'ShoulderCannonRight', 'LockTargetNext', 'OpticsZoomCycle', 'Cancel', 'Confirm',
+]);
+
+/** 评估 Chord 组合键并将被高优组合键吃掉的主物理键写入 consumedKeys（复用 Set 零 GC）。 */
+export function evaluateChordsAndConsume(pressedKeys, chordDefs, outTriggeredActions, outConsumedKeys) {
+  outTriggeredActions.clear();
+  outConsumedKeys.clear();
+  if (!pressedKeys || pressedKeys.size === 0 || !Array.isArray(chordDefs)) return;
+  for (let i = 0; i < chordDefs.length; i += 1) {
+    const def = chordDefs[i];
+    if (pressedKeys.has(def.modifier) && pressedKeys.has(def.key)) {
+      outTriggeredActions.add(def.actionId);
+      outConsumedKeys.add(def.key);
+    }
+  }
+}
+
+/** 创建零 GC 触发器处理器实例（全常驻固定槽，1000 帧步进零堆分配）。 */
+export function createInputTriggerProcessor(options = {}) {
+  const tapHoldThresholdSec = Math.max(0.05, Number(options.tapHoldThresholdSec ?? DEFAULT_TAP_HOLD_THRESHOLD_SEC));
+  const chargeUpgradeSec = Math.max(0.05, Number(options.chargeUpgradeSec ?? DEFAULT_CHARGE_UPGRADE_SEC));
+  const fullChargeSec = Math.max(chargeUpgradeSec + 0.05, Number(options.fullChargeSec ?? DEFAULT_FULL_CHARGE_SEC));
+  let allowChargeUpgrade = options.allowChargeUpgrade !== false;
+  const bufferWindowSec = Math.max(0.02, Number(options.bufferWindowSec ?? DEFAULT_INPUT_BUFFER_SEC));
+  let elapsedTimeSec = 0;
+
+  const dodgeHold = { wasDown: false, heldSec: 0, holdTriggered: false, tapTriggered: false, holdActive: false };
+  const primaryAttack = {
+    wasDown: false, heldSec: 0, pressedThisFrame: false, lightAttackTriggered: false,
+    charging: false, chargeStartedThisFrame: false, chargeReleasedThisFrame: false,
+    chargeRatio: 0, lastReleasedChargeRatio: 0,
+  };
+
+  const edgeStates = new Map();
+  for (let i = 0; i < DEFAULT_EDGE_ACTIONS.length; i += 1) {
+    edgeStates.set(DEFAULT_EDGE_ACTIONS[i], { wasDown: false, active: false, pressedThisFrame: false, releasedThisFrame: false });
+  }
+  const bufferSlots = new Map();
+  const initBufs = Array.isArray(options.bufferedActionIds) ? options.bufferedActionIds : DEFAULT_BUFFER_ACTIONS;
+  for (let i = 0; i < initBufs.length; i += 1) {
+    bufferSlots.set(initBufs[i], { active: false, expiresAtSec: -1 });
+  }
+
+  function bufferAction(actionId, customTtlSec) {
+    let slot = bufferSlots.get(actionId);
+    if (!slot) {
+      slot = { active: false, expiresAtSec: -1 };
+      bufferSlots.set(actionId, slot);
+    }
+    const ttl = Number.isFinite(Number(customTtlSec)) && Number(customTtlSec) > 0 ? Number(customTtlSec) : bufferWindowSec;
+    slot.active = true;
+    slot.expiresAtSec = elapsedTimeSec + ttl;
+  }
+
+  function hasBufferedAction(actionId) {
+    const slot = bufferSlots.get(actionId);
+    if (!slot || !slot.active) return false;
+    if (elapsedTimeSec > slot.expiresAtSec) { slot.active = false; return false; }
+    return true;
+  }
+
+  function consumeBufferedAction(actionId) {
+    const slot = bufferSlots.get(actionId);
+    if (!slot || !slot.active) return false;
+    if (elapsedTimeSec > slot.expiresAtSec) { slot.active = false; return false; }
+    slot.active = false;
+    slot.expiresAtSec = -1;
+    return true;
+  }
+
+  function stepTapHold(isDown, dtSec) {
+    dodgeHold.tapTriggered = false;
+    if (isDown) {
+      if (!dodgeHold.wasDown) { dodgeHold.heldSec = 0; dodgeHold.holdTriggered = false; }
+      else dodgeHold.heldSec += dtSec;
+      if (dodgeHold.heldSec >= tapHoldThresholdSec) { dodgeHold.holdTriggered = true; dodgeHold.holdActive = true; }
+      else dodgeHold.holdActive = false;
+    } else {
+      if (dodgeHold.wasDown && !dodgeHold.holdTriggered && dodgeHold.heldSec <= tapHoldThresholdSec) {
+        dodgeHold.tapTriggered = true;
+        bufferAction('DodgeRoll');
+      }
+      dodgeHold.heldSec = 0;
+      dodgeHold.holdTriggered = false;
+      dodgeHold.holdActive = false;
+    }
+    dodgeHold.wasDown = isDown;
+  }
+
+  function stepPrimaryAttack(isDown, dtSec) {
+    primaryAttack.pressedThisFrame = false;
+    primaryAttack.lightAttackTriggered = false;
+    primaryAttack.chargeStartedThisFrame = false;
+    primaryAttack.chargeReleasedThisFrame = false;
+    if (isDown) {
+      if (!primaryAttack.wasDown) {
+        // 条款 #2：按下 0ms 立即触发轻攻起手，彻底消除松手延迟
+        primaryAttack.heldSec = 0;
+        primaryAttack.pressedThisFrame = true;
+        primaryAttack.lightAttackTriggered = true;
+        primaryAttack.charging = false;
+        primaryAttack.chargeRatio = 0;
+        bufferAction('PrimaryAttack');
+      } else {
+        primaryAttack.heldSec += dtSec;
+        if (allowChargeUpgrade && primaryAttack.heldSec >= chargeUpgradeSec) {
+          if (!primaryAttack.charging) { primaryAttack.charging = true; primaryAttack.chargeStartedThisFrame = true; }
+          const ratio = (primaryAttack.heldSec - chargeUpgradeSec) / Math.max(0.05, fullChargeSec - chargeUpgradeSec);
+          primaryAttack.chargeRatio = ratio >= 1 ? 1 : ratio <= 0 ? 0 : ratio;
+        }
+      }
+    } else {
+      if (primaryAttack.wasDown && primaryAttack.charging) {
+        primaryAttack.chargeReleasedThisFrame = true;
+        primaryAttack.lastReleasedChargeRatio = primaryAttack.chargeRatio;
+        bufferAction('HeavyAttack');
+      }
+      primaryAttack.heldSec = 0;
+      primaryAttack.charging = false;
+      primaryAttack.chargeRatio = 0;
+    }
+    primaryAttack.wasDown = isDown;
+  }
+
+  function step(rawActions, dtSeconds) {
+    const dt = Number.isFinite(Number(dtSeconds)) && Number(dtSeconds) > 0 ? Number(dtSeconds) : 0;
+    elapsedTimeSec += dt;
+    for (const slot of bufferSlots.values()) {
+      if (slot.active && elapsedTimeSec > slot.expiresAtSec) slot.active = false;
+    }
+    stepTapHold(Boolean(rawActions.DodgeOrSprint), dt);
+    stepPrimaryAttack(Boolean(rawActions.PrimaryAttack), dt);
+    for (let i = 0; i < DEFAULT_EDGE_ACTIONS.length; i += 1) {
+      const name = DEFAULT_EDGE_ACTIONS[i];
+      const isDown = Boolean(rawActions[name]);
+      const st = edgeStates.get(name);
+      st.pressedThisFrame = isDown && !st.wasDown;
+      st.releasedThisFrame = !isDown && st.wasDown;
+      st.active = isDown;
+      st.wasDown = isDown;
+      if (st.pressedThisFrame && bufferSlots.has(name)) bufferAction(name);
+    }
+  }
+
+  function resetAll() {
+    dodgeHold.wasDown = false; dodgeHold.heldSec = 0; dodgeHold.holdTriggered = false;
+    dodgeHold.tapTriggered = false; dodgeHold.holdActive = false;
+    primaryAttack.wasDown = false; primaryAttack.heldSec = 0; primaryAttack.pressedThisFrame = false;
+    primaryAttack.lightAttackTriggered = false; primaryAttack.charging = false;
+    primaryAttack.chargeStartedThisFrame = false; primaryAttack.chargeReleasedThisFrame = false;
+    primaryAttack.chargeRatio = 0; primaryAttack.lastReleasedChargeRatio = 0;
+    for (const st of edgeStates.values()) {
+      st.wasDown = false; st.active = false; st.pressedThisFrame = false; st.releasedThisFrame = false;
+    }
+    for (const slot of bufferSlots.values()) { slot.active = false; slot.expiresAtSec = -1; }
+  }
+
+  return {
+    dodgeHold, primaryAttack, edgeStates, step, resetAll,
+    bufferAction, hasBufferedAction, consumeBufferedAction,
+    setAllowChargeUpgrade(enabled) { allowChargeUpgrade = Boolean(enabled); },
+    getElapsedTimeSec() { return elapsedTimeSec; },
+  };
+}

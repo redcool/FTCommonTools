@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { auditImportMapAndBareSpecifiers } from './ImportMapBundleAuditor.js';
-export { auditImportMapAndBareSpecifiers };
+import { auditDevReferencesAndDynamicImports, auditReleaseDocsAndDevPanels } from './ReleaseDevAndDocsAuditor.js';
+export { auditImportMapAndBareSpecifiers, auditDevReferencesAndDynamicImports, auditReleaseDocsAndDevPanels };
 
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
@@ -31,11 +32,6 @@ const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
 ]);
 
 const PLUGIN_PATH_SEGMENT_PATTERN = /(?:^|\/)plugins(?:\/([^/]+))?(?:\/|$)/i;
-
-const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN =
-  /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`])[^'"`\r\n]*(?:^|[/\\])(?:ft-)?editor\/[^'"`\r\n]*|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/gi;
-const ALLOWED_DEV_LOADER_SPECIFIER_PATTERN = /\.(?:ft-)?editor\.dev\.(?:js|mjs)(?:[?#][^'"`\s]*)?['"`]?$/i;
-const ALLOWED_AI_DEBUG_CONTRACT_PATH_PATTERN = /(?:^|\/)core\/aidebugsnapshotcontract\.js$/i;
 const DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs']);
 
 const HTML_RESOURCE_ATTR_PATTERN = /(?:src|href)\s*=\s*["']([^"'#?]+)(?:[?#][^"']*)?["']/gi;
@@ -439,6 +435,7 @@ export function auditReleaseBundle(options) {
   const discoveredWorkerPaths = new Set();
   const scriptContentsByPath = new Map();
   const htmlEntries = [];
+  const devTextEntries = [];
 
   for (const relativePath of files) {
     const absolutePath = path.join(bundleDirectory, relativePath);
@@ -476,38 +473,11 @@ export function auditReleaseBundle(options) {
     let textContent = null;
     if (DEV_ENTRY_REFERENCE_SCAN_EXTENSIONS.has(lowerExt)) {
       textContent = fs.readFileSync(absolutePath, 'utf8');
-      if (!ALLOWED_AI_DEBUG_CONTRACT_PATH_PATTERN.test(relativePath)) {
-        const strippedForDevCheck = lowerExt === '.html' || lowerExt === '.htm'
-          ? textContent
-          : textContent.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
-        FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN.lastIndex = 0;
-        let devEntryMatch;
-        while ((devEntryMatch = FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN.exec(strippedForDevCheck)) !== null) {
-          const matchedToken = devEntryMatch[0];
-          // 统一放行合法动态开发加载器文件名（*.editor.dev.js / *.ft-editor.dev.js），避免误拦 GW FeiTuEditorHost.ft-editor.dev.js 等按需加载器路径
-          if (ALLOWED_DEV_LOADER_SPECIFIER_PATTERN.test(matchedToken)) continue;
-          const isStaticDevServer = /static-dev-server/i.test(matchedToken);
-          const isAiGizmo = !isStaticDevServer && /AiDebugGizmosOverlay|_debug_ai|editor\/AiDebug/i.test(matchedToken);
-          const isEditorSubpath = !isStaticDevServer && !isAiGizmo && /(?:ft-)?editor\//i.test(matchedToken);
-          issues.push({
-            severity: 'ERROR',
-            category: isStaticDevServer
-              ? 'static-dev-server-reference-leftover'
-              : isAiGizmo
-                ? 'ai-debug-gizmos-reference-leftover'
-                : 'ft-editor-dev-reference-leftover',
-            file: relativePath,
-            detail: isStaticDevServer
-              ? `离线发行包包含 Node 开发服务器模块引用残留（${matchedToken}，违反 0 KB 剥离红线）`
-              : isAiGizmo
-                ? `离线发行包包含 AI Debug Gizmos 开发态引用残留（${matchedToken}，违反 0 KB 剥离红线）`
-                : isEditorSubpath
-                  ? `离线发行包包含开发态编辑器子路径引用残留（${matchedToken}，发包 0 KB 剥离将致 404；开发加载器须命名为 *.editor.dev.js 或 *.ft-editor.dev.js）`
-                  : `离线发行包包含开发态编辑器入口引用残留（${matchedToken}）`,
-          });
-          break;
-        }
-      }
+      devTextEntries.push({
+        relativePath,
+        content: textContent,
+        isHtml: lowerExt === '.html' || lowerExt === '.htm',
+      });
     }
 
     if (lowerExt === '.js' || lowerExt === '.mjs') {
@@ -579,6 +549,13 @@ export function auditReleaseBundle(options) {
       });
     }
   }
+
+  const docsAndDevAudit = auditReleaseDocsAndDevPanels({
+    files,
+    directories,
+    textEntries: devTextEntries,
+  });
+  issues.push(...docsAndDevAudit.issues);
 
   const importMapAudit = auditImportMapAndBareSpecifiers(bundleDirectory, htmlEntries, scriptContentsByPath);
   checkedReferenceCount += importMapAudit.checkedMappings + importMapAudit.checkedBareSpecifiers;

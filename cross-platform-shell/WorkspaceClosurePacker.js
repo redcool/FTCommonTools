@@ -9,6 +9,7 @@ import path from 'node:path';
 
 export const BUNDLED_ENGINE_DIR_NAME = '_ft_engine';
 export const BUNDLED_COMMON_DIR_NAME = '_ft_common';
+export const RELEASE_BUNDLE_FLAG_SCRIPT = '<script>window.__FT_RELEASE_BUNDLE__ = true;</script>';
 
 const IMPORT_SPECIFIER_PATTERN =
   /(?:^|[\r\n;])\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"\r\n]+)['"]|\bimport\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g;
@@ -119,16 +120,37 @@ async function listTextFilesRecursive(rootDir) {
 }
 
 /**
- * 改写离线发行包中 HTML 的 <script type="importmap">：
+ * 幂等向发行包 HTML <head> 注入发布态全局标记 window.__FT_RELEASE_BUNDLE__ = true，
+ * 供游戏与引擎按需开发浮窗/动态加载器精确区分生产发行包与本地开发态。
+ * @param {string} htmlText - HTML 内容。
+ * @returns {string} 注入后的 HTML 文本。
+ */
+export function injectReleaseBundleFlag(htmlText) {
+  const source = String(htmlText || '');
+  if (/\b__FT_RELEASE_BUNDLE__\s*=\s*true\b/.test(source)) {
+    return source;
+  }
+  const headMatch = HEAD_OPEN_PATTERN.exec(source);
+  if (headMatch) {
+    const idx = headMatch.index + headMatch[0].length;
+    return `${source.slice(0, idx)}\n  ${RELEASE_BUNDLE_FLAG_SCRIPT}${source.slice(idx)}`;
+  }
+  return `${RELEASE_BUNDLE_FLAG_SCRIPT}\n${source}`;
+}
+
+/**
+ * 改写离线发行包中 HTML 的 <script type="importmap"> 并幂等注入 window.__FT_RELEASE_BUNDLE__ = true：
  * 将开发态 /@ft-engine/、/@ft-common/ 映射以及 @ft/engine/、@ft/common/ 均改写为包内相对路径。
  * @param {string} htmlText - 原始 HTML 内容。
- * @param {{ hasEngine: boolean, hasCommon: boolean, relativePrefix: string }} opts - 改写参数。
+ * @param {{ hasEngine: boolean, hasCommon: boolean, relativePrefix: string, injectReleaseFlag?: boolean }} opts - 改写参数。
  * @returns {string} 改写后的 HTML 文本。
  */
 export function rewriteBundledHtmlImportMap(htmlText, opts) {
   const prefix = opts.relativePrefix || './';
   const targetEngine = `${prefix}${BUNDLED_ENGINE_DIR_NAME}/`;
   const targetCommon = `${prefix}${BUNDLED_COMMON_DIR_NAME}/`;
+  const shouldInjectFlag = opts.injectReleaseFlag !== false;
+  const finalizeHtml = (text) => (shouldInjectFlag ? injectReleaseBundleFlag(text) : text);
 
   const applyRewrite = (importsObj) => {
     const next = { ...(importsObj || {}) };
@@ -162,22 +184,26 @@ export function rewriteBundledHtmlImportMap(htmlText, opts) {
     try {
       const parsed = JSON.parse(rawJson);
       const updated = { ...parsed, imports: applyRewrite(parsed.imports) };
-      return htmlText.replace(fullTag, () => `${openTag}\n${JSON.stringify(updated, null, 2)}\n${closeTag}`);
+      const rewritten = htmlText.replace(
+        fullTag,
+        () => `${openTag}\n${JSON.stringify(updated, null, 2)}\n${closeTag}`
+      );
+      return finalizeHtml(rewritten);
     } catch {
-      return htmlText;
+      return finalizeHtml(htmlText);
     }
   }
 
   if (!opts.hasEngine && !opts.hasCommon) {
-    return htmlText;
+    return finalizeHtml(htmlText);
   }
   const block = `<script type="importmap">\n${JSON.stringify({ imports: applyRewrite({}) }, null, 2)}\n</script>`;
   const headMatch = HEAD_OPEN_PATTERN.exec(htmlText);
   if (headMatch) {
     const idx = headMatch.index + headMatch[0].length;
-    return `${htmlText.slice(0, idx)}\n  ${block}${htmlText.slice(idx)}`;
+    return finalizeHtml(`${htmlText.slice(0, idx)}\n  ${block}${htmlText.slice(idx)}`);
   }
-  return `${block}\n${htmlText}`;
+  return finalizeHtml(`${block}\n${htmlText}`);
 }
 
 /**
@@ -294,5 +320,12 @@ export async function packZeroCopyWorkspaceClosure(options) {
     }
   }
 
-  return { engineFiles, commonFiles, rewrittenHtmlFiles };
+  return {
+    engineFiles,
+    commonFiles,
+    rewrittenHtmlFiles,
+    engineFileCount: engineFiles.length,
+    commonFileCount: commonFiles.length,
+    rewrittenHtmlFileCount: rewrittenHtmlFiles.length,
+  };
 }
