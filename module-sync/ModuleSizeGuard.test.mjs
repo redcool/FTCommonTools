@@ -57,6 +57,22 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     file: 'ktx2-pipeline/TerrainSplatGenerator.js',
     forbiddenImports: ['TerrainSplatPacker.js', 'Ktx2TexturePacker.js'],
   },
+  {
+    file: 'static-dev-server/VirtualMountAndImportMap.js',
+    forbiddenImports: ['StaticDevServer.js', 'EditorSaveEndpoint.js'],
+  },
+  {
+    file: 'cross-platform-shell/WorkspaceClosurePacker.js',
+    forbiddenImports: ['WebBundlePackager.js', 'ShellOrchestrator.js'],
+  },
+  {
+    file: 'qa-automation-toolkit/ImportMapBundleAuditor.js',
+    forbiddenImports: ['ReleaseBundleAuditor.js', 'QaSuiteOrchestrator.js'],
+  },
+  {
+    file: 'qa-automation-toolkit/SourceCopyGuard.js',
+    forbiddenImports: ['ComplianceGateScanner.js', 'QaSuiteOrchestrator.js'],
+  },
 ]);
 
 /**

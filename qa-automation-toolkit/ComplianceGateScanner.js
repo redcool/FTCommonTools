@@ -4,6 +4,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { scanCrossRepoSourceCopies } from './SourceCopyGuard.js';
+export * from './SourceCopyGuard.js';
 
 export const BLOCKED_COMMERCIAL_EXTENSIONS = Object.freeze([
   '.glb', '.gltf', '.fbx', '.unitypackage', '.ktx2', '.mp4',
@@ -550,6 +552,13 @@ export function runComplianceGateScan(options) {
     }
   }
 
+  if (!gitRef && options.sourceCopyGuard !== false) {
+    const copyReport = scanCrossRepoSourceCopies(repositoryRoot, {
+      forbidVendorCopy: Boolean(options.forbidVendorCopy),
+      sourceRepos: options.sourceRepos,
+    });
+    violations.push(...copyReport.violations);
+  }
   const errorCount = violations.filter((item) => item.severity === 'ERROR').length;
   const warningCount = violations.filter((item) => item.severity === 'WARN').length;
 

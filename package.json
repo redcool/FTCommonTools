@@ -1,11 +1,34 @@
 {
   "name": "ft-common-tools",
-  "version": "0.0.1.43",
+  "version": "0.1.0.0",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "private": true,
   "license": "MIT",
   "engines": {
     "node": ">=18.0.0"
+  },
+  "exports": {
+    "./core-math": "./core-math/index.js",
+    "./physics-core": "./physics-core/index.js",
+    "./data-memory": "./data-memory/index.js",
+    "./responsive-viewport": "./responsive-viewport/index.js",
+    "./floating-joystick": "./floating-joystick/index.js",
+    "./input-actions": "./input-actions/index.js",
+    "./structured-logger": "./structured-logger/index.js",
+    "./procedural-audio": "./procedural-audio/ProceduralAudio.js",
+    "./audio-mixer": "./audio-mixer/index.js",
+    "./csv-binary-table": "./csv-binary-table/index.js",
+    "./anim-texture": "./anim-texture/index.js",
+    "./world-streaming": "./world-streaming/index.js",
+    "./net-sync": "./net-sync/index.js",
+    "./cross-platform-shell": "./cross-platform-shell/index.js",
+    "./static-dev-server": "./static-dev-server/StaticDevServer.js",
+    "./workspace-loader": "./static-dev-server/FtWorkspaceLoader.mjs",
+    "./qa-automation-toolkit": "./qa-automation-toolkit/QaSuiteOrchestrator.js",
+    "./sync-ft-engine": "./sync-ft-engine/index.js",
+    "./ktx2-pipeline": "./ktx2-pipeline/index.js",
+    "./hlod-bake-pipeline": "./hlod-bake-pipeline/index.js",
+    "./*": "./*"
   }
 }

@@ -159,6 +159,7 @@ export async function runQaSuiteOrchestrator(options) {
         entry.gate = runComplianceGateScan({
           repositoryRoot,
           gitRef: options.gitRef || '',
+          forbidVendorCopy: Boolean(options.forbidVendorCopy),
         });
         if (!entry.gate.passed) entry.passed = false;
       }

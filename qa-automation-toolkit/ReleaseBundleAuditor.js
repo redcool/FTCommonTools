@@ -3,6 +3,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { auditImportMapAndBareSpecifiers } from './ImportMapBundleAuditor.js';
+export { auditImportMapAndBareSpecifiers };
 
 const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
@@ -436,6 +438,7 @@ export function auditReleaseBundle(options) {
 
   const discoveredWorkerPaths = new Set();
   const scriptContentsByPath = new Map();
+  const htmlEntries = [];
 
   for (const relativePath of files) {
     const absolutePath = path.join(bundleDirectory, relativePath);
@@ -540,6 +543,7 @@ export function auditReleaseBundle(options) {
 
     if (lowerExt === '.html') {
       const htmlContent = textContent !== null ? textContent : fs.readFileSync(absolutePath, 'utf8');
+      htmlEntries.push({ relativePath, content: htmlContent });
       const refResult = auditHtmlOfflineReferences(bundleDirectory, relativePath, htmlContent);
       checkedReferenceCount += refResult.checkedReferences;
       for (const missing of refResult.missingReferences) {
@@ -576,6 +580,9 @@ export function auditReleaseBundle(options) {
     }
   }
 
+  const importMapAudit = auditImportMapAndBareSpecifiers(bundleDirectory, htmlEntries, scriptContentsByPath);
+  checkedReferenceCount += importMapAudit.checkedMappings + importMapAudit.checkedBareSpecifiers;
+  issues.push(...importMapAudit.issues);
   const errorCount = issues.filter((item) => item.severity === 'ERROR').length;
   return {
     requestedDirectory,

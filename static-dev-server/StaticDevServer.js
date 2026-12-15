@@ -20,17 +20,29 @@ import {
   isLoopbackRemoteAddress,
   validateEditorSaveRelativePath,
 } from './EditorSaveEndpoint.js';
+import {
+  buildInjectedImportMapEntries,
+  DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
+  injectOrMergeImportMapIntoHtml,
+  normalizeVirtualMounts,
+  resolveVirtualMountFilePath,
+} from './VirtualMountAndImportMap.js';
 
 export {
   atomicWriteJsonFile,
+  buildInjectedImportMapEntries,
   createEditorSaveHandler,
   DEFAULT_EDITOR_SAVE_MAX_BYTES,
   DEFAULT_EDITOR_SAVE_PREFIXES,
+  DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
   EDITOR_HEALTH_ENDPOINT_PATH,
   EDITOR_SAVE_ENDPOINT_PATH,
+  injectOrMergeImportMapIntoHtml,
   isAllowedLoopbackOrigin,
   isCrossSiteFetchRequest,
   isLoopbackRemoteAddress,
+  normalizeVirtualMounts,
+  resolveVirtualMountFilePath,
   validateEditorSaveRelativePath,
 };
 
@@ -83,6 +95,12 @@ export async function startStaticDevServer(options) {
     options.readOnly === true || String(process.env.NODE_ENV || '').toLowerCase() === 'production';
   const editorSaveEnabled = !isProductionOrReadOnly && Boolean(options.enableEditorSave);
 
+  const normalizedVirtualMounts = normalizeVirtualMounts(options.virtualMounts, rootDirectory);
+  const injectedImportMapEntries = buildInjectedImportMapEntries(
+    options.injectImportMap,
+    normalizedVirtualMounts
+  );
+
   const handleEditorSaveRequest = createEditorSaveHandler({
     rootDirectory,
     enableEditorSave: editorSaveEnabled,
@@ -113,20 +131,40 @@ export async function startStaticDevServer(options) {
           throw decodeError;
         }
       }
-      const requestedPath = decodedPathname === '/'
-        ? DEFAULT_ENTRY_FILE
-        : decodedPathname.replace(/^\/+/, '');
-      const resolvedPath = path.resolve(rootDirectory, requestedPath);
 
-      // 防止路径穿越读到站点根目录之外的文件。
-      if (resolvedPath !== rootDirectory && !resolvedPath.startsWith(rootDirectory + path.sep)) {
-        response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-        response.end('Forbidden');
-        return;
+      // 优先匹配零拷贝虚拟挂载点（如 /@ft-engine、/@ft-common），强制越界穿越 403 防护
+      let resolvedPath = '';
+      const virtualMatch = resolveVirtualMountFilePath(decodedPathname, normalizedVirtualMounts);
+      if (virtualMatch.matched) {
+        if (virtualMatch.forbidden) {
+          response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          response.end('Forbidden');
+          return;
+        }
+        resolvedPath = virtualMatch.resolvedPath;
+      } else {
+        const requestedPath = decodedPathname === '/'
+          ? DEFAULT_ENTRY_FILE
+          : decodedPathname.replace(/^\/+/, '');
+        resolvedPath = path.resolve(rootDirectory, requestedPath);
+
+        // 防止路径穿越读到站点根目录之外的文件。
+        if (resolvedPath !== rootDirectory && !resolvedPath.startsWith(rootDirectory + path.sep)) {
+          response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          response.end('Forbidden');
+          return;
+        }
       }
 
-      const fileBytes = await readFile(resolvedPath);
+      let fileBytes = await readFile(resolvedPath);
       const extension = path.extname(resolvedPath).toLowerCase();
+      if (injectedImportMapEntries && (extension === '.html' || extension === '.htm')) {
+        const updatedHtml = injectOrMergeImportMapIntoHtml(
+          fileBytes.toString('utf8'),
+          injectedImportMapEntries
+        );
+        fileBytes = Buffer.from(updatedHtml, 'utf8');
+      }
       response.writeHead(200, {
         'Content-Type': MIME_TYPE_BY_EXTENSION[extension] ?? 'application/octet-stream',
         // 开发期一律不缓存，避免改完看不到效果。
@@ -222,6 +260,8 @@ export function parseStaticDevServerCliArguments(argv) {
     openBrowser: false,
     enableEditorSave: false,
     readOnly: false,
+    virtualMounts: {},
+    injectImportMap: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -247,6 +287,15 @@ export function parseStaticDevServerCliArguments(argv) {
       options.enableEditorSave = true;
     } else if (token === '--read-only') {
       options.readOnly = true;
+    } else if (token === '--inject-importmap') {
+      options.injectImportMap = true;
+    } else if ((token === '--mount' && argv[index + 1]) || token.startsWith('--mount=')) {
+      const rawSpec = token === '--mount' ? argv[index + 1] : token.slice('--mount='.length);
+      if (token === '--mount') index += 1;
+      const eqIdx = rawSpec.indexOf('=');
+      if (eqIdx > 0) {
+        options.virtualMounts[rawSpec.slice(0, eqIdx).trim()] = rawSpec.slice(eqIdx + 1).trim();
+      }
     }
   }
 

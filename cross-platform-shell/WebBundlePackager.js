@@ -9,6 +9,21 @@
 import { copyFile, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import {
+  BUNDLED_COMMON_DIR_NAME,
+  BUNDLED_ENGINE_DIR_NAME,
+  packZeroCopyWorkspaceClosure,
+  parseWorkspaceSpecifier,
+  rewriteBundledHtmlImportMap,
+} from './WorkspaceClosurePacker.js';
+
+export {
+  BUNDLED_COMMON_DIR_NAME,
+  BUNDLED_ENGINE_DIR_NAME,
+  packZeroCopyWorkspaceClosure,
+  parseWorkspaceSpecifier,
+  rewriteBundledHtmlImportMap,
+};
 
 const EXCLUDED_BASENAMES = new Set([
   'readme.md',
@@ -246,6 +261,23 @@ export async function packageReleaseWebBundle(options) {
     });
   }
 
+  // 1.5 单点零拷贝闭包打包：追踪 @ft/engine/* 与 @ft/common/* 引用并从唯一真源打包至 dist-web/_ft_engine/ 与 _ft_common/
+  const engineRootDirectory = options.engineRootDirectory
+    ? path.resolve(options.engineRootDirectory)
+    : path.resolve(projectRootDirectory, '..', 'FTEngine');
+  const commonToolsRootDirectory = options.commonToolsRootDirectory
+    ? path.resolve(options.commonToolsRootDirectory)
+    : path.resolve(projectRootDirectory, '..', 'FTCommonTools');
+  const zeroCopyClosure =
+    options.enableWorkspaceClosure === false
+      ? { engineFiles: [], commonFiles: [], rewrittenHtmlFiles: [] }
+      : await packZeroCopyWorkspaceClosure({
+          outputDirectory,
+          engineRootDirectory,
+          commonToolsRootDirectory,
+          includeFileFilter: (candidatePath) => shouldIncludeInReleaseWebBundle(candidatePath, bundleFilterOptions),
+        });
+
   // 2. 注入跨端运行期桥接脚本至 vendor/FTCommonTools/cross-platform-shell/RuntimeShellBridge.js（供游戏按需导入）
   const bridgeSourcePath = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'RuntimeShellBridge.js');
   if (existsSync(bridgeSourcePath)) {
@@ -318,6 +350,11 @@ export async function packageReleaseWebBundle(options) {
     commercialMode: shellConfig.commercialMode,
     enabledPlugins: bundleFilterOptions.enabledPlugins,
     sharedAssetCount: copiedSharedAssets.length,
+    zeroCopyClosure: {
+      engineFileCount: zeroCopyClosure.engineFiles.length,
+      commonFileCount: zeroCopyClosure.commonFiles.length,
+      rewrittenHtmlFiles: zeroCopyClosure.rewrittenHtmlFiles,
+    },
     runtimeFileCount: statsBeforeManifest.fileCount + 1,
     totalBytes: statsBeforeManifest.totalBytes,
     entryHtml: shellConfig.entryHtml,
@@ -332,6 +369,7 @@ export async function packageReleaseWebBundle(options) {
     fileCount: statsBeforeManifest.fileCount + 1,
     totalBytes: statsBeforeManifest.totalBytes,
     copiedSharedAssets,
+    zeroCopyClosure,
     manifestPath,
   };
 }

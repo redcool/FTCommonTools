@@ -3,6 +3,7 @@
 
 export * from './ShellConfigContract.js';
 export * from './RuntimeShellBridge.js';
+export * from './WorkspaceClosurePacker.js';
 export * from './WebBundlePackager.js';
 export * from './TauriTemplateGenerator.js';
 export * from './CapacitorTemplateGenerator.js';
