@@ -1,6 +1,6 @@
 {
   "name": "ft-common-tools",
-  "version": "0.1.0.0",
+  "version": "0.1.1.0",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "private": true,
@@ -11,6 +11,9 @@
   "exports": {
     "./core-math": "./core-math/index.js",
     "./physics-core": "./physics-core/index.js",
+    "./scene-graph": "./scene-graph/index.js",
+    "./compute-shader": "./compute-shader/index.js",
+    "./worker-job-system": "./worker-job-system/index.js",
     "./data-memory": "./data-memory/index.js",
     "./responsive-viewport": "./responsive-viewport/index.js",
     "./floating-joystick": "./floating-joystick/index.js",

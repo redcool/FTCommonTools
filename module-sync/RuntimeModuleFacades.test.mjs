@@ -87,6 +87,19 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
     moduleName: 'structured-logger',
     requiredExports: ['LOG_LEVEL', 'StructuredLogger', 'formatLogRecord'],
   },
+  // Phase M1-B 新增 3 个中层通用插件统一门面（DESIGN-ENG-ARCH-3.0 v0.1.1.0）
+  {
+    moduleName: 'scene-graph',
+    requiredExports: ['Transform', 'Component', 'GameObject', 'SceneGraphWorld', 'createSceneGraphWorld'],
+  },
+  {
+    moduleName: 'compute-shader',
+    requiredExports: ['computeDispatchDimensions', 'createComputeKernelRegistry', 'dispatchComputeOrFallback', 'composeShaderSource', 'CS_LIB_WGSL'],
+  },
+  {
+    moduleName: 'worker-job-system',
+    requiredExports: ['createWorkerJobSystem', 'createZeroCopyJobChannel', 'createXpbdZeroCopyChannel', 'handleWorkerJobMessage'],
+  },
 ]);
 
 /**
@@ -106,8 +119,8 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['structured-logger', 'StructuredLogger.js', 'StructuredLogger'],
 ]);
 
-test('1. 全部 16 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 16);
+test('1. 全部 19 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 19);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -146,7 +159,7 @@ test('3. 全仓 24 模块零跨模块 import 与门面纯度红线审计（绝�
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 24, `预期 24 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 27, `预期 27 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -238,7 +251,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.1.0.0');
+  assert.equal(pkg.version, '0.1.1.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 

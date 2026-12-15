@@ -5,6 +5,7 @@
 //   3. 双档输出（low_power <= 3.0 MB、full_pbr 显存降幅 >= 70%）、CLI、--skip-existing 增量跳过与零盘符 manifest。
 //   4. 全套 16 张 .ktx2 通过 validateKtx2Buffer，并在工作区存在运行期 Ktx2RuntimeTranscoder 时做零拷贝跨仓解析验证。
 
+import '../../static-dev-server/FtWorkspaceLoader.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
