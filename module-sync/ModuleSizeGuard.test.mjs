@@ -94,6 +94,10 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     forbiddenImports: ['InputMappingContextStack.js', 'InputActionResolver.js'],
   },
   {
+    file: 'input-actions/InputAssistProfile.js',
+    forbiddenImports: ['InputTriggerProcessor.js', 'InputMappingContextStack.js', 'InputActionResolver.js'],
+  },
+  {
     file: 'input-actions/InputMappingContextStack.js',
     forbiddenImports: ['InputActionResolver.js'],
   },

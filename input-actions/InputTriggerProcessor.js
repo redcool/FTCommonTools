@@ -41,7 +41,9 @@ export function createInputTriggerProcessor(options = {}) {
   const chargeUpgradeSec = Math.max(0.05, Number(options.chargeUpgradeSec ?? DEFAULT_CHARGE_UPGRADE_SEC));
   const fullChargeSec = Math.max(chargeUpgradeSec + 0.05, Number(options.fullChargeSec ?? DEFAULT_FULL_CHARGE_SEC));
   let allowChargeUpgrade = options.allowChargeUpgrade !== false;
-  const bufferWindowSec = Math.max(0.02, Number(options.bufferWindowSec ?? DEFAULT_INPUT_BUFFER_SEC));
+  const baseBufferWindowSec = Math.max(0.02, Number(options.bufferWindowSec ?? DEFAULT_INPUT_BUFFER_SEC));
+  let forgivenessScale = Math.max(0.5, Math.min(2.0, Number.isFinite(Number(options.inputForgivenessScale)) ? Number(options.inputForgivenessScale) : 1.0));
+  let discreteDodgeWasDown = false;
   let elapsedTimeSec = 0;
 
   const dodgeHold = { wasDown: false, heldSec: 0, holdTriggered: false, tapTriggered: false, holdActive: false };
@@ -67,7 +69,9 @@ export function createInputTriggerProcessor(options = {}) {
       slot = { active: false, expiresAtSec: -1 };
       bufferSlots.set(actionId, slot);
     }
-    const ttl = Number.isFinite(Number(customTtlSec)) && Number(customTtlSec) > 0 ? Number(customTtlSec) : bufferWindowSec;
+    const ttl = Number.isFinite(Number(customTtlSec)) && Number(customTtlSec) > 0
+      ? Number(customTtlSec)
+      : baseBufferWindowSec * forgivenessScale;
     slot.active = true;
     slot.expiresAtSec = elapsedTimeSec + ttl;
   }
@@ -149,6 +153,12 @@ export function createInputTriggerProcessor(options = {}) {
       if (slot.active && elapsedTimeSec > slot.expiresAtSec) slot.active = false;
     }
     stepTapHold(Boolean(rawActions.DodgeOrSprint), dt);
+    const discreteDodgeDown = Boolean(rawActions.DodgeRoll);
+    if (discreteDodgeDown && !discreteDodgeWasDown) {
+      dodgeHold.tapTriggered = true;
+      bufferAction('DodgeRoll');
+    }
+    discreteDodgeWasDown = discreteDodgeDown;
     stepPrimaryAttack(Boolean(rawActions.PrimaryAttack), dt);
     for (let i = 0; i < DEFAULT_EDGE_ACTIONS.length; i += 1) {
       const name = DEFAULT_EDGE_ACTIONS[i];
@@ -165,6 +175,7 @@ export function createInputTriggerProcessor(options = {}) {
   function resetAll() {
     dodgeHold.wasDown = false; dodgeHold.heldSec = 0; dodgeHold.holdTriggered = false;
     dodgeHold.tapTriggered = false; dodgeHold.holdActive = false;
+    discreteDodgeWasDown = false;
     primaryAttack.wasDown = false; primaryAttack.heldSec = 0; primaryAttack.pressedThisFrame = false;
     primaryAttack.lightAttackTriggered = false; primaryAttack.charging = false;
     primaryAttack.chargeStartedThisFrame = false; primaryAttack.chargeReleasedThisFrame = false;
@@ -179,6 +190,17 @@ export function createInputTriggerProcessor(options = {}) {
     dodgeHold, primaryAttack, edgeStates, step, resetAll,
     bufferAction, hasBufferedAction, consumeBufferedAction,
     setAllowChargeUpgrade(enabled) { allowChargeUpgrade = Boolean(enabled); },
+    setInputForgivenessScale(scale) {
+      const n = Number(scale);
+      forgivenessScale = Number.isFinite(n) ? (n < 0.5 ? 0.5 : n > 2.0 ? 2.0 : n) : 1.0;
+      return forgivenessScale;
+    },
+    getInputForgivenessScale() { return forgivenessScale; },
+    getEffectiveBufferWindowSec() { return baseBufferWindowSec * forgivenessScale; },
+    getEffectiveGuardCounterWindowSec(baseSec = 0.4) {
+      const b = Number.isFinite(Number(baseSec)) && Number(baseSec) > 0 ? Number(baseSec) : 0.4;
+      return b * forgivenessScale;
+    },
     getElapsedTimeSec() { return elapsedTimeSec; },
   };
 }

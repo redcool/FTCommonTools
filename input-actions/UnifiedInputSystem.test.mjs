@@ -8,9 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import {
   INPUT_CONTEXT_PRIORITY,
+  TOUCH_LAYOUT_MODE,
   applyRadialDeadzone,
   clampMouseDelta,
   normalizeMoveAxis2D,
+  resolveTouchLayoutMode,
+  createInputAssistProfile,
+  createTouchSingleButtonGestureEngine,
   createDefaultWastelandInputContexts,
   validateActiveContextCollisions,
   createInputMappingContextStack,
@@ -19,7 +23,7 @@ import {
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 test('TC-INP-01: 单向数据流防腐审计（零渲染/动画/物理/编辑反向依赖、零 DOM 依赖、零跨模块 import）', () => {
-  const files = ['InputModifierPipeline.js', 'InputTriggerProcessor.js', 'InputMappingContextStack.js'];
+  const files = ['InputModifierPipeline.js', 'InputTriggerProcessor.js', 'InputAssistProfile.js', 'InputMappingContextStack.js'];
   const forbiddenImportRe = /(?:animation|world|physics|rendering|editor|three|\.\.\/)/i;
   const domGlobalRe = /\b(?:window|document|navigator)\b/;
   for (const fn of files) {
@@ -159,7 +163,7 @@ test('TC-INP-05/06/07: 修饰器死区/尖峰钳制、失焦归零、JSON 改键
   assert.ok(Math.hypot(snap.move.x, snap.move.y) > 0.7);
   assert.equal(snap.actions.Jump, true);
 
-  // 0.18s 动作缓冲精确消费一次，超时自动过期
+  // 0.18s（键鼠 1.0x）/ 0.216s（触屏 1.20x）动作缓冲精确消费一次，超时自动过期
   assert.equal(snap.consumeBufferedAction('Jump'), true);
   assert.equal(snap.consumeBufferedAction('Jump'), false);
   stack.injectVirtualButton('Jump', false, 0);
@@ -167,7 +171,14 @@ test('TC-INP-05/06/07: 修饰器死区/尖峰钳制、失焦归零、JSON 改键
   stack.injectVirtualButton('Jump', true, 1);
   stack.step({}, 0.016);
   stack.injectVirtualButton('Jump', false, 0);
-  stack.step({}, 0.20); // 超过 0.18s
+  stack.step({}, 0.20); // 触屏 1.20x = 0.216s 宽容窗内仍有效，超过 0.216s 自动过期
+  assert.equal(snap.hasBufferedAction('Jump'), true);
+  stack.step({}, 0.03);
+  assert.equal(snap.hasBufferedAction('Jump'), false);
+  // 切回键鼠 1.0x：基础 0.18s 窗在 0.20s 严格过期
+  stack.step({ pressedKeys: ['KeyF'], deviceHint: 'keyboard_mouse' }, 0.016);
+  assert.equal(snap.hasBufferedAction('Jump'), true);
+  stack.step({ pressedKeys: [] }, 0.20);
   assert.equal(snap.hasBufferedAction('Jump'), false);
 
   // 失焦归零
@@ -226,4 +237,164 @@ test('TC-INP-08: MECH_PILOT 与 ON_FOOT_COMBAT 并发激活时 GamepadRT 显式�
   snap = stack.step({ pressedKeys: ['GamepadRT'] }, 0.016);
   assert.equal(snap.actions.ShoulderCannonRight, false);
   assert.equal(snap.actions.HeavyAttack, true);
+});
+
+test('TC-INP-09: 设备形态与 Pad 锁定双手、PC 1280x800 防误切 touch、5 项分层 AssistProfile 与全平台可开关 autoGuardOnIdle', () => {
+  // 1. 纯视口最短边布局判定：min(W,H) >= 600 无论横竖一律锁定 tablet_dual_hand
+  assert.equal(resolveTouchLayoutMode(390, 844), TOUCH_LAYOUT_MODE.PORTRAIT_SINGLE_BTN);
+  assert.equal(resolveTouchLayoutMode(844, 390), TOUCH_LAYOUT_MODE.LANDSCAPE_DUAL);
+  assert.equal(resolveTouchLayoutMode(768, 1024), TOUCH_LAYOUT_MODE.TABLET_DUAL_HAND);
+  assert.equal(resolveTouchLayoutMode(1024, 768), TOUCH_LAYOUT_MODE.TABLET_DUAL_HAND);
+
+  // 2. 桌面 PC 1280x800 (min>=600) 绝不误判为 touch，全部 5 项辅助默认关闭且 scale=1.0
+  const stack = createInputMappingContextStack({ pointerLockMode: true, viewportWidth: 1280, viewportHeight: 800 });
+  stack.setViewportSize(1280, 800);
+  let snap = stack.step({}, 0.016);
+  assert.equal(snap.activeDevice, 'keyboard_mouse');
+  assert.equal(snap.assist.layoutMode, TOUCH_LAYOUT_MODE.TABLET_DUAL_HAND);
+  assert.equal(snap.assist.smartContextAction, false);
+  assert.equal(snap.assist.autoGuardOnIdle, false);
+  assert.equal(snap.assist.touchAutoCameraFollow, false);
+  assert.equal(snap.assist.aimFrictionAndMagnetism, false);
+  assert.equal(snap.assist.inputForgivenessScale, 1.0);
+
+  // 3. PC / 手柄玩家可独立手动开启 autoGuardOnIdle 并无损 JSON 往返
+  stack.setAssistOverride('autoGuardOnIdle', true);
+  snap = stack.step({ deviceHint: 'gamepad' }, 0.016);
+  assert.equal(snap.activeDevice, 'gamepad');
+  assert.equal(snap.assist.autoGuardOnIdle, true);
+  assert.equal(snap.assist.smartContextAction, false);
+  const exported = stack.exportAssistJson();
+  const profile2 = createInputAssistProfile();
+  profile2.importAssistJson(exported);
+  assert.equal(profile2.resolveForDevice('keyboard_mouse', 1280, 800).autoGuardOnIdle, true);
+  stack.clearAssistOverride('autoGuardOnIdle');
+
+  // 4. 真实触屏事件激活后自动启用触屏默认档（全开 + 1.20x），切回手柄自动回落全关
+  stack.setViewportSize(390, 844);
+  stack.injectVirtualAxis('Move', 0.5, 0);
+  snap = stack.step({}, 0.016);
+  assert.equal(snap.activeDevice, 'touch');
+  assert.equal(snap.assist.layoutMode, TOUCH_LAYOUT_MODE.PORTRAIT_SINGLE_BTN);
+  assert.equal(snap.assist.smartContextAction, true);
+  assert.equal(snap.assist.autoGuardOnIdle, true);
+  assert.equal(snap.assist.inputForgivenessScale, 1.2);
+  assert.ok(Math.abs(stack.triggerProcessor.getEffectiveBufferWindowSec() - 0.216) < 1e-6);
+  assert.ok(Math.abs(stack.triggerProcessor.getEffectiveGuardCounterWindowSec(0.4) - 0.48) < 1e-6);
+
+  stack.injectVirtualAxis('Move', 0, 0);
+  snap = stack.step({ deviceHint: 'gamepad' }, 0.016);
+  assert.equal(snap.activeDevice, 'gamepad');
+  assert.equal(snap.assist.smartContextAction, false);
+  assert.equal(snap.assist.inputForgivenessScale, 1.0);
+});
+
+test('TC-INP-10: 竖屏无灰区三态与主钮/底缘快划翻滚、横屏Pad 0ms轻攻、虚拟按钮亚帧锁存、离散DodgeRoll缓冲、pointercancel与1000帧0GC', () => {
+  // 1. 虚拟按钮同帧 true->false 亚帧锁存 0 吞键 + 离散 DodgeRoll 进缓冲（1.20x = 0.216s）
+  const stack = createInputMappingContextStack({ pointerLockMode: true, viewportWidth: 390, viewportHeight: 844 });
+  const assistRef = stack.snapshot.assist;
+  stack.injectVirtualButton('PrimaryAttack', true, 1);
+  stack.injectVirtualButton('PrimaryAttack', false, 0); // 同帧松手！
+  let snap = stack.step({}, 0.016);
+  assert.equal(snap.actions.PrimaryAttack, true);
+  assert.equal(snap.primaryAttack.lightAttackTriggered, true);
+  snap = stack.step({}, 0.016); // 次帧自动释放 0 粘键
+  assert.equal(snap.actions.PrimaryAttack, false);
+
+  // 离散 DodgeRoll 同帧快划注入：必须置位 dodgeRollTriggered=true 且进入 0.216s (1.20x) 缓冲！
+  stack.injectVirtualButton('DodgeRoll', true, 1);
+  stack.injectVirtualButton('DodgeRoll', false, 0);
+  snap = stack.step({}, 0.016);
+  assert.equal(snap.dodgeRollTriggered, true);
+  assert.equal(snap.hasBufferedAction('DodgeRoll'), true);
+  // 推进 0.19s（超过基础 0.18s 但仍在 1.20x = 0.216s 宽容窗内）：必须依然有效！
+  snap = stack.step({}, 0.19);
+  assert.equal(snap.hasBufferedAction('DodgeRoll'), true);
+  assert.equal(snap.consumeBufferedAction('DodgeRoll'), true);
+  assert.equal(snap.consumeBufferedAction('DodgeRoll'), false);
+
+  // 2. 竖屏单主钮纯数学状态机：绝不 0ms 空挥 + 无 180~220ms 灰区（200ms 松手=Tap，230ms=Charge）
+  const g = createTouchSingleButtonGestureEngine({ viewportWidth: 390, viewportHeight: 844 });
+  const gOutRef = g.output;
+  g.handlePointerDown(1, 'main_button', 195, 740, 0.0);
+  let go = g.step(0.016, 0.016);
+  assert.equal(go.mainPrimaryDown, false, '竖屏主钮按下 0ms 绝不可立即挥刀');
+  assert.equal(go.mainState, 'pending');
+  g.handlePointerUp(1, 198, 742, 0.20); // 200ms 处于原 180~220ms 灰区，现精准命中 Tap！
+  go = g.step(0.016, 0.216);
+  assert.equal(go.mainTapTriggered, true);
+  assert.equal(go.mainChargeReleased, false);
+
+  // 竖屏原地长按 >= 220ms 转 Charge 并递增 chargeRatio，松手释放
+  g.handlePointerDown(2, 'main_button', 195, 740, 1.0);
+  g.step(0.24, 1.24);
+  assert.equal(g.output.mainState, 'charge');
+  assert.equal(g.output.mainCharging, true);
+  g.step(0.30, 1.54);
+  assert.ok(g.output.mainChargeRatio > 0.25 && g.output.mainChargeRatio < 1.0);
+  g.handlePointerUp(2, 196, 740, 1.56);
+  go = g.step(0.016, 1.576);
+  assert.equal(go.mainChargeReleased, true);
+
+  // 竖屏 >=14px 拖推移动 + 外圈 >=85% 持续 >0.30s 冲刺
+  g.handlePointerDown(3, 'main_button', 195, 740, 2.0);
+  g.handlePointerMove(3, 195, 676, 2.18); // 慢拖 64px 上推（速度 <720 且 >0.14s -> move_drag）
+  go = g.step(0.18, 2.18);
+  assert.equal(go.mainState, 'move_drag');
+  assert.ok(go.moveY > 0.9);
+  assert.equal(go.sprintActive, false);
+  go = g.step(0.32, 2.50);
+  assert.equal(go.sprintActive, true);
+  g.handlePointerCancel(3); // pointercancel 立即清零零卡死
+  go = g.step(0.016, 2.516);
+  assert.equal(go.mainState, 'idle');
+  assert.equal(go.moveY, 0);
+  assert.equal(go.sprintActive, false);
+
+  // 竖屏主钮本体直接起手快甩翻滚（>=42px 且 <=140ms）与底缘快划翻滚（>=36px 且 >=650px/s）
+  g.handlePointerDown(4, 'main_button', 195, 740, 3.0);
+  g.handlePointerMove(4, 245, 740, 3.06); // dx=50px in 60ms (~833px/s)
+  go = g.step(0.06, 3.06);
+  assert.equal(go.mainState, 'flick_dodge');
+  assert.equal(go.dodgeRollTriggered, true);
+  assert.ok(go.dodgeDirX > 0.9);
+  g.handlePointerUp(4, 245, 740, 3.08);
+  g.step(0.016, 3.096);
+
+  g.handlePointerDown(5, 'dodge_strip', 195, 810, 4.0);
+  g.handlePointerMove(5, 150, 810, 4.05); // dx=-45px in 50ms (900px/s)
+  go = g.step(0.05, 4.05);
+  assert.equal(go.dodgeRollTriggered, true);
+  assert.ok(go.dodgeDirX < -0.9);
+  g.handlePointerUp(5, 150, 810, 4.06);
+
+  // 相机区划动 0ms 接管 + 短按点选锁怪（多指 pointerId 零串台）
+  g.handlePointerDown(6, 'camera_zone', 100, 300, 5.0);
+  g.handlePointerMove(6, 130, 290, 5.03);
+  go = g.step(0.03, 5.03);
+  assert.equal(go.cameraTakeover, true);
+  assert.equal(go.lookDeltaX, 30);
+  g.handlePointerUp(6, 130, 290, 5.04);
+  g.handlePointerDown(7, 'camera_zone', 220, 310, 5.10);
+  g.handlePointerUp(7, 224, 312, 5.18);
+  go = g.step(0.016, 5.196);
+  assert.equal(go.worldTapTriggered, true);
+  assert.equal(go.worldTapX, 224);
+
+  // 3. 横屏/Pad 模式下右单主钮保持 0ms 立即轻攻起手
+  g.setViewportSize(768, 1024);
+  assert.equal(g.output.layoutMode, TOUCH_LAYOUT_MODE.TABLET_DUAL_HAND);
+  g.handlePointerDown(8, 'main_button', 680, 860, 6.0);
+  go = g.step(0.016, 6.016);
+  assert.equal(go.mainState, 'immediate_attack');
+  assert.equal(go.mainPrimaryDown, true);
+  g.handlePointerUp(8, 680, 860, 6.05);
+
+  // 4. 1,000 帧稳态复用 snapshot.assist 与 gestureEngine.output 严守 0 GC
+  for (let i = 0; i < 1000; i += 1) {
+    const s = stack.step({}, 0.016);
+    const o = g.step(0.016);
+    assert.strictEqual(s.assist, assistRef);
+    assert.strictEqual(o, gOutRef);
+  }
 });

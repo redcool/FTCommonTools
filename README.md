@@ -1,8 +1,8 @@
-# FTCommonTools (`v0.1.3.1`)
+# FTCommonTools (`v0.1.4.0`)
 
 Reusable, framework-free modules shared by our game projects (mobile + Steam).
 
-通用模块库（当前基线 **`v0.1.3.1`** · **决策 #75 Wave 1：补齐 `MECH_PILOT.consumeKeys: ['GamepadRT']` 显式消费分流与回归断言** · 承接决策 #73 打包审计拆解 + `docs/` `0 B` 物理剥离 + L0 `FTAT v2` 双层压缩 + L0 `input-actions` 6 层栈与零延迟触发器 + 2 份文档归仓 · 含完整 `"exports"` 根 `package.json` · 共 **27 个独立模块** · **19 个统一 `index.js` 门面** · 全仓执行 `SPEC-ENG-KISS-001` `<= 600` 行防膨胀门禁、跨仓双层哈希防拷贝红灯门禁）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
+通用模块库（当前基线 **`v0.1.4.0`** · **决策 #76 Wave 1：L0 `InputAssistProfile` 设备分层辅助 + 单主钮触屏纯数学手势机 + `latchedVirtualButtons` 亚帧锁存 + 离散 `DodgeRoll` 缓冲 + 动态 `inputForgivenessScale`** · 承接决策 #73/#75 打包审计拆解 + `docs/` `0 B` 物理剥离 + L0 `FTAT v2` + L0 `input-actions` 6 层栈与 `MECH_PILOT` 分流 · 含完整 `"exports"` 根 `package.json` · 共 **27 个独立模块** · **19 个统一 `index.js` 门面** · 全仓执行 `SPEC-ENG-KISS-001` `<= 600` 行防膨胀门禁、跨仓双层哈希防拷贝红灯门禁）：跨项目的复用模块，不依赖任何游戏工程与渲染引擎。
 
 > **统一门面（`index.js` · 19/27 模块）**：`core-math`、`data-memory`、`physics-core`、`scene-graph`、`compute-shader`、`worker-job-system`、`net-sync`、`ktx2-pipeline`、`hlod-bake-pipeline`、`sync-ft-engine`、`anim-texture`、`input-actions`、`cross-platform-shell`、`audio-mixer`、`world-streaming`、`responsive-viewport`、`floating-joystick`、`csv-binary-table`、`structured-logger`（全部严守零跨模块 `import` 与 100% 向后兼容细粒度子文件路径导入；其余 8 个离线 CLI / 单文件工具保持独立入口）。
 
@@ -29,7 +29,7 @@ Reusable, framework-free modules shared by our game projects (mobile + Steam).
 | [data-memory](data-memory/Readme.md) | 16-byte GPU-aligned struct layout/buffer (`AlignedStructLayout` + `AlignedStructBuffer` with CPU SoA mirror, dirty-range zero-copy views for WebGL2 UBO & WebGPU StorageBuffer, GLSL/WGSL struct generator) and reference-counted `ResourceRegistry` (async deduplication, tag release, LRU auto-dispose). | none |
 | [responsive-viewport](responsive-viewport/Readme.md) | Viewport adaptation for phone portrait/landscape, desktop windows and Steam fullscreen: letterbox or fill, pixel-ratio cap, safe-area insets, suggested vertical field of view. | none |
 | [floating-joystick](floating-joystick/Readme.md) | Unified floating virtual joystick math and browser Pointer listener for mouse drag (PC) and single-finger drag (mobile). | none |
-| [input-actions](input-actions/Readme.md) | Unifies keyboard, gamepad, virtual touch (`injectVirtualAxis` / `injectVirtualButton`), and 6-layer priority context stack (`InputModifierPipeline` + `InputTriggerProcessor` with 0ms `PressImmediateWithChargeUpgrade` / `Tap-Hold` / `Chord` / `0.18s` zero-GC buffer + `InputMappingContextStack` collision guard & JSON rebind). Zero DOM, zero reverse dependencies. | none |
+| [input-actions](input-actions/Readme.md) | Unifies keyboard, gamepad, virtual touch (`injectVirtualAxis` / `injectVirtualButton` with zero-GC `latchedVirtualButtons` sub-frame latch), **`InputAssistProfile` (Pad `min>=600` dual-hand lock + 5 device-tiered overridable assists + zero-grey-zone single-button touch gesture engine)**, and 6-layer priority context stack (`InputModifierPipeline` + `InputTriggerProcessor` with 0ms `PressImmediateWithChargeUpgrade` / `Tap-Hold` / discrete `DodgeRoll` buffer / dynamic `inputForgivenessScale` + `InputMappingContextStack` collision guard & JSON rebind). Zero DOM, zero reverse dependencies. | none |
 | [structured-logger](structured-logger/Readme.md) | Ring-buffered structured JSON logger for Node and browser runtimes, avoiding scattered console.log calls. | none |
 | [procedural-audio](procedural-audio/Readme.md) | Zero-asset WebAudio unlock, mute toggle, parameter normalization and tone envelope synthesizer. | none |
 | [audio-mixer](audio-mixer/Readme.md) | 3-bus WebAudio mixer (master/music/effects + dynamics compressor), clip cache with cooldown throttling, pitch jitter, no-repeat variation picker, polyphony ducking, and layered noise+tone synth fallback. | none |

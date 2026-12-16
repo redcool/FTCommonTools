@@ -1,9 +1,10 @@
-// InputMappingContextStack.js — L0 严格单向 6 层输入上下文优先级栈、同键冲突校验与零 GC 触屏注入（<= 290L）。
-// 落实圆桌 M-20261215-ANIM-INPUT-DOCS 条款 #1 / #2 / #3：
+// InputMappingContextStack.js — L0 严格单向 6 层输入上下文优先级栈、亚帧锁存、设备分层辅助与零 GC 触屏注入（<= 320L）。
+// 落实圆桌 M-20261215-ANIM-INPUT-DOCS & M-20261216-TOUCH-SINGLE-BTN：
 //   UI_MODAL(300) > RPG_TACTICAL_BATTLE(250) > OPTICS_SCOPE(220) > MECH_PILOT(200) > CAMERA_DRAG_OVERLAY(150) > ON_FOOT_COMBAT(100)
 
 import { createInputModifierPipeline } from './InputModifierPipeline.js';
 import { createInputTriggerProcessor, evaluateChordsAndConsume } from './InputTriggerProcessor.js';
+import { createInputAssistProfile } from './InputAssistProfile.js';
 
 export const INPUT_CONTEXT_PRIORITY = Object.freeze({
   UI_MODAL: 300,
@@ -110,6 +111,9 @@ export function validateActiveContextCollisions(activeContexts) {
 export function createInputMappingContextStack(options = {}) {
   const modifierPipeline = createInputModifierPipeline(options.modifiers);
   const triggerProcessor = createInputTriggerProcessor(options.triggers);
+  const assistProfile = createInputAssistProfile(options.assist);
+  let viewportWidth = Number.isFinite(Number(options.viewportWidth)) && Number(options.viewportWidth) > 0 ? Number(options.viewportWidth) : 1280;
+  let viewportHeight = Number.isFinite(Number(options.viewportHeight)) && Number(options.viewportHeight) > 0 ? Number(options.viewportHeight) : 720;
   const contextMap = new Map();
   const activeContextIds = new Set(['ON_FOOT_COMBAT']);
   for (const ctx of options.contexts || createDefaultWastelandInputContexts()) contextMap.set(ctx.id, structuredClone(ctx));
@@ -122,6 +126,7 @@ export function createInputMappingContextStack(options = {}) {
   const rawActionFlags = Object.create(null);
   const virtualAxes = { Move: { x: 0, y: 0 }, Look: { x: 0, y: 0 } };
   const virtualButtons = Object.create(null);
+  const latchedVirtualButtons = Object.create(null);
   const moveOut = { x: 0, y: 0 };
   const lookStickOut = { x: 0, y: 0 };
   const mouseOut = { x: 0, y: 0 };
@@ -132,11 +137,14 @@ export function createInputMappingContextStack(options = {}) {
     activeDevice: 'keyboard_mouse', activeContextIds: [],
     dodgeRollTriggered: false, sprintActive: false,
     primaryAttack: triggerProcessor.primaryAttack,
+    assist: assistProfile.resolved,
     actions: Object.create(null),
     consumeBufferedAction: (actionId) => triggerProcessor.consumeBufferedAction(actionId),
     hasBufferedAction: (actionId) => triggerProcessor.hasBufferedAction(actionId),
   };
 
+  rawActionFlags.DodgeRoll = false;
+  snapshot.actions.DodgeRoll = false;
   for (const ctx of contextMap.values()) {
     for (const actionId of Object.keys(ctx.bindings || {})) {
       rawActionFlags[actionId] = false;
@@ -180,7 +188,17 @@ export function createInputMappingContextStack(options = {}) {
   function injectVirtualButton(actionId, pressed, value = 1) {
     const isPressed = Boolean(pressed) && (Number.isFinite(Number(value)) ? Number(value) > 0 : true);
     virtualButtons[actionId] = isPressed;
-    if (isPressed) snapshot.activeDevice = 'touch';
+    if (isPressed) {
+      latchedVirtualButtons[actionId] = true;
+      snapshot.activeDevice = 'touch';
+    }
+  }
+
+  function setViewportSize(width, height) {
+    if (Number.isFinite(Number(width)) && Number(width) > 0) viewportWidth = Number(width);
+    if (Number.isFinite(Number(height)) && Number(height) > 0) viewportHeight = Number(height);
+    // 条款 #3：严禁凭视口尺寸（如 min>=600）把桌面 PC 自动切为 'touch'！
+    return assistProfile.resolveForDevice(snapshot.activeDevice, viewportWidth, viewportHeight);
   }
 
   function resetAll() {
@@ -188,6 +206,7 @@ export function createInputMappingContextStack(options = {}) {
     virtualAxes.Move.x = 0; virtualAxes.Move.y = 0;
     virtualAxes.Look.x = 0; virtualAxes.Look.y = 0;
     for (const k in virtualButtons) virtualButtons[k] = false;
+    for (const k in latchedVirtualButtons) latchedVirtualButtons[k] = false;
     for (const k in rawActionFlags) rawActionFlags[k] = false;
     for (const k in snapshot.actions) snapshot.actions[k] = false;
     snapshot.move.x = 0; snapshot.move.y = 0; snapshot.look.x = 0; snapshot.look.y = 0;
@@ -225,7 +244,9 @@ export function createInputMappingContextStack(options = {}) {
     const blockedByTop = activeSortedScratch.length > 0 && Boolean(activeSortedScratch[0].blockLowerContexts);
     const topBindings = blockedByTop ? activeSortedScratch[0].bindings || {} : null;
     for (const act in virtualButtons) {
-      if (virtualButtons[act] && (!topBindings || Object.prototype.hasOwnProperty.call(topBindings, act))) rawActionFlags[act] = true;
+      const activeVirtual = Boolean(virtualButtons[act] || latchedVirtualButtons[act]);
+      latchedVirtualButtons[act] = false;
+      if (activeVirtual && (!topBindings || Object.prototype.hasOwnProperty.call(topBindings, act))) rawActionFlags[act] = true;
     }
 
     const kbMoveX = (rawActionFlags.MoveRight ? 1 : 0) - (rawActionFlags.MoveLeft ? 1 : 0);
@@ -245,6 +266,8 @@ export function createInputMappingContextStack(options = {}) {
     );
     snapshot.look.x = mouseOut.x + lookStickOut.x; snapshot.look.y = mouseOut.y + lookStickOut.y;
 
+    assistProfile.resolveForDevice(snapshot.activeDevice, viewportWidth, viewportHeight);
+    triggerProcessor.setInputForgivenessScale(snapshot.assist.inputForgivenessScale);
     triggerProcessor.step(rawActionFlags, dtSeconds);
     snapshot.dodgeRollTriggered = triggerProcessor.dodgeHold.tapTriggered;
     snapshot.sprintActive = triggerProcessor.dodgeHold.holdActive;
@@ -252,11 +275,17 @@ export function createInputMappingContextStack(options = {}) {
     return snapshot;
   }
 
+  assistProfile.resolveForDevice(snapshot.activeDevice, viewportWidth, viewportHeight);
+
   return {
-    snapshot, triggerProcessor, modifierPipeline, step, resetAll, handleWindowBlur: resetAll,
+    snapshot, triggerProcessor, modifierPipeline, assistProfile, step, resetAll, handleWindowBlur: resetAll,
     setContextActive,
     setPointerLockMode(isPointerLock) { setContextActive('CAMERA_DRAG_OVERLAY', !isPointerLock); },
-    injectVirtualAxis, injectVirtualButton,
+    injectVirtualAxis, injectVirtualButton, setViewportSize,
+    setAssistOverride(key, value) { return assistProfile.setAssistOverride(key, value); },
+    clearAssistOverride(key) { return assistProfile.clearAssistOverride(key); },
+    exportAssistJson() { return assistProfile.exportAssistJson(); },
+    importAssistJson(jsonText) { return assistProfile.importAssistJson(jsonText); },
     validateCurrentStack() { return validateActiveContextCollisions(activeSortedScratch); },
     exportBindingsJson() {
       const payload = {};
