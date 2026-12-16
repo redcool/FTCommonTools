@@ -8,4 +8,5 @@ export * from './InputActionResolver.js';
 export * from './InputModifierPipeline.js';
 export * from './InputTriggerProcessor.js';
 export * from './InputAssistProfile.js';
+export * from './TouchGestureEngine.js';
 export * from './InputMappingContextStack.js';

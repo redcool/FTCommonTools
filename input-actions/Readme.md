@@ -18,6 +18,12 @@
 | `KeyboardInputSource.js` | 浏览器接入：维护按下的按键码集合 | 无 |
 | `GamepadInputSource.js` | 浏览器接入：读取第一个已连接手柄 | 无 |
 | `InputActionResolver.js` | 编排：每帧汇总各来源，产出动作快照 | 同目录四个文件 |
+| `InputModifierPipeline.js` | L0 纯计算（零 DOM）：径向死区、鼠标尖峰钳制与响应曲线 | 无 |
+| `InputTriggerProcessor.js` | L0 纯计算（零 DOM）：0ms 轻攻/蓄力、`DodgeOrSprint` Tap/Hold、`UseItemOrCycle` `<0.35s` 弹起喝药/`>=0.35s` 长按切药与动态宽容缓冲 | 无 |
+| `InputAssistProfile.js` | L0 纯计算（零 DOM）：Pad `min>=600` 双手锁定 + 6 项设备分层可覆盖辅助（含 `autoJumpOnLedge`）与 JSON 导入导出 | 无 |
+| `TouchGestureEngine.js` | L0 纯计算（零 DOM）：固定槽零 GC 单主钮触屏多指手势状态机（无灰区三态、`holdTargetFire >= 200ms`、周围与底缘快划翻滚、非战斗主钮点击穿透坐标） | 只依赖 `InputAssistProfile.js` |
+| `InputMappingContextStack.js` | L0 纯计算（零 DOM）：7 层优先级输入上下文栈（含 `AIM_ZOOM(210)`、`WeaponCycleLeft/Right`、`UseItemOrCycle`）、零 GC 亚帧虚拟按钮锁存与同键冲突静态校验 | 同目录 L0 纯计算文件 |
+| `index.js` | 统一只做重导出的薄门面 | 同目录模块 |
 
 前两个文件不碰 DOM，可以直接在 Node 里测试。
 
@@ -91,7 +97,7 @@ function frame() {
 ## 验证
 
 ```powershell
-node --test .\input-actions\ActionSnapshot.test.mjs
+node --test .\input-actions\ActionSnapshot.test.mjs .\input-actions\UnifiedInputSystem.test.mjs
 ```
 
 测试覆盖：双键位映射、左右同时按住归零、扳机模拟量与半程阈值、多来源合并与钳制、边缘事件只触发一次、模拟动作阈值判定、绑定表可替换。

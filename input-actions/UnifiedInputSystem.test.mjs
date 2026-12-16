@@ -1,4 +1,4 @@
-// UnifiedInputSystem.test.mjs — L0 input-actions 6 层上下文栈、0ms 轻攻/蓄力触发器、修饰器、触屏零 GC 注入与单向防腐全量单测（TC-INP-01 ~ TC-INP-07）。
+// UnifiedInputSystem.test.mjs — L0 input-actions 7 层上下文栈、0ms 轻攻/蓄力触发器、药品 <0.35s 弹起喝/>=0.35s 长按切、6 项辅助、TouchGestureEngine 拆块与单向防腐全量单测（TC-INP-01 ~ TC-INP-14）。
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ import {
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 test('TC-INP-01: 单向数据流防腐审计（零渲染/动画/物理/编辑反向依赖、零 DOM 依赖、零跨模块 import）', () => {
-  const files = ['InputModifierPipeline.js', 'InputTriggerProcessor.js', 'InputAssistProfile.js', 'InputMappingContextStack.js'];
+  const files = ['InputModifierPipeline.js', 'InputTriggerProcessor.js', 'InputAssistProfile.js', 'TouchGestureEngine.js', 'InputMappingContextStack.js'];
   const forbiddenImportRe = /(?:animation|world|physics|rendering|editor|three|\.\.\/)/i;
   const domGlobalRe = /\b(?:window|document|navigator)\b/;
   for (const fn of files) {
@@ -98,7 +98,7 @@ test('TC-INP-04: 6 层上下文栈、PC drag/pointer_lock 分流、Chord 肩炮�
   assert.equal(INPUT_CONTEXT_PRIORITY.CAMERA_DRAG_OVERLAY, 150);
   assert.equal(INPUT_CONTEXT_PRIORITY.ON_FOOT_COMBAT, 100);
 
-  // 1. 默认 6 层预设在 pointer_lock 与 drag 模式下均 0 冲突，且 C 键已完全释放给镜头回正
+  // 1. 默认 7 层预设在 pointer_lock 与 drag 模式下均 0 冲突
   const stack = createInputMappingContextStack({ pointerLockMode: true });
   assert.equal(stack.validateCurrentStack().valid, true);
   stack.setPointerLockMode(false);
@@ -391,10 +391,129 @@ test('TC-INP-10: 竖屏无灰区三态与主钮/底缘快划翻滚、横屏Pad 0
   g.handlePointerUp(8, 680, 860, 6.05);
 
   // 4. 1,000 帧稳态复用 snapshot.assist 与 gestureEngine.output 严守 0 GC
+  const mainTapPosRef = g.output.mainButtonTapScreenPos;
   for (let i = 0; i < 1000; i += 1) {
     const s = stack.step({}, 0.016);
     const o = g.step(0.016);
     assert.strictEqual(s.assist, assistRef);
     assert.strictEqual(o, gOutRef);
+    assert.strictEqual(o.mainButtonTapScreenPos, mainTapPosRef);
   }
+});
+
+test('TC-INP-14: v1.2 三端终极键位、AIM_ZOOM(210)消费归还、药品<0.35s弹起喝/>=0.35s切防误喝、第6项autoJumpOnLedge与TouchGestureEngine v1.2新态', () => {
+  // 1. 7 层上下文优先级与 AIM_ZOOM(210) 消费分流（激活拦截 DPad Up/Down & WheelUp/Down，退出归还 ItemCyclePrev/Next）
+  assert.equal(INPUT_CONTEXT_PRIORITY.AIM_ZOOM, 210);
+  const stack = createInputMappingContextStack({ pointerLockMode: true, viewportWidth: 1280, viewportHeight: 800 });
+  stack.setContextActive('AIM_ZOOM', true);
+  assert.equal(stack.validateCurrentStack().valid, true, 'AIM_ZOOM + ON_FOOT_COMBAT 并发必须 0 冲突');
+  let snap = stack.step({ pressedKeys: ['GamepadDPadUp', 'WheelDown'] }, 0.016);
+  assert.equal(snap.actions.AimZoomIn, true);
+  assert.equal(snap.actions.AimZoomOut, true);
+  assert.equal(snap.actions.ItemCyclePrev, false, 'AIM_ZOOM 激活时必须消费拦截 GamepadDPadUp');
+  assert.equal(snap.actions.ItemCycleNext, false);
+
+  stack.setContextActive('AIM_ZOOM', false);
+  snap = stack.step({ pressedKeys: ['GamepadDPadUp'] }, 0.016);
+  assert.equal(snap.actions.AimZoomIn, false);
+  assert.equal(snap.actions.ItemCyclePrev, true, '退出 AIM_ZOOM 后 DPadUp 必须归还给 ItemCyclePrev');
+
+  // 2. WeaponCycleLeft/Right（Z/C + ←/→ + DPad←/→）与 OPTICS_SCOPE(220) 并发 0 冲突且兼容 Prev/Next 别名
+  snap = stack.step({ pressedKeys: ['KeyZ'] }, 0.016);
+  assert.equal(snap.actions.WeaponCycleLeft, true);
+  assert.equal(snap.actions.WeaponCyclePrev, true);
+  snap = stack.step({ pressedKeys: ['KeyC'] }, 0.016);
+  assert.equal(snap.actions.WeaponCycleRight, true);
+  assert.equal(snap.actions.WeaponCycleNext, true);
+  snap = stack.step({ pressedKeys: ['ArrowLeft'] }, 0.016);
+  assert.equal(snap.actions.WeaponCycleLeft, true);
+  snap = stack.step({ pressedKeys: ['GamepadDPadRight'] }, 0.016);
+  assert.equal(snap.actions.WeaponCycleRight, true);
+
+  stack.setContextActive('OPTICS_SCOPE', true);
+  assert.equal(stack.validateCurrentStack().valid, true, 'OPTICS_SCOPE(consume KeyZ) + ON_FOOT_COMBAT 并发必须 0 冲突');
+  snap = stack.step({ pressedKeys: ['KeyZ'] }, 0.016);
+  assert.equal(snap.actions.OpticsZoomCycle, true);
+  assert.equal(snap.actions.WeaponCycleLeft, false, 'OPTICS_SCOPE 激活时必须消费拦截 KeyZ');
+  stack.setContextActive('OPTICS_SCOPE', false);
+
+  // 3. 药品 UseItemOrCycle（R / GamepadEast）：按下松手 < 0.35s 才喝药；按住 >= 0.35s 立即切药且松手绝不误喝！
+  stack.resetAll();
+  snap = stack.step({ pressedKeys: ['KeyR'] }, 0.016);
+  assert.equal(snap.useItemTriggered, false, '按下首帧不得立刻喝药，避免长按切药误喝');
+  assert.equal(snap.itemCycleNextTriggered, false);
+  snap = stack.step({ pressedKeys: ['KeyR'] }, 0.134); // 累计 0.15s < 0.35s
+  assert.equal(snap.useItemTriggered, false);
+  assert.equal(snap.itemCycleNextTriggered, false);
+  snap = stack.step({ pressedKeys: [] }, 0.016); // <0.35s 松手 -> 弹起喝药！
+  assert.equal(snap.useItemTriggered, true);
+  assert.equal(snap.actions.UseItem, true);
+  assert.equal(snap.itemCycleNextTriggered, false);
+  assert.equal(snap.hasBufferedAction('UseItem'), true);
+  assert.equal(snap.consumeBufferedAction('UseItem'), true);
+
+  // 长按 GamepadEast >= 0.35s（0.38s）-> 触发切药，随后松手绝不喝药！
+  stack.resetAll();
+  snap = stack.step({ pressedKeys: ['GamepadEast'], deviceHint: 'gamepad' }, 0.016);
+  assert.equal(snap.useItemTriggered, false);
+  snap = stack.step({ pressedKeys: ['GamepadEast'], deviceHint: 'gamepad' }, 0.364); // 累计 0.38s >= 0.35s
+  assert.equal(snap.itemCycleNextTriggered, true);
+  assert.equal(snap.actions.ItemCycleNext, true);
+  assert.equal(snap.useItemTriggered, false);
+  assert.equal(snap.hasBufferedAction('ItemCycleNext'), true);
+  snap = stack.step({ pressedKeys: [], deviceHint: 'gamepad' }, 0.016); // 松手绝不误喝！
+  assert.equal(snap.useItemTriggered, false);
+  assert.equal(snap.actions.UseItem, false);
+  assert.equal(snap.hasBufferedAction('UseItem'), false);
+
+  // 4. 第 6 项独立辅助 autoJumpOnLedge（触屏默认 true，键鼠/手柄默认 false，可覆盖与 JSON 往返）
+  assert.equal(snap.assist.autoJumpOnLedge, false);
+  stack.setAssistOverride('autoJumpOnLedge', true);
+  snap = stack.step({ deviceHint: 'keyboard_mouse' }, 0.016);
+  assert.equal(snap.assist.autoJumpOnLedge, true);
+  const assistJson = stack.exportAssistJson();
+  const clonedAssist = createInputAssistProfile();
+  clonedAssist.importAssistJson(assistJson);
+  assert.equal(clonedAssist.resolveForDevice('gamepad', 1280, 800).autoJumpOnLedge, true);
+  stack.clearAssistOverride('autoJumpOnLedge');
+  stack.injectVirtualAxis('Move', 0.4, 0);
+  snap = stack.step({}, 0.016);
+  assert.equal(snap.activeDevice, 'touch');
+  assert.equal(snap.assist.autoJumpOnLedge, true);
+
+  // 5. TouchGestureEngine v1.2：holdTargetFire(>=200ms 且松手不发 tapPick)、around_main 快划翻滚与主钮穿透坐标
+  const g = createTouchSingleButtonGestureEngine({ viewportWidth: 390, viewportHeight: 844 });
+  const posRef = g.output.mainButtonTapScreenPos;
+
+  // 5a. 上区静止按住 >= 200ms -> holdTargetFire=true，松手绝不触发 worldTapTriggered/tapPickTriggered
+  g.handlePointerDown(11, 'camera_zone', 260, 240, 0.0);
+  let go = g.step(0.12, 0.12);
+  assert.equal(go.holdTargetFire, false);
+  go = g.step(0.10, 0.22);
+  assert.equal(go.holdTargetFire, true);
+  assert.equal(go.holdTargetFireX, 260);
+  assert.equal(go.holdTargetFireY, 240);
+  g.handlePointerUp(11, 262, 241, 0.25);
+  go = g.step(0.016, 0.266);
+  assert.equal(go.holdTargetFire, false);
+  assert.equal(go.worldTapTriggered, false, '长按直射松手绝不可误触短按点选');
+  assert.equal(go.tapPickTriggered, false);
+
+  // 5b. 主钮周围空白区 around_main 任意方向快划 -> 离散翻滚
+  g.handlePointerDown(12, 'around_main', 120, 720, 1.0);
+  g.handlePointerMove(12, 120, 670, 1.05); // dy=-50px (向上快划) in 50ms
+  go = g.step(0.05, 1.05);
+  assert.equal(go.dodgeRollTriggered, true);
+  assert.ok(go.dodgeDirY > 0.9);
+  g.handlePointerUp(12, 120, 670, 1.06);
+
+  // 5c. 竖屏单主钮点击输出零 GC mainButtonTapScreenPos 供非战斗态射线穿透交互
+  g.handlePointerDown(13, 'main_button', 195, 740, 2.0);
+  g.handlePointerUp(13, 197, 741, 2.12);
+  go = g.step(0.016, 2.136);
+  assert.equal(go.mainTapTriggered, true);
+  assert.equal(go.mainButtonTapPosValid, true);
+  assert.strictEqual(go.mainButtonTapScreenPos, posRef);
+  assert.equal(go.mainButtonTapScreenPos.x, 197);
+  assert.equal(go.mainButtonTapScreenPos.y, 741);
 });

@@ -10,14 +10,17 @@ export const DEFAULT_TAP_HOLD_THRESHOLD_SEC = 0.22;
 export const DEFAULT_CHARGE_UPGRADE_SEC = 0.22;
 export const DEFAULT_FULL_CHARGE_SEC = 1.1;
 export const DEFAULT_INPUT_BUFFER_SEC = 0.18;
+export const DEFAULT_ITEM_CYCLE_HOLD_SEC = 0.35;
+export const DEFAULT_ITEM_DOUBLE_TAP_SEC = 0.28;
 
 const DEFAULT_BUFFER_ACTIONS = Object.freeze([
-  'DodgeRoll', 'PrimaryAttack', 'HeavyAttack', 'Jump', 'UseItem', 'Interact', 'ShoulderCannonLeft', 'ShoulderCannonRight',
+  'DodgeRoll', 'PrimaryAttack', 'HeavyAttack', 'Jump', 'UseItem', 'ItemCycleNext', 'Interact', 'ShoulderCannonLeft', 'ShoulderCannonRight',
 ]);
 
 const DEFAULT_EDGE_ACTIONS = Object.freeze([
   'HeavyAttack', 'SecondaryAction', 'Jump', 'UseItem', 'Interact', 'LockOnOrRecenter',
-  'WeaponCyclePrev', 'WeaponCycleNext', 'ItemCyclePrev', 'ItemCycleNext',
+  'WeaponCycleLeft', 'WeaponCycleRight', 'WeaponCyclePrev', 'WeaponCycleNext',
+  'ItemCyclePrev', 'ItemCycleNext', 'AimZoomIn', 'AimZoomOut',
   'ShoulderCannonLeft', 'ShoulderCannonRight', 'LockTargetNext', 'OpticsZoomCycle', 'Cancel', 'Confirm',
 ]);
 
@@ -40,13 +43,18 @@ export function createInputTriggerProcessor(options = {}) {
   const tapHoldThresholdSec = Math.max(0.05, Number(options.tapHoldThresholdSec ?? DEFAULT_TAP_HOLD_THRESHOLD_SEC));
   const chargeUpgradeSec = Math.max(0.05, Number(options.chargeUpgradeSec ?? DEFAULT_CHARGE_UPGRADE_SEC));
   const fullChargeSec = Math.max(chargeUpgradeSec + 0.05, Number(options.fullChargeSec ?? DEFAULT_FULL_CHARGE_SEC));
+  const itemCycleHoldSec = Math.max(0.10, Number(options.itemCycleHoldSec ?? DEFAULT_ITEM_CYCLE_HOLD_SEC));
+  const itemDoubleTapSec = Math.max(0.10, Number(options.itemDoubleTapSec ?? DEFAULT_ITEM_DOUBLE_TAP_SEC));
+  const enableDoubleTapItemCycle = Boolean(options.enableDoubleTapItemCycle);
   let allowChargeUpgrade = options.allowChargeUpgrade !== false;
   const baseBufferWindowSec = Math.max(0.02, Number(options.bufferWindowSec ?? DEFAULT_INPUT_BUFFER_SEC));
   let forgivenessScale = Math.max(0.5, Math.min(2.0, Number.isFinite(Number(options.inputForgivenessScale)) ? Number(options.inputForgivenessScale) : 1.0));
   let discreteDodgeWasDown = false;
+  let discreteUseItemWasDown = false;
   let elapsedTimeSec = 0;
 
   const dodgeHold = { wasDown: false, heldSec: 0, holdTriggered: false, tapTriggered: false, holdActive: false };
+  const itemHold = { wasDown: false, heldSec: 0, holdTriggered: false, useItemTriggered: false, cycleNextTriggered: false, lastTapReleaseSec: -10 };
   const primaryAttack = {
     wasDown: false, heldSec: 0, pressedThisFrame: false, lightAttackTriggered: false,
     charging: false, chargeStartedThisFrame: false, chargeReleasedThisFrame: false,
@@ -146,6 +154,35 @@ export function createInputTriggerProcessor(options = {}) {
     primaryAttack.wasDown = isDown;
   }
 
+  function stepUseItemOrCycle(isDown, dtSec) {
+    itemHold.useItemTriggered = false;
+    itemHold.cycleNextTriggered = false;
+    if (isDown) {
+      if (!itemHold.wasDown) { itemHold.heldSec = 0; itemHold.holdTriggered = false; }
+      else itemHold.heldSec += dtSec;
+      if (!itemHold.holdTriggered && itemHold.heldSec >= itemCycleHoldSec) {
+        itemHold.holdTriggered = true;
+        itemHold.cycleNextTriggered = true;
+        bufferAction('ItemCycleNext');
+      }
+    } else if (itemHold.wasDown) {
+      if (!itemHold.holdTriggered && itemHold.heldSec < itemCycleHoldSec) {
+        if (enableDoubleTapItemCycle && (elapsedTimeSec - itemHold.lastTapReleaseSec) <= itemDoubleTapSec) {
+          itemHold.cycleNextTriggered = true;
+          itemHold.lastTapReleaseSec = -10;
+          bufferAction('ItemCycleNext');
+        } else {
+          itemHold.useItemTriggered = true;
+          itemHold.lastTapReleaseSec = elapsedTimeSec;
+          bufferAction('UseItem');
+        }
+      }
+      itemHold.heldSec = 0;
+      itemHold.holdTriggered = false;
+    }
+    itemHold.wasDown = isDown;
+  }
+
   function step(rawActions, dtSeconds) {
     const dt = Number.isFinite(Number(dtSeconds)) && Number(dtSeconds) > 0 ? Number(dtSeconds) : 0;
     elapsedTimeSec += dt;
@@ -159,6 +196,13 @@ export function createInputTriggerProcessor(options = {}) {
       bufferAction('DodgeRoll');
     }
     discreteDodgeWasDown = discreteDodgeDown;
+    stepUseItemOrCycle(Boolean(rawActions.UseItemOrCycle), dt);
+    const discreteUseItemDown = Boolean(rawActions.UseItem);
+    if (discreteUseItemDown && !discreteUseItemWasDown) {
+      itemHold.useItemTriggered = true;
+      bufferAction('UseItem');
+    }
+    discreteUseItemWasDown = discreteUseItemDown;
     stepPrimaryAttack(Boolean(rawActions.PrimaryAttack), dt);
     for (let i = 0; i < DEFAULT_EDGE_ACTIONS.length; i += 1) {
       const name = DEFAULT_EDGE_ACTIONS[i];
@@ -175,7 +219,10 @@ export function createInputTriggerProcessor(options = {}) {
   function resetAll() {
     dodgeHold.wasDown = false; dodgeHold.heldSec = 0; dodgeHold.holdTriggered = false;
     dodgeHold.tapTriggered = false; dodgeHold.holdActive = false;
+    itemHold.wasDown = false; itemHold.heldSec = 0; itemHold.holdTriggered = false;
+    itemHold.useItemTriggered = false; itemHold.cycleNextTriggered = false; itemHold.lastTapReleaseSec = -10;
     discreteDodgeWasDown = false;
+    discreteUseItemWasDown = false;
     primaryAttack.wasDown = false; primaryAttack.heldSec = 0; primaryAttack.pressedThisFrame = false;
     primaryAttack.lightAttackTriggered = false; primaryAttack.charging = false;
     primaryAttack.chargeStartedThisFrame = false; primaryAttack.chargeReleasedThisFrame = false;
@@ -187,7 +234,7 @@ export function createInputTriggerProcessor(options = {}) {
   }
 
   return {
-    dodgeHold, primaryAttack, edgeStates, step, resetAll,
+    dodgeHold, itemHold, primaryAttack, edgeStates, step, resetAll,
     bufferAction, hasBufferedAction, consumeBufferedAction,
     setAllowChargeUpgrade(enabled) { allowChargeUpgrade = Boolean(enabled); },
     setInputForgivenessScale(scale) {

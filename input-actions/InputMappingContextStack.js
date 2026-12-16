@@ -1,6 +1,6 @@
-// InputMappingContextStack.js — L0 严格单向 6 层输入上下文优先级栈、亚帧锁存、设备分层辅助与零 GC 触屏注入（<= 320L）。
-// 落实圆桌 M-20261215-ANIM-INPUT-DOCS & M-20261216-TOUCH-SINGLE-BTN：
-//   UI_MODAL(300) > RPG_TACTICAL_BATTLE(250) > OPTICS_SCOPE(220) > MECH_PILOT(200) > CAMERA_DRAG_OVERLAY(150) > ON_FOOT_COMBAT(100)
+// InputMappingContextStack.js — L0 严格单向 7 层输入上下文优先级栈、亚帧锁存、6 项分层辅助与零 GC 触屏注入（<= 340L）。
+// 落实 DESIGN-ENG-INPUT-SYSTEM-001 v1.2：
+//   UI_MODAL(300) > RPG_TACTICAL_BATTLE(250) > OPTICS_SCOPE(220) > AIM_ZOOM(210) > MECH_PILOT(200) > CAMERA_DRAG_OVERLAY(150) > ON_FOOT_COMBAT(100)
 
 import { createInputModifierPipeline } from './InputModifierPipeline.js';
 import { createInputTriggerProcessor, evaluateChordsAndConsume } from './InputTriggerProcessor.js';
@@ -10,6 +10,7 @@ export const INPUT_CONTEXT_PRIORITY = Object.freeze({
   UI_MODAL: 300,
   RPG_TACTICAL_BATTLE: 250,
   OPTICS_SCOPE: 220,
+  AIM_ZOOM: 210,
   MECH_PILOT: 200,
   CAMERA_DRAG_OVERLAY: 150,
   ON_FOOT_COMBAT: 100,
@@ -37,6 +38,11 @@ export function createDefaultWastelandInputContexts() {
       bindings: { OpticsZoomCycle: ['KeyZ'] }, chords: [], consumeKeys: ['KeyZ'],
     },
     {
+      id: 'AIM_ZOOM', priority: INPUT_CONTEXT_PRIORITY.AIM_ZOOM, blockLowerContexts: false,
+      bindings: { AimZoomIn: ['WheelUp', 'GamepadDPadUp'], AimZoomOut: ['WheelDown', 'GamepadDPadDown'] },
+      chords: [], consumeKeys: ['WheelUp', 'WheelDown', 'GamepadDPadUp', 'GamepadDPadDown'],
+    },
+    {
       id: 'MECH_PILOT', priority: INPUT_CONTEXT_PRIORITY.MECH_PILOT, blockLowerContexts: false,
       bindings: { ShoulderCannonLeft: ['Mouse4', 'GamepadLT'], ShoulderCannonRight: ['Mouse5', 'GamepadRT'] },
       chords: [
@@ -62,11 +68,13 @@ export function createDefaultWastelandInputContexts() {
         LockOnOrRecenter: ['KeyQ', 'MouseMiddle', 'GamepadR3'],
         LockTargetNext: ['Tab'],
         Interact: ['KeyE', 'GamepadWest'],
-        WeaponCyclePrev: ['Digit1', 'BracketLeft', 'GamepadDPadLeft'],
-        WeaponCycleNext: ['Digit2', 'BracketRight', 'GamepadDPadRight'],
+        WeaponCycleLeft: ['KeyZ', 'ArrowLeft', 'GamepadDPadLeft'],
+        WeaponCycleRight: ['KeyC', 'ArrowRight', 'GamepadDPadRight'],
+        WeaponCyclePrev: ['Digit1', 'BracketLeft'],
+        WeaponCycleNext: ['Digit2', 'BracketRight'],
         ItemCyclePrev: ['ArrowUp', 'GamepadDPadUp'],
         ItemCycleNext: ['ArrowDown', 'GamepadDPadDown'],
-        UseItem: ['KeyR', 'GamepadEast'],
+        UseItemOrCycle: ['KeyR', 'GamepadEast'],
       },
       chords: [{ actionId: 'HeavyAttack', modifier: 'ShiftLeft', key: 'MouseLeft' }],
       consumeKeys: [],
@@ -136,6 +144,7 @@ export function createInputMappingContextStack(options = {}) {
     move: { x: 0, y: 0 }, look: { x: 0, y: 0 },
     activeDevice: 'keyboard_mouse', activeContextIds: [],
     dodgeRollTriggered: false, sprintActive: false,
+    useItemTriggered: false, itemCycleNextTriggered: false,
     primaryAttack: triggerProcessor.primaryAttack,
     assist: assistProfile.resolved,
     actions: Object.create(null),
@@ -143,8 +152,8 @@ export function createInputMappingContextStack(options = {}) {
     hasBufferedAction: (actionId) => triggerProcessor.hasBufferedAction(actionId),
   };
 
-  rawActionFlags.DodgeRoll = false;
-  snapshot.actions.DodgeRoll = false;
+  rawActionFlags.DodgeRoll = false; snapshot.actions.DodgeRoll = false;
+  rawActionFlags.UseItem = false; snapshot.actions.UseItem = false;
   for (const ctx of contextMap.values()) {
     for (const actionId of Object.keys(ctx.bindings || {})) {
       rawActionFlags[actionId] = false;
@@ -211,6 +220,7 @@ export function createInputMappingContextStack(options = {}) {
     for (const k in snapshot.actions) snapshot.actions[k] = false;
     snapshot.move.x = 0; snapshot.move.y = 0; snapshot.look.x = 0; snapshot.look.y = 0;
     snapshot.dodgeRollTriggered = false; snapshot.sprintActive = false;
+    snapshot.useItemTriggered = false; snapshot.itemCycleNextTriggered = false;
     triggerProcessor.resetAll();
   }
 
@@ -266,12 +276,21 @@ export function createInputMappingContextStack(options = {}) {
     );
     snapshot.look.x = mouseOut.x + lookStickOut.x; snapshot.look.y = mouseOut.y + lookStickOut.y;
 
+    const wLeft = Boolean(rawActionFlags.WeaponCycleLeft || rawActionFlags.WeaponCyclePrev);
+    const wRight = Boolean(rawActionFlags.WeaponCycleRight || rawActionFlags.WeaponCycleNext);
+    rawActionFlags.WeaponCycleLeft = rawActionFlags.WeaponCyclePrev = wLeft;
+    rawActionFlags.WeaponCycleRight = rawActionFlags.WeaponCycleNext = wRight;
+
     assistProfile.resolveForDevice(snapshot.activeDevice, viewportWidth, viewportHeight);
     triggerProcessor.setInputForgivenessScale(snapshot.assist.inputForgivenessScale);
     triggerProcessor.step(rawActionFlags, dtSeconds);
     snapshot.dodgeRollTriggered = triggerProcessor.dodgeHold.tapTriggered;
     snapshot.sprintActive = triggerProcessor.dodgeHold.holdActive;
+    snapshot.useItemTriggered = triggerProcessor.itemHold.useItemTriggered;
+    snapshot.itemCycleNextTriggered = triggerProcessor.itemHold.cycleNextTriggered || Boolean(rawActionFlags.ItemCycleNext);
     for (const k in rawActionFlags) snapshot.actions[k] = Boolean(rawActionFlags[k]);
+    snapshot.actions.UseItem = Boolean(rawActionFlags.UseItem || triggerProcessor.itemHold.useItemTriggered);
+    snapshot.actions.ItemCycleNext = Boolean(rawActionFlags.ItemCycleNext || triggerProcessor.itemHold.cycleNextTriggered);
     return snapshot;
   }
 
