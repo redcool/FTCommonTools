@@ -6,8 +6,9 @@
 
 | 文件 | 职责 | 运行依赖 |
 | --- | --- | --- |
-| `DecimationManifestContract.js` | 声明式减面清单校验器（含 `default / vehicle-lowpoly / character-lowpoly` Profile 与参数校验）、LOD 路径推导、面数/体积对比计算与 UV/蒙皮验收红线判定 | Node 18+（纯逻辑） |
-| `blender_mesh_decimator.py` | Blender 4.x / 5.x 无头减面导出器：支持 `vehicle-lowpoly`（温和 `PLANAR 5°` 溶合 + 轮毂/轮胎 `>=0.65` 圆度保护 + `UV/SEAM/SHARP/MATERIAL` 硬边保护）与 `character-lowpoly`、蒙皮 4 骨权重归一化、孤立顶点清理、`nonManifoldEdges` 与 JSON 统计输出 | Blender 4.x / 5.x |
+| `DecimationManifestContract.js` | 声明式减面清单校验器（含 `default / vehicle-lowpoly / character-lowpoly` Profile 与 `protectCornerAnchors / anchorProtectFactor` 参数校验）、LOD 路径推导、对比计算与验收红线判定 | Node 18+（纯逻辑） |
+| `blender_anchor_vertex_guard.py` | 硬表面 `0.2mm` 焊合 + 自动标定 UV/35°锐边 + 4 类关键定型角点识别（`FT_ANCHOR_VERTS` 临时保护组、KDTree 保留率实测与导出前 0 字节剥离） | Blender 4.x / 5.x |
+| `blender_mesh_decimator.py` | Blender 4.x / 5.x 无头减面导出器：支持 `vehicle-lowpoly`（`FT_ANCHOR_VERTS` 角点锁定 + `PLANAR 5°` + 轮毂 `>=0.65` 圆度保护 + `UV/SEAM/SHARP/MATERIAL`）与 `character-lowpoly`、蒙皮 4 骨归一化、`anchorRetainedRatio` / `nonManifoldEdges` 输出 | Blender 4.x / 5.x |
 | `SharedCatalogLodUpdater.js` | 将 LOD 元数据自动回写至 `SharedAssets/catalog.json` 与 `CATALOG.md`，并生成可读 Markdown 前后对比报告 | Node 18+ |
 | `MeshDecimationOrchestrator.js` | 统一流程编排器（校验 → Blender 减面 → 红线验收 → 公共索引回写） | Node 18+ + Blender |
 | `run-decimation-pipeline.mjs` | 命令行入口脚本 | Node 18+ + Blender |

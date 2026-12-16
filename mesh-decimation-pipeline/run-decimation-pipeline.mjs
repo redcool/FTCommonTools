@@ -13,6 +13,8 @@ function parseArguments(argv) {
     profile: '',
     planarAngleDeg: undefined,
     minWheelRatio: undefined,
+    anchorProtectFactor: undefined,
+    protectCornerAnchors: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -38,6 +40,11 @@ function parseArguments(argv) {
     } else if (token === '--min-wheel-ratio' && argv[index + 1]) {
       parsed.minWheelRatio = Number(argv[index + 1]);
       index += 1;
+    } else if (token === '--anchor-protect-factor' && argv[index + 1]) {
+      parsed.anchorProtectFactor = Number(argv[index + 1]);
+      index += 1;
+    } else if (token === '--no-protect-corners') {
+      parsed.protectCornerAnchors = false;
     }
   }
   return parsed;
@@ -61,6 +68,8 @@ async function main() {
     profile: options.profile || undefined,
     planarAngleDeg: options.planarAngleDeg,
     minWheelRatio: options.minWheelRatio,
+    anchorProtectFactor: options.anchorProtectFactor,
+    protectCornerAnchors: options.protectCornerAnchors,
   });
 
   process.stdout.write(

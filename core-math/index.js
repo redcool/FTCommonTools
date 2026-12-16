@@ -5,3 +5,4 @@ export * from './InterpolationAndSpring.js';
 export * from './VectorMath.js';
 export * from './GeometryIntersection.js';
 export * from './SpatialHashGrid.js';
+export * from './TwoBoneIkAndDamperMath.js';

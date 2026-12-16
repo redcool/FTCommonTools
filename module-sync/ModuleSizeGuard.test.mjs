@@ -105,6 +105,10 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
     file: 'input-actions/InputMappingContextStack.js',
     forbiddenImports: ['InputActionResolver.js'],
   },
+  {
+    file: 'core-math/TwoBoneIkAndDamperMath.js',
+    forbiddenImports: ['DeterministicRandomGenerator.js', 'InterpolationAndSpring.js', 'VectorMath.js', 'GeometryIntersection.js', 'SpatialHashGrid.js'],
+  },
 ]);
 
 /**

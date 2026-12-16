@@ -89,6 +89,8 @@ export function mergeDecimationReportIntoCatalog(
         uvLayerCount: lodResult.uvLayerCount,
         hasInvalidUv: Boolean(lodResult.hasInvalidUv),
         ...(Number.isInteger(lodResult.nonManifoldEdges) ? { nonManifoldEdges: lodResult.nonManifoldEdges } : {}),
+        ...(Number.isInteger(lodResult.anchorVertexCount) ? { anchorVertexCount: lodResult.anchorVertexCount } : {}),
+        ...(Number.isFinite(lodResult.anchorRetainedRatio) ? { anchorRetainedRatio: lodResult.anchorRetainedRatio } : {}),
         ...(Array.isArray(lodResult.wheelProtectedObjects) && lodResult.wheelProtectedObjects.length > 0
           ? { wheelProtectedObjects: lodResult.wheelProtectedObjects }
           : {}),
@@ -269,13 +271,16 @@ export function renderDecimationComparisonMarkdown(decimationReport) {
       const wheelList = Array.isArray(lodResult.wheelProtectedObjects) && lodResult.wheelProtectedObjects.length > 0
         ? ` / 轮毂保护:${lodResult.wheelProtectedObjects.join(',')}`
         : '';
+      const anchorInfo = Number.isInteger(lodResult.anchorVertexCount) && lodResult.anchorVertexCount > 0
+        ? ` / 锚点${lodResult.anchorVertexCount}(保${(Number(lodResult.anchorRetainedRatio || 0) * 100).toFixed(1)}%)`
+        : '';
       const nmCheck = Number.isInteger(lodResult.nonManifoldEdges) ? ` / NM=${lodResult.nonManifoldEdges}` : '';
       lines.push(
         `| \`${label}\` | \`${lodResult.level}\` | \`${profileName}\` | ${lodResult.targetRatio.toFixed(2)} | ${comparison.actualRatio.toFixed(3)} | ` +
           `${before.triangleCount} → **${lodResult.triangleCount}** (${formatReductionDelta(comparison.triangleReductionPercent)}) | ` +
           `${before.vertexCount} → ${lodResult.vertexCount} (${formatReductionDelta(comparison.vertexReductionPercent)}) | ` +
           `${formatByteSize(before.byteSize)} → **${formatByteSize(lodResult.byteSize)}** (${formatReductionDelta(comparison.sizeReductionPercent)}) | ` +
-          `${uvCheck}${skinCheck}${wheelList}${nmCheck} |`
+          `${uvCheck}${skinCheck}${wheelList}${anchorInfo}${nmCheck} |`
       );
     }
   }

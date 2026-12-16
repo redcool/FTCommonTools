@@ -9,10 +9,11 @@
 - `VectorMath.js`：零 GC 友好的 2D/3D 向量运算与列主序 4×4 矩阵辅助（`createIdentityMatrix4Array`、`multiplyMatrix4Arrays`、`composeTranslationRotationScaleMatrix4`，直接对齐 WebGL2 / WebGPU `mat4x4<f32>` 布局）。
 - `GeometryIntersection.js`：线段最近点、AABB、球体、2D 圆、3D 胶囊体相交求解与 Slab 射线-AABB / 射线-球体检测。
 - `SpatialHashGrid.js`：2D 与 3D 空间哈希网格（缓存实体格范围减少搬迁开销，提供 `upsertEntity` / `removeEntity` / `queryBounds` / `queryRadius`）。
+- `TwoBoneIkAndDamperMath.js`：零 GC 平面/3D 解析双骨 IK（`solveTwoBoneIkPlanar` / `solveTwoBoneIk3D`，严守伸直奇点防 NaN 与零翻转）、经典临界阻尼弹簧（`stepCriticallyDampedSpring`，`dt <= 0.05` 防发散）与保单调分段俯仰曲线（`samplePiecewisePitchCurve`）。
 - `index.js`：统一聚合导出入口。
 
 ## 验证
 
 ```powershell
-node --test .\core-math\CoreMath.test.mjs
+node --test .\core-math\CoreMath.test.mjs .\core-math\TwoBoneIkAndDamperMath.test.mjs
 ```

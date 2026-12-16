@@ -5,9 +5,9 @@ import path from 'node:path';
 export const SUPPORTED_DECIMATE_DELIMIT_MODES = Object.freeze(['NORMAL', 'MATERIAL', 'SEAM', 'SHARP', 'UV']);
 export const SUPPORTED_DECIMATION_PROFILES = Object.freeze(['default', 'vehicle-lowpoly', 'character-lowpoly']);
 export const DEFAULT_PROFILE_OPTIONS = Object.freeze({
-  default: Object.freeze({ delimit: ['UV', 'SEAM'], planarAngleDeg: 0, minWheelRatio: null }),
-  'vehicle-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'SHARP', 'MATERIAL'], planarAngleDeg: 5, minWheelRatio: 0.65 }),
-  'character-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'MATERIAL'], planarAngleDeg: 0, minWheelRatio: 0.65 }),
+  default: Object.freeze({ delimit: ['UV', 'SEAM'], planarAngleDeg: 0, minWheelRatio: null, protectCornerAnchors: false, anchorProtectFactor: 0 }),
+  'vehicle-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'SHARP', 'MATERIAL'], planarAngleDeg: 5, minWheelRatio: 0.65, protectCornerAnchors: true, anchorProtectFactor: 0.92 }),
+  'character-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'MATERIAL'], planarAngleDeg: 0, minWheelRatio: 0.65, protectCornerAnchors: false, anchorProtectFactor: 0 }),
 });
 
 const SUPPORTED_DELIMIT_SET = new Set(SUPPORTED_DECIMATE_DELIMIT_MODES);
@@ -27,6 +27,15 @@ function validateProfileFields(scope, label, errors) {
     const minRatio = Number(scope.minWheelRatio);
     if (!Number.isFinite(minRatio) || minRatio < 0.1 || minRatio > 1.0) {
       errors.push(`${label}.minWheelRatio 必须在 [0.1, 1.0] 范围内，实际为 ${scope.minWheelRatio}`);
+    }
+  }
+  if (scope.protectCornerAnchors !== undefined && typeof scope.protectCornerAnchors !== 'boolean') {
+    errors.push(`${label}.protectCornerAnchors 必须为布尔值，实际为 ${typeof scope.protectCornerAnchors}`);
+  }
+  if (scope.anchorProtectFactor !== undefined) {
+    const factor = Number(scope.anchorProtectFactor);
+    if (!Number.isFinite(factor) || factor < 0 || factor > 1.0) {
+      errors.push(`${label}.anchorProtectFactor 必须在 [0, 1] 范围内，实际为 ${scope.anchorProtectFactor}`);
     }
   }
   if (scope.protectedObjectPatterns !== undefined) {

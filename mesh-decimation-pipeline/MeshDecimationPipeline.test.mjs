@@ -444,3 +444,102 @@ test('无头 Blender 实机测试：vehicle-lowpoly 双子网格(Chassis + Wheel
     rmSync(temporaryRoot, { recursive: true, force: true });
   }
 });
+
+test('无头 Blender 实机测试：FT_ANCHOR_VERTS 关键定型角点保护（镂空窗框盒体角点零塌陷 + 导出剥离临时顶点组）', async () => {
+  // 1. 契约校验：合法与非法 protectCornerAnchors / anchorProtectFactor
+  const okRes = validateDecimationManifest({
+    profile: 'vehicle-lowpoly',
+    protectCornerAnchors: true,
+    anchorProtectFactor: 0.92,
+    targets: [{ inputPath: 'bus.glb', lods: [{ level: 'lod2', ratio: 0.3 }] }],
+  });
+  assert.equal(okRes.valid, true);
+  const badRes = validateDecimationManifest({
+    protectCornerAnchors: 'yes',
+    anchorProtectFactor: 1.5,
+    targets: [{ inputPath: 'bus.glb', lods: [{ level: 'lod2', ratio: 0.3 }] }],
+  });
+  assert.equal(badRes.valid, false);
+  assert.ok(badRes.errors.some((e) => e.includes('protectCornerAnchors')));
+  assert.ok(badRes.errors.some((e) => e.includes('anchorProtectFactor')));
+
+  // 2. 构建细分带镂空车窗的盒体车身，验证减面后外轮廓 8 角点 + 镂空窗框 4 角点 100% 锁留且导出零临时顶点组
+  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'ft-decimation-anchor-'));
+  try {
+    const glbDirectory = path.join(temporaryRoot, 'glb');
+    mkdirSync(glbDirectory, { recursive: true });
+    const sourceGlbPath = path.join(glbDirectory, 'Windowed_Bus_Box.glb');
+
+    const createWindowBoxPy = [
+      'import bpy, bmesh, sys',
+      'out_path = sys.argv[sys.argv.index("--") + 1]',
+      'bpy.ops.wm.read_factory_settings(use_empty=True)',
+      'bpy.ops.mesh.primitive_cube_add(size=2.0)',
+      'obj = bpy.context.active_object',
+      'obj.name = "BusShell"',
+      'bm = bmesh.new()',
+      'bm.from_mesh(obj.data)',
+      'bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)',
+      '# 在 +X 侧面挖出一个矩形开放车窗洞口，产生 4 个明确的 90° 窗框开放边界拐点',
+      'win_faces = [f for f in bm.faces if f.calc_center_median().x > 0.99 and -0.45 < f.calc_center_median().y < 0.45 and -0.45 < f.calc_center_median().z < 0.45]',
+      'bmesh.ops.delete(bm, geom=win_faces, context="FACES")',
+      'bmesh.ops.triangulate(bm, faces=list(bm.faces))',
+      'bm.to_mesh(obj.data)',
+      'bm.free()',
+      'obj.data.update()',
+      'bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB")',
+    ].join('\n');
+
+    execFileSync('blender', ['--background', '--python-expr', createWindowBoxPy, '--', sourceGlbPath], { stdio: 'pipe' });
+    assert.equal(existsSync(sourceGlbPath), true);
+
+    const manifestPath = path.join(temporaryRoot, 'anchor.manifest.json');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        projectRoot: '.',
+        profile: 'vehicle-lowpoly',
+        planarAngleDeg: 5,
+        protectCornerAnchors: true,
+        anchorProtectFactor: 0.92,
+        targets: [
+          {
+            assetId: 'demo/Windowed_Bus_Box',
+            inputPath: sourceGlbPath,
+            outputDirectory: glbDirectory,
+            lods: [
+              { level: 'lod0', ratio: 1.0 },
+              { level: 'lod2', ratio: 0.30 },
+            ],
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const summary = await executeMeshDecimationPipeline({ manifestPath });
+    assert.equal(summary.acceptancePassed, true);
+
+    const lod2 = summary.report.targets[0].lods[1];
+    assert.ok(lod2.anchorVertexCount >= 12, `应至少识别 8 外角点 + 4 窗框角点，实测=${lod2.anchorVertexCount}`);
+    assert.equal(lod2.anchorRetainedRatio, 1.0, `关键定型角点应 100% 锁留，实测=${lod2.anchorRetainedRatio}`);
+
+    // 回读导出 GLB，验证外轮廓包络零塌陷且临时 FT_ANCHOR_VERTS 顶点组已彻底剥离（0 额外顶点属性）
+    const verifyPy = [
+      'import bpy, json, sys',
+      'fp = sys.argv[sys.argv.index("--") + 1]',
+      'bpy.ops.wm.read_factory_settings(use_empty=True)',
+      'bpy.ops.import_scene.gltf(filepath=fp)',
+      'o = next(x for x in bpy.data.objects if x.type == "MESH")',
+      'xs = [v.co.x for v in o.data.vertices]; ys = [v.co.y for v in o.data.vertices]; zs = [v.co.z for v in o.data.vertices]',
+      'vgs = [g.name for g in o.vertex_groups]',
+      'print("ANCHOR_CHK:" + json.dumps({"bbox": [min(xs), max(xs), min(ys), max(ys), min(zs), max(zs)], "vgs": vgs}))',
+    ].join('\n');
+    const outStr = execFileSync('blender', ['--background', '--python-expr', verifyPy, '--', path.join(glbDirectory, 'Windowed_Bus_Box.lod2.glb')], { encoding: 'utf8' });
+    const chk = JSON.parse(outStr.split(/\r?\n/).find((l) => l.startsWith('ANCHOR_CHK:')).slice('ANCHOR_CHK:'.length));
+    assert.equal(chk.vgs.includes('FT_ANCHOR_VERTS'), false, '导出前必须彻底剥离临时 FT_ANCHOR_VERTS 顶点组');
+    assert.ok(Math.abs(chk.bbox[1] - chk.bbox[0] - 2.0) < 0.01 && Math.abs(chk.bbox[5] - chk.bbox[4] - 2.0) < 0.01, '外轮廓尺寸应零塌陷');
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});

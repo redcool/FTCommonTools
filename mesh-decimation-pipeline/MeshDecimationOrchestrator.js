@@ -69,6 +69,8 @@ export async function executeMeshDecimationPipeline(options) {
     if (options.profile) blenderArgs.push('--profile', String(options.profile));
     if (options.planarAngleDeg !== undefined) blenderArgs.push('--planar-angle-deg', String(options.planarAngleDeg));
     if (options.minWheelRatio !== undefined) blenderArgs.push('--min-wheel-ratio', String(options.minWheelRatio));
+    if (options.anchorProtectFactor !== undefined) blenderArgs.push('--anchor-protect-factor', String(options.anchorProtectFactor));
+    if (options.protectCornerAnchors === false) blenderArgs.push('--no-protect-corners');
 
     await execFileAsync(
       blenderExecutable,
