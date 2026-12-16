@@ -2,15 +2,51 @@
 
 import path from 'node:path';
 
-export const SUPPORTED_DECIMATE_DELIMIT_MODES = Object.freeze([
-  'NORMAL',
-  'MATERIAL',
-  'SEAM',
-  'SHARP',
-  'UV',
-]);
+export const SUPPORTED_DECIMATE_DELIMIT_MODES = Object.freeze(['NORMAL', 'MATERIAL', 'SEAM', 'SHARP', 'UV']);
+export const SUPPORTED_DECIMATION_PROFILES = Object.freeze(['default', 'vehicle-lowpoly', 'character-lowpoly']);
+export const DEFAULT_PROFILE_OPTIONS = Object.freeze({
+  default: Object.freeze({ delimit: ['UV', 'SEAM'], planarAngleDeg: 0, minWheelRatio: null }),
+  'vehicle-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'SHARP', 'MATERIAL'], planarAngleDeg: 5, minWheelRatio: 0.65 }),
+  'character-lowpoly': Object.freeze({ delimit: ['UV', 'SEAM', 'MATERIAL'], planarAngleDeg: 0, minWheelRatio: 0.65 }),
+});
 
 const SUPPORTED_DELIMIT_SET = new Set(SUPPORTED_DECIMATE_DELIMIT_MODES);
+const SUPPORTED_PROFILE_SET = new Set(SUPPORTED_DECIMATION_PROFILES);
+
+function validateProfileFields(scope, label, errors) {
+  if (scope.profile !== undefined && (typeof scope.profile !== 'string' || !SUPPORTED_PROFILE_SET.has(scope.profile))) {
+    errors.push(`${label}.profile 不支持：${scope.profile}（仅支持 ${SUPPORTED_DECIMATION_PROFILES.join(' / ')}）`);
+  }
+  if (scope.planarAngleDeg !== undefined) {
+    const angle = Number(scope.planarAngleDeg);
+    if (!Number.isFinite(angle) || angle < 0 || angle > 30) {
+      errors.push(`${label}.planarAngleDeg 必须在 [0, 30] 范围内，实际为 ${scope.planarAngleDeg}`);
+    }
+  }
+  if (scope.minWheelRatio !== undefined) {
+    const minRatio = Number(scope.minWheelRatio);
+    if (!Number.isFinite(minRatio) || minRatio < 0.1 || minRatio > 1.0) {
+      errors.push(`${label}.minWheelRatio 必须在 [0.1, 1.0] 范围内，实际为 ${scope.minWheelRatio}`);
+    }
+  }
+  if (scope.protectedObjectPatterns !== undefined) {
+    if (!Array.isArray(scope.protectedObjectPatterns)) {
+      errors.push(`${label}.protectedObjectPatterns 必须为字符串正则数组`);
+    } else {
+      scope.protectedObjectPatterns.forEach((pattern, idx) => {
+        if (typeof pattern !== 'string' || pattern.trim().length === 0) {
+          errors.push(`${label}.protectedObjectPatterns[${idx}] 必须为非空字符串`);
+          return;
+        }
+        try {
+          new RegExp(pattern, 'i');
+        } catch (err) {
+          errors.push(`${label}.protectedObjectPatterns[${idx}] 非法正则 "${pattern}"：${err.message}`);
+        }
+      });
+    }
+  }
+}
 
 /**
  * 校验减面与多级 LOD 清单 JSON 是否符合 mesh-decimation-pipeline 契约。
@@ -26,6 +62,8 @@ export function validateDecimationManifest(manifest) {
       summary: { targetCount: 0, totalLodCount: 0 },
     };
   }
+
+  validateProfileFields(manifest, 'manifest', errors);
 
   const targets = manifest.targets;
   if (!Array.isArray(targets) || targets.length === 0) {
@@ -47,6 +85,8 @@ export function validateDecimationManifest(manifest) {
     if (!targetEntry.inputPath || typeof targetEntry.inputPath !== 'string') {
       errors.push(`targets[${targetIndex}] 缺少有效的 inputPath`);
     }
+
+    validateProfileFields(targetEntry, `targets[${targetIndex}]`, errors);
 
     if (targetEntry.delimit !== undefined) {
       if (!Array.isArray(targetEntry.delimit)) {
@@ -99,52 +139,29 @@ export function validateDecimationManifest(manifest) {
   };
 }
 
-/**
- * 推导单个 LOD 档位的标准输出 GLB 文件路径（如 `SM_Veh_Buggy_01.lod1.glb`）。
- * @param {string} inputPath - 源模型路径。
- * @param {string | undefined} outputDirectory - 可选输出目录（缺省与源模型同目录）。
- * @param {string} lodLevel - LOD 档位名（如 `lod0` / `lod1` / `lod2`）。
- * @param {string | undefined} [explicitOutputPath] - 可选显式指定的输出路径。
- * @returns {string} 目标 GLB 路径。
- */
+/** 推导单个 LOD 档位的标准输出 GLB 文件路径（如 `SM_Veh_Buggy_01.lod1.glb`）。 */
 export function resolveLodOutputPath(inputPath, outputDirectory, lodLevel, explicitOutputPath) {
-  if (explicitOutputPath) {
-    return explicitOutputPath;
-  }
+  if (explicitOutputPath) return explicitOutputPath;
   const normalizedLevel = String(lodLevel).trim().toLowerCase();
   const parsed = path.parse(inputPath);
-  const directory = outputDirectory || parsed.dir;
-  return path.join(directory, `${parsed.name}.${normalizedLevel}.glb`);
+  return path.join(outputDirectory || parsed.dir, `${parsed.name}.${normalizedLevel}.glb`);
 }
 
-/**
- * 计算单档位减面前后的面数、顶点数与文件体积缩减统计。
- * @param {{ triangleCount: number, vertexCount: number, byteSize: number }} beforeMetrics - 减面前基准指标。
- * @param {{ triangleCount: number, vertexCount: number, byteSize: number }} afterMetrics - 减面后指标。
- * @param {number} targetRatio - 目标面数保留比例（0..1）。
- * @returns {{ actualRatio: number, ratioDelta: number, triangleReductionPercent: number, vertexReductionPercent: number, sizeReductionPercent: number }} 对比指标。
- */
+/** 计算单档位减面前后的面数、顶点数与文件体积缩减统计。 */
 export function computeDecimationComparison(beforeMetrics, afterMetrics, targetRatio) {
   const beforeTriangles = Math.max(1, Number(beforeMetrics.triangleCount) || 0);
   const beforeVertices = Math.max(1, Number(beforeMetrics.vertexCount) || 0);
   const beforeBytes = Math.max(1, Number(beforeMetrics.byteSize) || 0);
-
   const afterTriangles = Number(afterMetrics.triangleCount) || 0;
   const afterVertices = Number(afterMetrics.vertexCount) || 0;
   const afterBytes = Number(afterMetrics.byteSize) || 0;
 
-  const actualRatio = Number((afterTriangles / beforeTriangles).toFixed(4));
-  const ratioDelta = Number(Math.abs(actualRatio - targetRatio).toFixed(4));
-  const triangleReductionPercent = Number((((beforeTriangles - afterTriangles) / beforeTriangles) * 100).toFixed(2));
-  const vertexReductionPercent = Number((((beforeVertices - afterVertices) / beforeVertices) * 100).toFixed(2));
-  const sizeReductionPercent = Number((((beforeBytes - afterBytes) / beforeBytes) * 100).toFixed(2));
-
   return {
-    actualRatio,
-    ratioDelta,
-    triangleReductionPercent,
-    vertexReductionPercent,
-    sizeReductionPercent,
+    actualRatio: Number((afterTriangles / beforeTriangles).toFixed(4)),
+    ratioDelta: Number(Math.abs(afterTriangles / beforeTriangles - targetRatio).toFixed(4)),
+    triangleReductionPercent: Number((((beforeTriangles - afterTriangles) / beforeTriangles) * 100).toFixed(2)),
+    vertexReductionPercent: Number((((beforeVertices - afterVertices) / beforeVertices) * 100).toFixed(2)),
+    sizeReductionPercent: Number((((beforeBytes - afterBytes) / beforeBytes) * 100).toFixed(2)),
   };
 }
 
@@ -176,9 +193,12 @@ export function evaluateDecimationAcceptance(targetReport, thresholds = {}) {
     }
 
     const comparison = computeDecimationComparison(before, lodResult, lodResult.targetRatio);
-    if (comparison.actualRatio > lodResult.targetRatio + ratioTolerance && lodResult.targetRatio < 0.999) {
+    const upperTargetRatio = Number.isFinite(lodResult.effectiveTargetRatio)
+      ? Math.max(lodResult.targetRatio, lodResult.effectiveTargetRatio)
+      : lodResult.targetRatio;
+    if (comparison.actualRatio > upperTargetRatio + ratioTolerance && lodResult.targetRatio < 0.999) {
       issues.push(
-        `${label} 面数未按目标收敛：目标比例 ${lodResult.targetRatio}，实际比例 ${comparison.actualRatio}`
+        `${label} 面数未按目标收敛：目标比例 ${upperTargetRatio}，实际比例 ${comparison.actualRatio}`
       );
     }
 

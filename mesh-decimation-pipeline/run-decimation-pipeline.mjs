@@ -10,6 +10,9 @@ function parseArguments(argv) {
     sharedRootDirectory: '',
     reportJsonPath: '',
     reportMarkdownPath: '',
+    profile: '',
+    planarAngleDeg: undefined,
+    minWheelRatio: undefined,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -25,6 +28,15 @@ function parseArguments(argv) {
       index += 1;
     } else if (token === '--report-md' && argv[index + 1]) {
       parsed.reportMarkdownPath = argv[index + 1];
+      index += 1;
+    } else if (token === '--profile' && argv[index + 1]) {
+      parsed.profile = argv[index + 1];
+      index += 1;
+    } else if (token === '--planar-angle-deg' && argv[index + 1]) {
+      parsed.planarAngleDeg = Number(argv[index + 1]);
+      index += 1;
+    } else if (token === '--min-wheel-ratio' && argv[index + 1]) {
+      parsed.minWheelRatio = Number(argv[index + 1]);
       index += 1;
     }
   }
@@ -46,6 +58,9 @@ async function main() {
     sharedRootDirectory: options.sharedRootDirectory || undefined,
     reportJsonPath: options.reportJsonPath || undefined,
     reportMarkdownPath: options.reportMarkdownPath || undefined,
+    profile: options.profile || undefined,
+    planarAngleDeg: options.planarAngleDeg,
+    minWheelRatio: options.minWheelRatio,
   });
 
   process.stdout.write(

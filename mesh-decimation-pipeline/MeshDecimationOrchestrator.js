@@ -56,18 +56,23 @@ export async function executeMeshDecimationPipeline(options) {
       ? path.resolve(options.reportJsonPath)
       : path.join(temporaryDirectory, 'decimation-report.json');
 
+  const blenderArgs = [
+      '--background',
+      '--python',
+      blenderDecimatorScriptPath,
+      '--',
+      '--manifest',
+      absoluteManifestPath,
+      '--report-json',
+      internalReportPath,
+    ];
+    if (options.profile) blenderArgs.push('--profile', String(options.profile));
+    if (options.planarAngleDeg !== undefined) blenderArgs.push('--planar-angle-deg', String(options.planarAngleDeg));
+    if (options.minWheelRatio !== undefined) blenderArgs.push('--min-wheel-ratio', String(options.minWheelRatio));
+
     await execFileAsync(
       blenderExecutable,
-      [
-        '--background',
-        '--python',
-        blenderDecimatorScriptPath,
-        '--',
-        '--manifest',
-        absoluteManifestPath,
-        '--report-json',
-        internalReportPath,
-      ],
+      blenderArgs,
       {
         cwd: projectRootDirectory,
         maxBuffer: 128 * 1024 * 1024,

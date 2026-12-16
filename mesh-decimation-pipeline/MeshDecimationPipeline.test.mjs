@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  SUPPORTED_DECIMATION_PROFILES,
   computeDecimationComparison,
   evaluateDecimationAcceptance,
   resolveLodOutputPath,
@@ -288,6 +289,157 @@ test('无头 Blender 实机减面闭环：UV 保护、蒙皮权重归一化、LO
     assert.equal(updatedCatalog.entries[0].lods.length, 3);
     assert.equal(existsSync(path.join(sharedRoot, 'CATALOG.md')), true);
     assert.equal(existsSync(reportMarkdownPath), true);
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('Profile 契约校验：支持 default / vehicle-lowpoly / character-lowpoly 并拦截非法配置', () => {
+  assert.deepEqual([...SUPPORTED_DECIMATION_PROFILES], ['default', 'vehicle-lowpoly', 'character-lowpoly']);
+
+  const okManifest = {
+    profile: 'vehicle-lowpoly',
+    planarAngleDeg: 5,
+    minWheelRatio: 0.65,
+    protectedObjectPatterns: ['spare_wheel', 'exhaust'],
+    targets: [
+      {
+        assetId: 'synty-apocalypse/SM_Veh_Buggy_01',
+        inputPath: 'glb/synty-apocalypse/SM_Veh_Buggy_01.glb',
+        profile: 'vehicle-lowpoly',
+        lods: [
+          { level: 'lod1', ratio: 0.5 },
+          { level: 'lod2', ratio: 0.28 },
+        ],
+      },
+      {
+        assetId: 'custom-3d/npc_test',
+        inputPath: 'glb/custom-3d/npc_test.glb',
+        profile: 'character-lowpoly',
+        protectedObjectPatterns: ['Head'],
+        lods: [{ level: 'lod1', ratio: 0.5 }],
+      },
+    ],
+  };
+  assert.equal(validateDecimationManifest(okManifest).valid, true);
+
+  const badManifest = {
+    profile: 'ultra-fake',
+    planarAngleDeg: 45,
+    minWheelRatio: 0.02,
+    protectedObjectPatterns: ['[unclosed-regex'],
+    targets: [
+      {
+        inputPath: 'demo.glb',
+        profile: 'bad-prof',
+        planarAngleDeg: -1,
+        minWheelRatio: 1.5,
+        protectedObjectPatterns: [''],
+        lods: [{ level: 'lod1', ratio: 0.5 }],
+      },
+    ],
+  };
+  const badRes = validateDecimationManifest(badManifest);
+  assert.equal(badRes.valid, false);
+  assert.ok(badRes.errors.some((e) => e.includes('manifest.profile')));
+  assert.ok(badRes.errors.some((e) => e.includes('manifest.planarAngleDeg')));
+  assert.ok(badRes.errors.some((e) => e.includes('manifest.minWheelRatio')));
+  assert.ok(badRes.errors.some((e) => e.includes('非法正则')));
+  assert.ok(badRes.errors.some((e) => e.includes('targets[0].profile')));
+});
+
+test('无头 Blender 实机测试：vehicle-lowpoly 双子网格(Chassis + Wheel_FL)轮毂圆度保护与非流形回报', async () => {
+  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'ft-decimation-vehicle-'));
+  try {
+    const glbDirectory = path.join(temporaryRoot, 'glb');
+    mkdirSync(glbDirectory, { recursive: true });
+    const sourceGlbPath = path.join(glbDirectory, 'Demo_Vehicle.glb');
+
+    const createVehicleFixturePy = [
+      'import bpy, sys',
+      'out_path = sys.argv[sys.argv.index("--") + 1]',
+      'bpy.ops.wm.read_factory_settings(use_empty=True)',
+      'bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=1.2, location=(0.0, 0.0, 1.0))',
+      'chassis = bpy.context.active_object',
+      'chassis.name = "Chassis"',
+      'chassis.data.name = "Chassis_Mesh"',
+      'bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.45, depth=0.30, location=(1.1, 0.8, 0.45), rotation=(0.0, 1.5708, 0.0))',
+      'wheel = bpy.context.active_object',
+      'wheel.name = "Wheel_FL"',
+      'wheel.data.name = "Wheel_FL_Mesh"',
+      'bpy.ops.export_scene.gltf(filepath=out_path, export_format="GLB")',
+    ].join('\n');
+
+    execFileSync('blender', ['--background', '--python-expr', createVehicleFixturePy, '--', sourceGlbPath], { stdio: 'pipe' });
+    assert.equal(existsSync(sourceGlbPath), true);
+
+    const manifestPath = path.join(temporaryRoot, 'vehicle.manifest.json');
+    const reportMarkdownPath = path.join(temporaryRoot, 'report.md');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        projectRoot: '.',
+        profile: 'vehicle-lowpoly',
+        planarAngleDeg: 5,
+        minWheelRatio: 0.65,
+        targets: [
+          {
+            assetId: 'demo/Demo_Vehicle',
+            inputPath: sourceGlbPath,
+            outputDirectory: glbDirectory,
+            lods: [
+              { level: 'lod0', ratio: 1.0 },
+              { level: 'lod1', ratio: 0.5 },
+              { level: 'lod2', ratio: 0.25 },
+            ],
+          },
+        ],
+      }),
+      'utf8'
+    );
+
+    const summary = await executeMeshDecimationPipeline({ manifestPath, reportMarkdownPath });
+    assert.equal(summary.acceptancePassed, true);
+
+    const lod2 = summary.report.targets[0].lods[2];
+    assert.equal(lod2.profile, 'vehicle-lowpoly');
+    assert.ok(Array.isArray(lod2.wheelProtectedObjects) && lod2.wheelProtectedObjects.includes('Wheel_FL'));
+    assert.equal(Number.isInteger(lod2.nonManifoldEdges), true);
+    assert.equal(lod2.hasInvalidUv, false);
+
+    // 验证 Markdown 报告不包含 Windows 盘符泄露
+    const mdText = readFileSync(reportMarkdownPath, 'utf8');
+    assert.equal(/[A-Za-z]:\\/.test(mdText), false, '对比报告严禁泄露 Windows 盘符');
+    assert.match(mdText, /vehicle-lowpoly/);
+    assert.match(mdText, /Wheel_FL/);
+
+    // 回读 LOD0 与 LOD2 精确核验 Wheel_FL 触发 >=65% 圆度保护而 Chassis 按 ~25% 收敛
+    const inspectPy = [
+      'import bpy, json, sys',
+      'p0, p2 = sys.argv[sys.argv.index("--") + 1 : sys.argv.index("--") + 3]',
+      'def counts(fp):',
+      '    bpy.ops.wm.read_factory_settings(use_empty=True)',
+      '    bpy.ops.import_scene.gltf(filepath=fp)',
+      '    res = {}',
+      '    for o in bpy.data.objects:',
+      '        if o.type == "MESH":',
+      '            o.data.calc_loop_triangles()',
+      '            res[o.name] = len(o.data.loop_triangles)',
+      '    return res',
+      'print("JSON_OUT:" + json.dumps({"lod0": counts(p0), "lod2": counts(p2)}))',
+    ].join('\n');
+    const outStr = execFileSync(
+      'blender',
+      ['--background', '--python-expr', inspectPy, '--', path.join(glbDirectory, 'Demo_Vehicle.lod0.glb'), path.join(glbDirectory, 'Demo_Vehicle.lod2.glb')],
+      { encoding: 'utf8' }
+    );
+    const jsonLine = outStr.split(/\r?\n/).find((l) => l.startsWith('JSON_OUT:'));
+    assert.ok(jsonLine, 'Blender 核验输出应包含 JSON_OUT');
+    const meshCounts = JSON.parse(jsonLine.slice('JSON_OUT:'.length));
+    const chassisRatio = meshCounts.lod2.Chassis / meshCounts.lod0.Chassis;
+    const wheelRatio = meshCounts.lod2.Wheel_FL / meshCounts.lod0.Wheel_FL;
+    assert.ok(wheelRatio >= 0.60, `Wheel_FL 应受 >=0.65 保护保持圆度，实测比例=${wheelRatio.toFixed(3)}`);
+    assert.ok(chassisRatio <= 0.40, `Chassis 应按目标 0.25 收敛，实测比例=${chassisRatio.toFixed(3)}`);
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }

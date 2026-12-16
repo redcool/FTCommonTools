@@ -78,6 +78,7 @@ export function mergeDecimationReportIntoCatalog(
         level: lodResult.level,
         ratio: lodResult.targetRatio,
         actualRatio: comparison.actualRatio,
+        profile: lodResult.profile || targetReport.profile || 'default',
         glbPath: lodRelative,
         url: `${SHARED_ASSETS_URL_PREFIX}/${lodRelative}`,
         triangleCount: lodResult.triangleCount,
@@ -87,6 +88,10 @@ export function mergeDecimationReportIntoCatalog(
         sizeReductionPercent: comparison.sizeReductionPercent,
         uvLayerCount: lodResult.uvLayerCount,
         hasInvalidUv: Boolean(lodResult.hasInvalidUv),
+        ...(Number.isInteger(lodResult.nonManifoldEdges) ? { nonManifoldEdges: lodResult.nonManifoldEdges } : {}),
+        ...(Array.isArray(lodResult.wheelProtectedObjects) && lodResult.wheelProtectedObjects.length > 0
+          ? { wheelProtectedObjects: lodResult.wheelProtectedObjects }
+          : {}),
         updatedAt: timestampIso,
       });
     }
@@ -234,14 +239,23 @@ function formatReductionDelta(reductionPercent) {
  * @param {object} decimationReport - 减面报告 JSON 对象。
  * @returns {string} Markdown 报告正文。
  */
+function sanitizeManifestLabel(rawPath) {
+  const text = String(rawPath || 'CLI').trim().replace(/\\/g, '/');
+  if (/^[A-Za-z]:\//.test(text) || text.startsWith('/')) {
+    const parts = text.split('/').filter(Boolean);
+    return parts.slice(-2).join('/');
+  }
+  return text;
+}
+
 export function renderDecimationComparisonMarkdown(decimationReport) {
   const lines = [
     '# 离线网格减面与多级 LOD 对比报告',
     '',
-    `> 清单来源：\`${decimationReport?.manifestPath || 'CLI'}\``,
+    `> 清单来源：\`${sanitizeManifestLabel(decimationReport?.manifestPath)}\``,
     '',
-    '| 资产 ID / 文件 | 档位 | 目标比例 | 实际比例 | 三角面数（前 → 后） | 顶点数（前 → 后） | 文件体积（前 → 后） | UV / 蒙皮校验 |',
-    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    '| 资产 ID / 文件 | 档位 | Profile | 目标比例 | 实际比例 | 三角面数（前 → 后） | 顶点数（前 → 后） | 文件体积（前 → 后） | UV / 轮毂保护 / 非流形校验 |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
   ];
 
   for (const targetReport of decimationReport?.targets || []) {
@@ -249,16 +263,19 @@ export function renderDecimationComparisonMarkdown(decimationReport) {
     const before = targetReport.before || {};
     for (const lodResult of targetReport.lods || []) {
       const comparison = computeDecimationComparison(before, lodResult, lodResult.targetRatio);
+      const profileName = lodResult.profile || targetReport.profile || 'default';
       const uvCheck = lodResult.hasInvalidUv ? '❌ UV 异常' : `✅ UV×${lodResult.uvLayerCount ?? 0}`;
-      const skinCheck = before.isSkinned
-        ? ` / 权重偏差 ${lodResult.maxBoneWeightDeviation}`
+      const skinCheck = before.isSkinned ? ` / 权重偏差 ${lodResult.maxBoneWeightDeviation}` : '';
+      const wheelList = Array.isArray(lodResult.wheelProtectedObjects) && lodResult.wheelProtectedObjects.length > 0
+        ? ` / 轮毂保护:${lodResult.wheelProtectedObjects.join(',')}`
         : '';
+      const nmCheck = Number.isInteger(lodResult.nonManifoldEdges) ? ` / NM=${lodResult.nonManifoldEdges}` : '';
       lines.push(
-        `| \`${label}\` | \`${lodResult.level}\` | ${lodResult.targetRatio.toFixed(2)} | ${comparison.actualRatio.toFixed(3)} | ` +
+        `| \`${label}\` | \`${lodResult.level}\` | \`${profileName}\` | ${lodResult.targetRatio.toFixed(2)} | ${comparison.actualRatio.toFixed(3)} | ` +
           `${before.triangleCount} → **${lodResult.triangleCount}** (${formatReductionDelta(comparison.triangleReductionPercent)}) | ` +
           `${before.vertexCount} → ${lodResult.vertexCount} (${formatReductionDelta(comparison.vertexReductionPercent)}) | ` +
           `${formatByteSize(before.byteSize)} → **${formatByteSize(lodResult.byteSize)}** (${formatReductionDelta(comparison.sizeReductionPercent)}) | ` +
-          `${uvCheck}${skinCheck} |`
+          `${uvCheck}${skinCheck}${wheelList}${nmCheck} |`
       );
     }
   }
