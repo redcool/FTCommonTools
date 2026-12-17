@@ -13,7 +13,7 @@ const FORBIDDEN_DEBUG_PANEL_SYMBOL_PATTERN =
   /\b(?:UnityStatsProfilerPanel|mountFtDevToolsDefault)\b/g;
 
 const FORBIDDEN_DEV_ENTRY_REFERENCE_PATTERN =
-  /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`])[^'"`\r\n]*(?:^|[/\\])(?:ft-)?editor\/[^'"`\r\n]*|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/gi;
+  /\b(?:ftInspector|__ftEditor|AiDebugGizmosOverlay|startEditor\.bat)\b|(?:^|['"`/\\])_debug_ai(?:\/|['"`])|(?:^|['"`])[^'"`\r\n]*(?:^|[/\\])(?:ft-)?editor\/[^'"`\r\n]*|(?:^|['"`/\\])static-dev-server(?:\/|['"`])/gi;
 const ALLOWED_DEV_LOADER_SPECIFIER_PATTERN = /\.(?:ft-)?editor\.dev\.(?:js|mjs)(?:[?#][^'"`\s]*)?['"`]?$/i;
 const ALLOWED_AI_DEBUG_CONTRACT_PATH_PATTERN = /(?:^|\/)core\/aidebugsnapshotcontract\.js$/i;
 const DYNAMIC_IMPORT_DEV_TARGET_PATTERN =

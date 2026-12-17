@@ -142,3 +142,55 @@ export function readVec3Args(a, b, c, out) {
   out[2] = sanitizeFinite(c, 0);
   return out;
 }
+
+/**
+ * 纯数学零 GC 计算单个密集槽位 d 的世界位置/旋转/缩放与 4×4 列主序世界矩阵（供 TransformSoAStore 线性批算调用）。
+ */
+export function computeDenseTransformWorldRow(d, lp32, lp64, lr, ls, wp32, wp64, wr, ws, wm, parentDenseArr, dirtyArr, revArr) {
+  const o3 = d * 3, o4 = d * 4, o16 = d * 16;
+  const lx = Math.fround(lp64[o3]) === lp32[o3] ? lp64[o3] : lp32[o3];
+  const ly = Math.fround(lp64[o3 + 1]) === lp32[o3 + 1] ? lp64[o3 + 1] : lp32[o3 + 1];
+  const lz = Math.fround(lp64[o3 + 2]) === lp32[o3 + 2] ? lp64[o3 + 2] : lp32[o3 + 2];
+  const lrx = lr[o4], lry = lr[o4 + 1], lrz = lr[o4 + 2], lrw = lr[o4 + 3];
+  const lsx = ls[o3], lsy = ls[o3 + 1], lsz = ls[o3 + 2];
+  let wx = lx, wy = ly, wz = lz, wrx = lrx, wry = lry, wrz = lrz, wrw = lrw, wsx = lsx, wsy = lsy, wsz = lsz;
+
+  const p = parentDenseArr[d];
+  if (p >= 0) {
+    const p3 = p * 3, p4 = p * 4;
+    const prx = wr[p4], pry = wr[p4 + 1], prz = wr[p4 + 2], prw = wr[p4 + 3];
+    const psx = ws[p3], psy = ws[p3 + 1], psz = ws[p3 + 2];
+    const sx = lx * psx, sy = ly * psy, sz = lz * psz;
+    const ix = prw * sx + pry * sz - prz * sy;
+    const iy = prw * sy + prz * sx - prx * sz;
+    const iz = prw * sz + prx * sy - pry * sx;
+    const iw = -prx * sx - pry * sy - prz * sz;
+    wx = wp64[p3] + (ix * prw + iw * -prx + iy * -prz - iz * -pry);
+    wy = wp64[p3 + 1] + (iy * prw + iw * -pry + iz * -prx - ix * -prz);
+    wz = wp64[p3 + 2] + (iz * prw + iw * -prz + ix * -pry - iy * -prx);
+
+    const qx = prw * lrx + prx * lrw + pry * lrz - prz * lry;
+    const qy = prw * lry - prx * lrz + pry * lrw + prz * lrx;
+    const qz = prw * lrz + prx * lry - pry * lrx + prz * lrw;
+    const qw = prw * lrw - prx * lrx - pry * lry - prz * lrz;
+    const qLen = Math.hypot(qx, qy, qz, qw) || 1;
+    wrx = qx / qLen; wry = qy / qLen; wrz = qz / qLen; wrw = qw / qLen;
+    wsx = psx * lsx; wsy = psy * lsy; wsz = psz * lsz;
+  }
+
+  wp64[o3] = wx; wp64[o3 + 1] = wy; wp64[o3 + 2] = wz;
+  wp32[o3] = wx; wp32[o3 + 1] = wy; wp32[o3 + 2] = wz;
+  wr[o4] = wrx; wr[o4 + 1] = wry; wr[o4 + 2] = wrz; wr[o4 + 3] = wrw;
+  ws[o3] = wsx; ws[o3 + 1] = wsy; ws[o3 + 2] = wsz;
+
+  const x2 = wrx + wrx, y2 = wry + wry, z2 = wrz + wrz;
+  const xx = wrx * x2, xy = wrx * y2, xz = wrx * z2;
+  const yy = wry * y2, yz = wry * z2, zz = wrz * z2;
+  const qwx = wrw * x2, qwy = wrw * y2, qwz = wrw * z2;
+  wm[o16] = (1 - (yy + zz)) * wsx; wm[o16 + 1] = (xy + qwz) * wsx; wm[o16 + 2] = (xz - qwy) * wsx; wm[o16 + 3] = 0;
+  wm[o16 + 4] = (xy - qwz) * wsy; wm[o16 + 5] = (1 - (xx + zz)) * wsy; wm[o16 + 6] = (yz + qwx) * wsy; wm[o16 + 7] = 0;
+  wm[o16 + 8] = (xz + qwy) * wsz; wm[o16 + 9] = (yz - qwx) * wsz; wm[o16 + 10] = (1 - (xx + yy)) * wsz; wm[o16 + 11] = 0;
+  wm[o16 + 12] = wx; wm[o16 + 13] = wy; wm[o16 + 14] = wz; wm[o16 + 15] = 1;
+  dirtyArr[d] = 0;
+  revArr[d] += 1;
+}

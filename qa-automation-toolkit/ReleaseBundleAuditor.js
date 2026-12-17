@@ -15,6 +15,7 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'ai-debug-gizmos-leftover', label: 'AI Debug Gizmos 开发态调试残留（AiDebugGizmosOverlay/_debug_ai）', matcher: /(?:^|\/)(?:_debug_ai(?:\/|$)|(?:.*\/)?aidebuggizmos(?:overlay)?[^/]*\.(?:js|mjs|cjs|ts)$|(?:.*\/)?editor\/aidebug[^/]*)/i },
   { id: 'static-dev-server-leftover', label: 'Node 开发服务器模块残留（static-dev-server/）', matcher: /(^|\/)static-dev-server(\/|$)/i },
   { id: 'ft-editor-dev-script-leftover', label: 'FTEditor 开发态脚本残留', matcher: /\.(?:ft-)?editor\.dev\.(?:js|mjs)$/i },
+  { id: 'start-editor-launcher-leftover', label: 'FTEditor 双屏启动脚本残留（startEditor.bat）', matcher: /(^|\/)starteditor\.(?:bat|cmd|sh|command)$/i },
   { id: 'test-file-leftover', label: '测试文件残留', matcher: /\.test\.(?:mjs|js|cjs)$/i },
   { id: 'tmp-leftover', label: 'tmp 临时目录残留', matcher: /(^|\/)tmp\//i },
   { id: 'trash-leftover', label: '.trash 回收站残留', matcher: /(^|\/)\.trash\//i },

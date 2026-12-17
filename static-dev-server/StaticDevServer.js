@@ -21,6 +21,14 @@ import {
   validateEditorSaveRelativePath,
 } from './EditorSaveEndpoint.js';
 import {
+  createEditorSyncRouter,
+  EDITOR_SAVE_JSON_ENDPOINT_PATH,
+  EDITOR_SYNC_ENDPOINT_PATH,
+  isAllowedLoopbackReferer,
+  isLoopbackBindHost,
+  validateEditorSaveJsonPath,
+} from './EditorSyncRouter.js';
+import {
   buildInjectedImportMapEntries,
   DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
   injectOrMergeImportMapIntoHtml,
@@ -32,17 +40,23 @@ export {
   atomicWriteJsonFile,
   buildInjectedImportMapEntries,
   createEditorSaveHandler,
+  createEditorSyncRouter,
   DEFAULT_EDITOR_SAVE_MAX_BYTES,
   DEFAULT_EDITOR_SAVE_PREFIXES,
   DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
   EDITOR_HEALTH_ENDPOINT_PATH,
   EDITOR_SAVE_ENDPOINT_PATH,
+  EDITOR_SAVE_JSON_ENDPOINT_PATH,
+  EDITOR_SYNC_ENDPOINT_PATH,
   injectOrMergeImportMapIntoHtml,
   isAllowedLoopbackOrigin,
+  isAllowedLoopbackReferer,
   isCrossSiteFetchRequest,
+  isLoopbackBindHost,
   isLoopbackRemoteAddress,
   normalizeVirtualMounts,
   resolveVirtualMountFilePath,
+  validateEditorSaveJsonPath,
   validateEditorSaveRelativePath,
 };
 
@@ -109,9 +123,24 @@ export async function startStaticDevServer(options) {
     resolveRemoteAddress: options.resolveRemoteAddress,
   });
 
+  const editorSyncRouter = createEditorSyncRouter({
+    rootDirectory,
+    editorDataRoot: options.editorDataRoot,
+    host,
+    enableEditorSave: editorSaveEnabled,
+    editorSaveJsonAllowedPrefixes: options.editorSaveJsonAllowedPrefixes,
+    maxBodyBytes: options.editorSaveMaxBytes,
+    resolveRemoteAddress: options.resolveRemoteAddress,
+  });
+
   const server = http.createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url || '/', `http://${host}`);
+
+      // 优先处理双屏双窗 SSE 同步与 /api/editor/save-json 安全写回
+      if (await editorSyncRouter.handleRequest(request, response, requestUrl)) {
+        return;
+      }
 
       // 优先处理开发态 FTEditor 健康探测与安全保存端点（回环来源 + 路径白名单 + 原子写入）
       if (await handleEditorSaveRequest(request, response, requestUrl.pathname)) {
@@ -192,7 +221,9 @@ export async function startStaticDevServer(options) {
     port,
     url,
     editorSaveEnabled,
+    getEditorSyncClientCount: () => editorSyncRouter.getClientCount(),
     close() {
+      editorSyncRouter.closeAllClients();
       return new Promise(resolve => server.close(() => resolve()));
     },
   };

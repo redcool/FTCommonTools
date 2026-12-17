@@ -6,8 +6,9 @@
 
 | 文件 | 职责 | 依赖 |
 | --- | --- | --- |
-| `StaticDevServer.js` | 起 HTTP 服务、MIME 映射、端口回退、路径穿越防护、CLI 启动与挂载编辑保存端点 | Node 标准库 |
+| `StaticDevServer.js` | 起 HTTP 服务、MIME 映射、端口回退、路径穿越防护、CLI 启动与挂载编辑保存/双窗同步路由 | Node 标准库 |
 | `EditorSaveEndpoint.js` | 开发态本机回环 `GET /__ft-editor/health` 与 `POST /__ft-editor/save` 安全原子 JSON 写回中间件（可供各游戏 `tools/dev-server.mjs` 直接复用） | Node 标准库 |
+| `EditorSyncRouter.js` | 双屏双窗 SSE 实时同步（`GET/POST /api/editor/sync`）与 PM-ARCH31 #2 四道安全铁闸写回接口（`POST /api/editor/save-json`） | Node 标准库 |
 
 ## 契约
 
@@ -72,10 +73,20 @@ await startStaticDevServer({
 
 再配一个 `startGame.bat` 双击启动即可（见各工程根目录）。
 
+### 双屏双窗实时同步与安全 JSON 写回（`v0.1.6.0` · `startEditor.bat`）
+
+- **`GET /api/editor/sync`（SSE 实时事件流）+ `POST /api/editor/sync`（事件广播）**：支持同端口与跨端口本机双窗（Game ↔ Editor）毫秒级同步选中物体与编辑器指令，断连自动清理客户端连接，0 内存泄露。
+- **`POST /api/editor/save-json`（PM-ARCH31 #2 四道安全铁闸）**：
+  1. 仅限本地开发服绑定 `127.0.0.1` 且回环来源访问；
+  2. 强制同源 `Origin / Referer / Sec-Fetch-Site` CSRF 校验（非法跨域一律 `403`）；
+  3. 强制路径白名单：仅 `.json` 后缀、`path.resolve` 严锁在项目数据根目录内、禁止 `..` 穿越与写入 `vendor/`/`node_modules/`/`FTEngine/`/`FTCommonTools/`/`.git/`（违规一律 `403`）；
+  4. JSON 合法性校验 + 同目录 `.tmp` 原子替换落盘。
+- 发行包打包（`WebBundlePackager` / `ReleaseBundleAuditor`）强制对 `startEditor.bat` 与 `editor/` 执行 `0 B` 物理剥离。
+
 ## 验证
 
 ```powershell
-node --test .\static-dev-server\StaticDevServer.test.mjs
+node --test .\static-dev-server\StaticDevServer.test.mjs .\static-dev-server\EditorSyncRouter.test.mjs .\static-dev-server\ZeroCopyInfra.test.mjs
 ```
 
 测试会真的起一个服务、请求首页与静态资源、验证 404 与越界 403，然后关闭。

@@ -90,7 +90,17 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
   // Phase M1-B 新增 3 个中层通用插件统一门面（DESIGN-ENG-ARCH-3.0 v0.1.1.0）
   {
     moduleName: 'scene-graph',
-    requiredExports: ['Transform', 'Component', 'GameObject', 'SceneGraphWorld', 'createSceneGraphWorld'],
+    requiredExports: [
+      'DenseSoAStore',
+      'TransformSoAStore',
+      'Transform',
+      'Component',
+      'GameObject',
+      'SceneGraphWorld',
+      'createDenseSoAStore',
+      'createTransformSoAStore',
+      'createSceneGraphWorld',
+    ],
   },
   {
     moduleName: 'compute-shader',
@@ -251,7 +261,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.1.5.2');
+  assert.equal(pkg.version, '0.1.6.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 

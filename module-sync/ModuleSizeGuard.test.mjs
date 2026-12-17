@@ -21,6 +21,9 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'ktx2-pipeline/OceanSequenceBaker.js': 550,
   'ktx2-pipeline/TerrainSplatPacker.js': 480,
   'sync-ft-engine/SyncFtEngineCore.js': 550,
+  'scene-graph/DenseSoAStore.js': 260,
+  'scene-graph/TransformSoAStore.js': 340,
+  'static-dev-server/EditorSyncRouter.js': 240,
 });
 
 /** 本轮抽离的 6 个纯核心子单元（各自强制 <= 600 行，且严禁反向导入调度器） */
@@ -108,6 +111,18 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
   {
     file: 'core-math/TwoBoneIkAndDamperMath.js',
     forbiddenImports: ['DeterministicRandomGenerator.js', 'InterpolationAndSpring.js', 'VectorMath.js', 'GeometryIntersection.js', 'SpatialHashGrid.js'],
+  },
+  {
+    file: 'scene-graph/DenseSoAStore.js',
+    forbiddenImports: ['TransformSoAStore.js', 'Transform.js', 'GameObject.js', 'SceneGraphWorld.js'],
+  },
+  {
+    file: 'scene-graph/TransformSoAStore.js',
+    forbiddenImports: ['Transform.js', 'GameObject.js', 'SceneGraphWorld.js'],
+  },
+  {
+    file: 'static-dev-server/EditorSyncRouter.js',
+    forbiddenImports: ['StaticDevServer.js', 'VirtualMountAndImportMap.js'],
   },
 ]);
 

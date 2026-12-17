@@ -1,6 +1,6 @@
 {
   "name": "ft-common-tools",
-  "version": "0.1.5.2",
+  "version": "0.1.6.0",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "private": true,
@@ -27,6 +27,7 @@
     "./net-sync": "./net-sync/index.js",
     "./cross-platform-shell": "./cross-platform-shell/index.js",
     "./static-dev-server": "./static-dev-server/StaticDevServer.js",
+    "./dev-server": "./static-dev-server/StaticDevServer.js",
     "./workspace-loader": "./static-dev-server/FtWorkspaceLoader.mjs",
     "./qa-automation-toolkit": "./qa-automation-toolkit/QaSuiteOrchestrator.js",
     "./sync-ft-engine": "./sync-ft-engine/index.js",

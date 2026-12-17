@@ -34,6 +34,10 @@ const EXCLUDED_BASENAMES = new Set([
   '.ds_store',
   'thumbs.db',
   '.gitignore',
+  'starteditor.bat',
+  'starteditor.cmd',
+  'starteditor.sh',
+  'starteditor.command',
 ]);
 
 /**

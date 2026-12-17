@@ -5,6 +5,7 @@
 //   3. 100% 零 DOM、零 Three.js 硬绑定，Node 无头单测与 Worker 环境开箱可用。
 
 import { GameObject } from './GameObject.js';
+import { TransformSoAStore } from './TransformSoAStore.js';
 
 function sanitizeFinite(value, fallback = 0) {
   const n = Number(value);
@@ -17,6 +18,9 @@ function sanitizeFinite(value, fallback = 0) {
 export class SceneGraphWorld {
   constructor(options = {}) {
     this.worldName = String(options.worldName || 'FtSceneGraphWorld');
+    this._transformStore = options.transformStore instanceof TransformSoAStore
+      ? options.transformStore
+      : new TransformSoAStore({ initialCapacity: options.initialTransformCapacity || 64 });
     this._rootObjects = [];
     this._objectsById = new Map();
     this._activeComponentsBuffer = [];
@@ -30,6 +34,7 @@ export class SceneGraphWorld {
   }
 
   get rootObjects() { return this._rootObjects; }
+  get transformStore() { return this._transformStore; }
   get objectCount() { return this._objectsById.size; }
   get originShiftEpoch() { return this._originShiftEpoch; }
   get originShiftTotal() { return this._originShiftTotal; }
@@ -41,6 +46,9 @@ export class SceneGraphWorld {
 
   _registerSubtree(go) {
     if (!go || go.isDestroyed) return;
+    if (go.transform.soaStore !== this._transformStore) {
+      go.transform._bindStore(this._transformStore);
+    }
     if (!this._objectsById.has(go.id)) {
       this._objectsById.set(go.id, go);
     }
@@ -73,10 +81,15 @@ export class SceneGraphWorld {
 
   createGameObject(options = {}) {
     if (this._disposed) throw new Error('SceneGraphWorld 已销毁');
-    const go = new GameObject(options);
+    const go = new GameObject({ ...options, transformStore: this._transformStore });
     const parentTarget = options.parent || null;
     this.addGameObject(go, parentTarget, options.worldPositionStays === true);
     return go;
+  }
+
+  flushTransforms() {
+    if (this._disposed) return 0;
+    return this._transformStore.updateWorldMatrices();
   }
 
   addGameObject(gameObject, parent = null, worldPositionStays = false) {
@@ -243,6 +256,7 @@ export class SceneGraphWorld {
     }
     this._objectsById.clear();
     this._activeComponentsBuffer.length = 0;
+    this._transformStore.clear();
     this._disposed = true;
   }
 }

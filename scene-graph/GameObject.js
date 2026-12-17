@@ -38,6 +38,7 @@ export class GameObject {
     this._components = [];
 
     this.transform = new Transform(this, {
+      transformStore: options.transformStore,
       position: options.position,
       rotation: options.rotation,
       scale: options.scale,
@@ -194,6 +195,7 @@ export class GameObject {
     if (this.transform.parent) {
       this.transform.setParent(null, false);
     }
+    this.transform.dispose();
 
     for (let i = this._components.length - 1; i >= 0; i -= 1) {
       this._components[i]._destroyInternal();
