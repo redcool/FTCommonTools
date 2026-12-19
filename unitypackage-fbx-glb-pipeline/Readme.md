@@ -7,6 +7,7 @@
 | 文件 | 职责 | 运行依赖 |
 | --- | --- | --- |
 | `unitypackage_extractor.py` | 零依赖列出/提取 `.unitypackage` 内 `.fbx` / `.png` / 音效文件，支持单包、清单批量解包与 `--shared-root` 原始缓存跳过 | Python 3 标准库 |
+| `unitypackage_bounds_extractor.py` | 零依赖直读 `.unitypackage` 内 `.prefab` Unity YAML（`BoxCollider`/`MeshCollider`/`Transform`/GUID→`.fbx` 映射，兼容旧版二进制 prefab 降级）并合并 GLB 2.0 精确顶点 AABB（`min/max/size/pivotOffset/minY/snapGrid/category`），输出 0 盘符 `synty-boundaries.json` | Python 3 标准库 |
 | `fbx_to_glb_exporter.py` | Blender 无头批量/单文件 FBX→GLB 导出器：WORLD 空间动作重定向烘焙（修复 Synty T-pose）、巨型 Boss 仅旋转重定向、多部件道具合并单网格、剥离内嵌贴图、统计面数/顶点并支持 `--shared-root` / `--report-json` | Blender 4.x / 5.x |
 | `ManifestContract.js` | 纯 JS 资产清单与项目依赖清单（`assets.deps.json`）契约校验器（含 JPG/WebP 压缩配置校验） | Node 18+ |
 | `SharedAssetsCatalog.js` | `SharedAssets/catalog.json` 与 `CATALOG.md` 索引读写、查库缓存命中判定与 Markdown 渲染 | Node 18+ |

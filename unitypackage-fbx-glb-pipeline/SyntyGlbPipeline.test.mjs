@@ -29,6 +29,7 @@ import {
 
 const moduleDirectory = fileURLToPath(new URL('./', import.meta.url));
 const extractorScriptPath = path.join(moduleDirectory, 'unitypackage_extractor.py');
+const boundsExtractorScriptPath = path.join(moduleDirectory, 'unitypackage_bounds_extractor.py');
 
 test('清单校验器接受完整合法的 Synty 导出清单并返回准确条目统计', () => {
   const sampleManifest = {
@@ -425,6 +426,124 @@ test('ProjectAssetSync 支持按依赖清单（含 ID、variant、LOD）执行�
     });
     assert.equal(copyReport.syncedFiles.length, 3);
     assert.equal(readFileSync(path.join(distTargetDirectory, jpgRelative), 'utf8'), 'JPG_ATLAS_DATA');
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('unitypackage_bounds_extractor.py 解析 .prefab YAML Collider/Transform 并合并 GLB 精确 AABB 且零盘符', () => {
+  const temporaryRoot = mkdtempSync(path.join(os.tmpdir(), 'ft-synty-bounds-'));
+  try {
+    const sharedRoot = path.join(temporaryRoot, 'SharedAssets');
+    const glbRoot = path.join(sharedRoot, 'glb', 'synty-modular-kit');
+    const apocDir = path.join(glbRoot, 'apocalypse');
+    const dungDir = path.join(glbRoot, 'dungeons');
+    mkdirSync(apocDir, { recursive: true });
+    mkdirSync(dungDir, { recursive: true });
+
+    const apocPkg = path.join(temporaryRoot, 'apocalypse.unitypackage');
+    const dungPkg = path.join(temporaryRoot, 'dungeons.unitypackage');
+    const outJson = path.join(sharedRoot, 'synty-boundaries.json');
+
+    // 构造含真实 Unity YAML（BoxCollider + MeshCollider + Transform + MeshFilter GUID）与旧版二进制 prefab + 合法 GLB 2.0 夹具
+    const fixtureBuilder = [
+      'import io, json, struct, sys, tarfile',
+      'apoc_pkg, dung_pkg, apoc_glb, dung_glb = sys.argv[1:5]',
+      'fbx_guid = "11112222333344445555666677778888"',
+      'yaml_prefab = (',
+      '  "%YAML 1.1\\n%TAG !u! tag:unity3d.com,2011:\\n"',
+      '  "--- !u!4 &4001\\nTransform:\\n  m_GameObject: {fileID: 1001}\\n  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}\\n  m_LocalPosition: {x: 0, y: 0, z: 0}\\n  m_LocalScale: {x: 1, y: 1, z: 1}\\n  m_Father: {fileID: 0}\\n"',
+      '  "--- !u!65 &6501\\nBoxCollider:\\n  m_GameObject: {fileID: 1001}\\n  m_IsTrigger: 0\\n  m_Size: {x: 4.0, y: 3.0, z: 0.5}\\n  m_Center: {x: 0, y: 1.5, z: 0}\\n"',
+      '  "--- !u!64 &6401\\nMeshCollider:\\n  m_GameObject: {fileID: 1001}\\n  m_Convex: 1\\n  m_Mesh: {fileID: 4300000, guid: " + fbx_guid + ", type: 3}\\n"',
+      '  "--- !u!33 &3301\\nMeshFilter:\\n  m_GameObject: {fileID: 1001}\\n  m_Mesh: {fileID: 4300000, guid: " + fbx_guid + ", type: 3}\\n"',
+      ').encode("utf-8")',
+      'with tarfile.open(apoc_pkg, "w:gz") as tf:',
+      '    for guid, pn, data in [',
+      '        (fbx_guid, "Assets/PolygonApocalypse/Models/SM_Bld_Wall_Test_01.fbx", b"FBX"),',
+      '        ("aaaa0000111122223333444455556666", "Assets/PolygonApocalypse/Prefabs/SM_Bld_Wall_Test_01.prefab", yaml_prefab),',
+      '    ]:',
+      '        for name, buf in [(f"{guid}/pathname", pn.encode()), (f"{guid}/asset", data)]:',
+      '            ti = tarfile.TarInfo(name); ti.size = len(buf); tf.addfile(ti, io.BytesIO(buf))',
+      'with tarfile.open(dung_pkg, "w:gz") as tf:',
+      '    for guid, pn, data in [',
+      '        ("bbbb0000111122223333444455556666", "Assets/PolygonDungeons/Models/SM_Env_Wall_Archway_01.fbx", b"FBX"),',
+      '        ("cccc0000111122223333444455556666", "Assets/PolygonDungeons/Prefabs/SM_Env_Wall_Archway_01.prefab", b"\\x00\\x00\\x00UNITY_BIN_5.0"),',
+      '    ]:',
+      '        for name, buf in [(f"{guid}/pathname", pn.encode()), (f"{guid}/asset", data)]:',
+      '            ti = tarfile.TarInfo(name); ti.size = len(buf); tf.addfile(ti, io.BytesIO(buf))',
+      'def write_box_glb(out_path, w, h, d, tx=0.0):',
+      '    pts = [(-w/2,0,-d/2),(w/2,0,-d/2),(w/2,h,-d/2),(-w/2,h,-d/2),(-w/2,0,d/2),(w/2,0,d/2),(w/2,h,d/2),(-w/2,h,d/2)]',
+      '    idx = [0,1,2, 0,2,3, 4,5,6, 4,6,7]',
+      '    pbin = b"".join(struct.pack("<fff", *p) for p in pts)',
+      '    ibin = b"".join(struct.pack("<H", i) for i in idx)',
+      '    bin_chunk = pbin + ibin',
+      '    bin_chunk += b"\\x00" * ((4 - len(bin_chunk) % 4) % 4)',
+      '    gltf = {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Root","translation":[tx,0,0],"mesh":0}],',
+      '            "materials":[{"name":"Mat0"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0}]}],',
+      '            "buffers":[{"byteLength":len(bin_chunk)}],',
+      '            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":len(pbin)},{"buffer":0,"byteOffset":len(pbin),"byteLength":len(ibin)}],',
+      '            "accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-w/2,0,-d/2],"max":[w/2,h,d/2]},',
+      '                         {"bufferView":1,"componentType":5123,"count":12,"type":"SCALAR"}]}',
+      '    jbytes = json.dumps(gltf, separators=(",",":")).encode("utf-8")',
+      '    jbytes += b" " * ((4 - len(jbytes) % 4) % 4)',
+      '    total = 12 + 8 + len(jbytes) + 8 + len(bin_chunk)',
+      '    with open(out_path, "wb") as f:',
+      '        f.write(struct.pack("<III", 0x46546C67, 2, total))',
+      '        f.write(struct.pack("<II", len(jbytes), 0x4E4F534A) + jbytes)',
+      '        f.write(struct.pack("<II", len(bin_chunk), 0x004E4942) + bin_chunk)',
+      'write_box_glb(apoc_glb, 4.0, 3.0, 0.5, tx=0.25)',
+      'write_box_glb(dung_glb, 5.0, 4.0, 1.0, tx=0.0)',
+    ].join('\n');
+
+    const apocGlb = path.join(apocDir, 'SM_Bld_Wall_Test_01.glb');
+    const dungGlb = path.join(dungDir, 'SM_Env_Wall_Archway_01.glb');
+    execFileSync('python', ['-c', fixtureBuilder, apocPkg, dungPkg, apocGlb, dungGlb], { stdio: 'pipe' });
+
+    execFileSync(
+      'python',
+      [
+        boundsExtractorScriptPath,
+        '--package-map', `apocalypse=${apocPkg}`,
+        '--package-map', `dungeons=${dungPkg}`,
+        '--glb-root', glbRoot,
+        '--shared-root', sharedRoot,
+        '--output', outJson,
+      ],
+      { encoding: 'utf8' }
+    );
+
+    const rawText = readFileSync(outJson, 'utf8');
+    assert.equal(/[A-Za-z]:[\\/]/.test(rawText), false, '输出 JSON 禁止包含任何绝对盘符');
+    const parsed = JSON.parse(rawText);
+    assert.equal(parsed.assetCount, 2);
+    assert.deepEqual(parsed.packs, ['apocalypse', 'dungeons']);
+
+    const wall = parsed.assets.find((item) => item.name === 'SM_Bld_Wall_Test_01');
+    assert.ok(wall);
+    assert.equal(wall.prefabFormat, 'unity-yaml');
+    assert.equal(wall.category, 'wall');
+    assert.equal(wall.snapGrid, 4);
+    assert.deepEqual(wall.size, [4, 3, 0.5]);
+    assert.deepEqual(wall.min, [-1.75, 0, -0.25]);
+    assert.deepEqual(wall.max, [2.25, 3, 0.25]);
+    assert.equal(wall.minY, 0);
+    assert.equal(wall.triangleCount, 4);
+    assert.equal(wall.materialCount, 1);
+    assert.equal(wall.unityBoxColliders.length, 1);
+    assert.deepEqual(wall.unityBoxColliders[0].size, [4, 3, 0.5]);
+    assert.deepEqual(wall.unityBoxColliders[0].center, [0, 1.5, 0]);
+    assert.equal(wall.unityMeshColliders.length, 1);
+    assert.equal(wall.unityMeshColliders[0].convex, true);
+    assert.equal(wall.unityTransforms.length, 1);
+    assert.equal(wall.fbxRefs[0].assetPath, 'Assets/PolygonApocalypse/Models/SM_Bld_Wall_Test_01.fbx');
+
+    const arch = parsed.assets.find((item) => item.name === 'SM_Env_Wall_Archway_01');
+    assert.ok(arch);
+    assert.equal(arch.prefabFormat, 'unity-binary');
+    assert.equal(arch.category, 'underground');
+    assert.equal(arch.snapGrid, 5);
+    assert.deepEqual(arch.size, [5, 4, 1]);
+    assert.equal(arch.fbxRefs[0].assetPath, 'Assets/PolygonDungeons/Models/SM_Env_Wall_Archway_01.fbx');
   } finally {
     rmSync(temporaryRoot, { recursive: true, force: true });
   }
