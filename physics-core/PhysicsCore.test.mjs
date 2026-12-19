@@ -368,3 +368,30 @@ test('PhysicsCore-6: XPBD 五大约束闭环（断裂自愈粘结 + Shape-Matchi
   shiftForceFieldDescriptor(expPos, -100, 0, 100);
   assert.deepEqual(expPos.position, [-100, 0, 100]);
 });
+
+test('PhysicsCore-7: createAabbShape 兼容 [x,y,z] 数组与 {x,y,z} 对象，非法/非有限入参显式抛错防静默归零', () => {
+  const fromArrays = createAabbShape([-2, 0.5, -3], [4, 5.5, 6]);
+  assert.deepEqual(fromArrays, {
+    type: SHAPE_TYPES.AABB,
+    min: { x: -2, y: 0.5, z: -3 },
+    max: { x: 4, y: 5.5, z: 6 },
+  });
+
+  const reversed = createAabbShape([5, 4, 3], [1, 2, 0]);
+  assert.deepEqual(reversed.min, { x: 1, y: 2, z: 0 });
+  assert.deepEqual(reversed.max, { x: 5, y: 4, z: 3 });
+
+  const mixed = createAabbShape(new Float32Array([-1.5, 0, -2.5]), { x: 1.5, y: 3, z: 2.5 });
+  assert.deepEqual(mixed.min, { x: -1.5, y: 0, z: -2.5 });
+  assert.deepEqual(mixed.max, { x: 1.5, y: 3, z: 2.5 });
+
+  assert.throws(() => createAabbShape(null, [1, 1, 1]), TypeError);
+  assert.throws(() => createAabbShape([0, 0, 0], undefined), TypeError);
+  assert.throws(() => createAabbShape([1, 2], [3, 4, 5]), TypeError);
+  assert.throws(() => createAabbShape({}, { x: 1, y: 1, z: 1 }), TypeError);
+  assert.throws(() => createAabbShape({ x: null, y: 0, z: 0 }, { x: 1, y: 1, z: 1 }), TypeError);
+  assert.throws(() => createAabbShape({ x: '1', y: 0, z: 0 }, { x: 2, y: 2, z: 2 }), TypeError);
+  assert.throws(() => createAabbShape([NaN, 0, 0], [1, 1, 1]), RangeError);
+  assert.throws(() => createAabbShape([0, 0, 0], { x: 1, y: Infinity, z: 1 }), RangeError);
+  assert.throws(() => createAabbShape([0, -Infinity, 0], [1, 1, 1]), RangeError);
+});

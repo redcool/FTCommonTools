@@ -25,13 +25,21 @@ function round4(value) {
 
 function buildSyntyBoundaryLookup(syntyBoundaries) {
   const map = new Map();
-  const list = Array.isArray(syntyBoundaries)
-    ? syntyBoundaries
-    : (Array.isArray(syntyBoundaries?.assets) ? syntyBoundaries.assets : []);
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
+  const addEntry = (item, keyHint) => {
+    if (!item || typeof item !== 'object') return;
+    if (keyHint) map.set(String(keyHint).toLowerCase(), item);
     if (item.id) map.set(String(item.id).toLowerCase(), item);
     if (item.name) map.set(String(item.name).toLowerCase(), item);
+  };
+  const source = syntyBoundaries instanceof Map || Array.isArray(syntyBoundaries)
+    ? syntyBoundaries
+    : (syntyBoundaries?.assets ?? syntyBoundaries);
+  if (source instanceof Map) {
+    for (const [key, item] of source.entries()) addEntry(item, key);
+  } else if (Array.isArray(source)) {
+    for (const item of source) addEntry(item, null);
+  } else if (source && typeof source === 'object') {
+    for (const [key, item] of Object.entries(source)) addEntry(item, key);
   }
   return map;
 }
@@ -251,11 +259,13 @@ export function compileSceneGridIR(ir, options = {}) {
       const visualAabb = bound
         ? computeRotatedWorldAabb(bound.min, bound.max, worldPos, yawDeg, scale)
         : computeRotatedWorldAabb([-halfU, 0, -halfU], [halfU, wallHeight, halfU], worldPos, yawDeg, scale);
-      const wbSize = Array.isArray(snap.whiteboxSize) ? snap.whiteboxSize : visualAabb.size;
-      const whiteboxAabb = computeRotatedWorldAabb(
-        [-wbSize[0] * 0.5, 0, -wbSize[2] * 0.5], [wbSize[0] * 0.5, wbSize[1], wbSize[2] * 0.5],
-        [round4(snap.position[0]), round4(floorTargetY), round4(snap.position[2])], yawDeg
-      );
+      const whiteboxAabb = Array.isArray(snap.whiteboxSize)
+        ? computeRotatedWorldAabb(
+            [-snap.whiteboxSize[0] * 0.5, 0, -snap.whiteboxSize[2] * 0.5],
+            [snap.whiteboxSize[0] * 0.5, snap.whiteboxSize[1], snap.whiteboxSize[2] * 0.5],
+            [round4(snap.position[0]), round4(floorTargetY), round4(snap.position[2])], yawDeg
+          )
+        : visualAabb;
       const inst = {
         id: snap.id, regionId, layerId: region.layerId, assetId: snap.assetId,
         pack: bound?.pack || 'custom', category: bound?.category || snap.category || 'building',

@@ -297,3 +297,44 @@ test('4. 真实 SharedAssets/synty-boundaries.json 零耦合实盘直连验证�
   assert.equal(house.visualAabb.min[1], 0, '消费真实 synty-boundaries.json 时底面精确贴地 0.000m');
   assert.ok(computeRotatedWorldAabb([-1, 0, -2], [1, 3, 2], [0, 0, 0], 90).size[0] === 4);
 });
+
+test('5. 实战防雷回归：syntyBoundaries 字典/Map 兼容 + 缺省 whiteboxSize 45°/90° 禁二次旋转误扩', () => {
+  const ir = createSceneGridIRTemplate({ sceneId: 'regression_dict_and_yaw', unitMeters: 2.5 });
+  ir.L0_Macro.layers = [{ layerId: 'surface', yMeters: 0, cells: [[0, 0, 'spawn'], [1, 0, 'road']] }];
+  ir.L0_Macro.anchors = [{ id: 'sp', type: 'spawn', layerId: 'surface', gx: 0, gz: 0 }];
+  ir.L1_Region.regions = {
+    wall_zone: {
+      layerId: 'surface',
+      syntySnaps: [
+        { id: 'wall_45', assetId: 'apocalypse/SM_Env_Wall_45', position: [0, 0, 0], yawDeg: 45 },
+        { id: 'wall_90', assetId: 'SM_Env_Wall_45', position: [10, 0, 0], yawDeg: 90 },
+      ],
+    },
+  };
+  const wallBound = {
+    name: 'SM_Env_Wall_45', pack: 'apocalypse', category: 'wall',
+    glbPath: 'glb/synty-modular-kit/apocalypse/SM_Env_Wall_45.glb',
+    min: [-3.0, -0.2, -0.25], max: [3.0, 3.0, 0.25], size: [6.0, 3.2, 0.5], minY: -0.2,
+  };
+  const dictBounds = { assets: { 'apocalypse/SM_Env_Wall_45': wallBound } };
+  const mapBounds = new Map([['apocalypse/SM_Env_Wall_45', wallBound]]);
+  const arrayBounds = [{ ...wallBound, id: 'apocalypse/SM_Env_Wall_45' }];
+
+  for (const boundsInput of [dictBounds, mapBounds, arrayBounds]) {
+    const compiled = compileSceneGridIR(ir, { syntyBoundaries: boundsInput, cameraPaddingMeters: 0.25 });
+    const inst45 = compiled.renderManifest.moduleInstances.find((m) => m.id === 'wall_45');
+    const col45 = compiled.physicsAndCameraColliders.solidColliders.find((c) => c.id === 'col_wall_45');
+    const cam45 = compiled.physicsAndCameraColliders.cameraAntiClipShells.find((s) => s.sourceId === 'wall_45');
+    assert.ok(inst45 && inst45.glbPath.endsWith('SM_Env_Wall_45.glb'), '应兼容字典/Map/数组边界查找');
+    assert.equal(inst45.position[1], 0.2, '字典边界 minY=-0.2 应正确贴地补偿');
+    // 45° 旋转墙体（6.0x0.5）：精确外接宽深 = (6 + 0.5) * cos(45°) ≈ 4.5962m，绝不可二次旋转误扩为 6.50m
+    assert.ok(Math.abs(inst45.visualAabb.size[0] - 4.5962) < 1e-3);
+    assert.deepEqual(col45.size, inst45.visualAabb.size, '缺省 whiteboxSize 实模碰撞体不得二次施加 yawDeg');
+    assert.ok(Math.abs(cam45.size[0] - (inst45.visualAabb.size[0] + 0.5)) < 1e-3, '45° 相机防穿墙壳严禁 1.41 倍误扩');
+    assert.ok(Math.abs(cam45.size[2] - (inst45.visualAabb.size[2] + 0.5)) < 1e-3);
+
+    // 90° 旋转墙体：X/Z 互换为 0.5 x 6.0，缺省 whiteboxSize 不得二次旋转90°导致回翻为 6.0 x 0.5
+    const col90 = compiled.physicsAndCameraColliders.solidColliders.find((c) => c.id === 'col_wall_90');
+    assert.ok(Math.abs(col90.size[0] - 0.5) < 1e-3 && Math.abs(col90.size[2] - 6.0) < 1e-3);
+  }
+});

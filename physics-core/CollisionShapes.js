@@ -21,11 +21,7 @@ function clamp(value, minValue, maxValue) {
 }
 
 export function vec3(x = 0, y = 0, z = 0) {
-  return {
-    x: sanitizeFinite(x, 0),
-    y: sanitizeFinite(y, 0),
-    z: sanitizeFinite(z, 0),
-  };
+  return { x: sanitizeFinite(x, 0), y: sanitizeFinite(y, 0), z: sanitizeFinite(z, 0) };
 }
 
 export function dot3(a, b) {
@@ -45,11 +41,7 @@ export function scale3(v, s) {
 }
 
 export function cross3(a, b) {
-  return {
-    x: a.y * b.z - a.z * b.y,
-    y: a.z * b.x - a.x * b.z,
-    z: a.x * b.y - a.y * b.x,
-  };
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
 }
 
 export function length3(v) {
@@ -58,9 +50,7 @@ export function length3(v) {
 
 export function normalize3(v, fallback = { x: 0, y: 1, z: 0 }) {
   const len = Math.hypot(v.x, v.y, v.z);
-  if (len <= EPSILON) {
-    return { x: fallback.x, y: fallback.y, z: fallback.z };
-  }
+  if (len <= EPSILON) return { x: fallback.x, y: fallback.y, z: fallback.z };
   const inv = 1 / len;
   return { x: v.x * inv, y: v.y * inv, z: v.z * inv };
 }
@@ -69,24 +59,32 @@ export function normalize3(v, fallback = { x: 0, y: 1, z: 0 }) {
 // 形体构造器与世界包围盒
 // =============================================================================
 
+function readStrictVec3(point, label) {
+  const isArr = Array.isArray(point) || (ArrayBuffer.isView(point) && !(point instanceof DataView));
+  if (!point || typeof point !== 'object' || (isArr && point.length < 3)) {
+    throw new TypeError(`createAabbShape: ${label} must be {x,y,z} or [x,y,z]`);
+  }
+  const x = isArr ? point[0] : point.x, y = isArr ? point[1] : point.y, z = isArr ? point[2] : point.z;
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') {
+    throw new TypeError(`createAabbShape: ${label} coordinates must be numbers`);
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new RangeError(`createAabbShape: ${label} coordinates must be finite`);
+  }
+  return { x, y, z };
+}
+
 export function createAabbShape(minPos, maxPos) {
-  const minX = Math.min(sanitizeFinite(minPos?.x, 0), sanitizeFinite(maxPos?.x, 0));
-  const minY = Math.min(sanitizeFinite(minPos?.y, 0), sanitizeFinite(maxPos?.y, 0));
-  const minZ = Math.min(sanitizeFinite(minPos?.z, 0), sanitizeFinite(maxPos?.z, 0));
-  const maxX = Math.max(sanitizeFinite(minPos?.x, 0), sanitizeFinite(maxPos?.x, 0));
-  const maxY = Math.max(sanitizeFinite(minPos?.y, 0), sanitizeFinite(maxPos?.y, 0));
-  const maxZ = Math.max(sanitizeFinite(minPos?.z, 0), sanitizeFinite(maxPos?.z, 0));
+  const a = readStrictVec3(minPos, 'minPos'), b = readStrictVec3(maxPos, 'maxPos');
   return {
     type: SHAPE_TYPES.AABB,
-    min: { x: minX, y: minY, z: minZ },
-    max: { x: maxX, y: maxY, z: maxZ },
+    min: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), z: Math.min(a.z, b.z) },
+    max: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y), z: Math.max(a.z, b.z) },
   };
 }
 
 export function createAabbFromCenterHalfExtents(center, halfExtents) {
-  const cx = sanitizeFinite(center?.x, 0);
-  const cy = sanitizeFinite(center?.y, 0);
-  const cz = sanitizeFinite(center?.z, 0);
+  const cx = sanitizeFinite(center?.x, 0), cy = sanitizeFinite(center?.y, 0), cz = sanitizeFinite(center?.z, 0);
   const hx = Math.max(EPSILON, Math.abs(sanitizeFinite(halfExtents?.x, 0.5)));
   const hy = Math.max(EPSILON, Math.abs(sanitizeFinite(halfExtents?.y, 0.5)));
   const hz = Math.max(EPSILON, Math.abs(sanitizeFinite(halfExtents?.z, 0.5)));
