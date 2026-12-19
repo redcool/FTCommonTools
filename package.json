@@ -13,6 +13,7 @@
     "./physics-core": "./physics-core/index.js",
     "./scene-graph": "./scene-graph/index.js",
     "./scene-grid-ir": "./scene-grid-ir/index.js",
+    "./arena-hazard-director": "./arena-hazard-director/index.js",
     "./compute-shader": "./compute-shader/index.js",
     "./worker-job-system": "./worker-job-system/index.js",
     "./data-memory": "./data-memory/index.js",

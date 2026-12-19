@@ -26,6 +26,8 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'scene-grid-ir/SceneGridSchemaAndValidator.js': 340,
   'scene-grid-ir/SdfMarchingCubesAndSquares.js': 360,
   'scene-grid-ir/SceneGridFourWayCompiler.js': 360,
+  'arena-hazard-director/HazardCatalogAndPresets.js': 340,
+  'arena-hazard-director/WastelandHazardDirector.js': 360,
   'static-dev-server/EditorSyncRouter.js': 240,
 });
 
@@ -134,6 +136,10 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
   {
     file: 'scene-grid-ir/SdfMarchingCubesAndSquares.js',
     forbiddenImports: ['SceneGridFourWayCompiler.js', 'SceneGridSchemaAndValidator.js'],
+  },
+  {
+    file: 'arena-hazard-director/HazardCatalogAndPresets.js',
+    forbiddenImports: ['WastelandHazardDirector.js'],
   },
 ]);
 

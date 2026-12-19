@@ -123,6 +123,20 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'compileSceneGridIR',
     ],
   },
+  // 决策 #96 中台通用敌我双伤场景事件导演器统一门面
+  {
+    moduleName: 'arena-hazard-director',
+    requiredExports: [
+      'HAZARD_IDS',
+      'HAZARD_PHASE',
+      'WASTELAND_HAZARD_CATALOG',
+      'getHazardDefinition',
+      'listScheduledHazardIds',
+      'resolveFactionHazardModifier',
+      'validateHazardCatalog',
+      'createWastelandHazardDirector',
+    ],
+  },
 ]);
 
 /**
@@ -141,10 +155,11 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['csv-binary-table', 'BinaryTableCodec.js', 'encodeBinaryTable'],
   ['structured-logger', 'StructuredLogger.js', 'StructuredLogger'],
   ['scene-grid-ir', 'SceneGridFourWayCompiler.js', 'compileSceneGridIR'],
+  ['arena-hazard-director', 'WastelandHazardDirector.js', 'createWastelandHazardDirector'],
 ]);
 
-test('1. 全部 20 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 20);
+test('1. 全部 21 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 21);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -176,14 +191,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 28 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 29 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 28, `预期 28 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 29, `预期 29 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -255,6 +270,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
       'csv-binary-table',
       'structured-logger',
       'scene-grid-ir',
+      'arena-hazard-director',
     ];
 
     for (const moduleName of expectedSyncedFacades) {
