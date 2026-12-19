@@ -110,6 +110,19 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
     moduleName: 'worker-job-system',
     requiredExports: ['createWorkerJobSystem', 'createZeroCopyJobChannel', 'createXpbdZeroCopyChannel', 'handleWorkerJobMessage'],
   },
+  // 决策 #96 战线 3 新增多尺度迭代网格场景 IR 与单 JSON 四路编译器统一门面
+  {
+    moduleName: 'scene-grid-ir',
+    requiredExports: [
+      'SCENE_GRID_IR_SCHEMA_VERSION',
+      'createSceneGridIRTemplate',
+      'validateSceneGridIR',
+      'validateL0Connectivity',
+      'extractMarchingSquaresContours',
+      'extractSparseSdfSurfaceMesh',
+      'compileSceneGridIR',
+    ],
+  },
 ]);
 
 /**
@@ -127,10 +140,11 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['floating-joystick', 'JoystickMath.js', 'resolveJoystickVector'],
   ['csv-binary-table', 'BinaryTableCodec.js', 'encodeBinaryTable'],
   ['structured-logger', 'StructuredLogger.js', 'StructuredLogger'],
+  ['scene-grid-ir', 'SceneGridFourWayCompiler.js', 'compileSceneGridIR'],
 ]);
 
-test('1. 全部 19 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 19);
+test('1. 全部 20 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 20);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -162,14 +176,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 24 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 28 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 27, `预期 27 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 28, `预期 28 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -240,6 +254,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
       'floating-joystick',
       'csv-binary-table',
       'structured-logger',
+      'scene-grid-ir',
     ];
 
     for (const moduleName of expectedSyncedFacades) {

@@ -12,6 +12,7 @@
     "./core-math": "./core-math/index.js",
     "./physics-core": "./physics-core/index.js",
     "./scene-graph": "./scene-graph/index.js",
+    "./scene-grid-ir": "./scene-grid-ir/index.js",
     "./compute-shader": "./compute-shader/index.js",
     "./worker-job-system": "./worker-job-system/index.js",
     "./data-memory": "./data-memory/index.js",

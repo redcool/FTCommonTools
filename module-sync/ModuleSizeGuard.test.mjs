@@ -23,6 +23,9 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'sync-ft-engine/SyncFtEngineCore.js': 550,
   'scene-graph/DenseSoAStore.js': 260,
   'scene-graph/TransformSoAStore.js': 340,
+  'scene-grid-ir/SceneGridSchemaAndValidator.js': 340,
+  'scene-grid-ir/SdfMarchingCubesAndSquares.js': 360,
+  'scene-grid-ir/SceneGridFourWayCompiler.js': 360,
   'static-dev-server/EditorSyncRouter.js': 240,
 });
 
@@ -123,6 +126,14 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
   {
     file: 'static-dev-server/EditorSyncRouter.js',
     forbiddenImports: ['StaticDevServer.js', 'VirtualMountAndImportMap.js'],
+  },
+  {
+    file: 'scene-grid-ir/SceneGridSchemaAndValidator.js',
+    forbiddenImports: ['SceneGridFourWayCompiler.js', 'SdfMarchingCubesAndSquares.js'],
+  },
+  {
+    file: 'scene-grid-ir/SdfMarchingCubesAndSquares.js',
+    forbiddenImports: ['SceneGridFourWayCompiler.js', 'SceneGridSchemaAndValidator.js'],
   },
 ]);
 
