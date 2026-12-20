@@ -28,6 +28,11 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'scene-grid-ir/SceneGridFourWayCompiler.js': 360,
   'arena-hazard-director/HazardCatalogAndPresets.js': 340,
   'arena-hazard-director/WastelandHazardDirector.js': 360,
+  'asset-vault-mcp/GlbQuickAuditor.js': 360,
+  'asset-vault-mcp/AssetVaultManifestHelpers.js': 360,
+  'asset-vault-mcp/AssetVaultIndexer.js': 360,
+  'asset-vault-mcp/AssetVaultQueryEngine.js': 360,
+  'asset-vault-mcp/AssetVaultMcpServer.js': 360,
   'static-dev-server/EditorSyncRouter.js': 240,
 });
 
@@ -140,6 +145,22 @@ const EXTRACTED_CORE_SUBUNITS = Object.freeze([
   {
     file: 'arena-hazard-director/HazardCatalogAndPresets.js',
     forbiddenImports: ['WastelandHazardDirector.js'],
+  },
+  {
+    file: 'asset-vault-mcp/GlbQuickAuditor.js',
+    forbiddenImports: ['AssetVaultManifestHelpers.js', 'AssetVaultIndexer.js', 'AssetVaultQueryEngine.js', 'AssetVaultMcpServer.js'],
+  },
+  {
+    file: 'asset-vault-mcp/AssetVaultManifestHelpers.js',
+    forbiddenImports: ['AssetVaultIndexer.js', 'AssetVaultQueryEngine.js', 'AssetVaultMcpServer.js'],
+  },
+  {
+    file: 'asset-vault-mcp/AssetVaultIndexer.js',
+    forbiddenImports: ['AssetVaultQueryEngine.js', 'AssetVaultMcpServer.js'],
+  },
+  {
+    file: 'asset-vault-mcp/AssetVaultQueryEngine.js',
+    forbiddenImports: ['AssetVaultMcpServer.js'],
   },
 ]);
 

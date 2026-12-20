@@ -35,6 +35,7 @@
     "./sync-ft-engine": "./sync-ft-engine/index.js",
     "./ktx2-pipeline": "./ktx2-pipeline/index.js",
     "./hlod-bake-pipeline": "./hlod-bake-pipeline/index.js",
+    "./asset-vault-mcp": "./asset-vault-mcp/index.js",
     "./*": "./*"
   }
 }

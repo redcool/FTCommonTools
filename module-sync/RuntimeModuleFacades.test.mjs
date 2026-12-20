@@ -137,6 +137,26 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'createWastelandHazardDirector',
     ],
   },
+  // 决策 #109 仓外 SharedAssets 零依赖标准 stdio AssetVault MCP Server 统一门面
+  {
+    moduleName: 'asset-vault-mcp',
+    requiredExports: [
+      'ASSET_VAULT_TOOLS',
+      'MCP_PROTOCOL_VERSION',
+      'resolveSharedAssetsRoot',
+      'resolveSafeVaultPath',
+      'parseGlbHeaderAndMetrics',
+      'auditGlbFile',
+      'createAssetVaultIndex',
+      'queryVaultStats',
+      'queryVaultPacks',
+      'querySearchAssets',
+      'queryAssetBounds',
+      'queryUiSprites',
+      'queryPreviews',
+      'createAssetVaultMcpServer',
+    ],
+  },
 ]);
 
 /**
@@ -156,10 +176,12 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['structured-logger', 'StructuredLogger.js', 'StructuredLogger'],
   ['scene-grid-ir', 'SceneGridFourWayCompiler.js', 'compileSceneGridIR'],
   ['arena-hazard-director', 'WastelandHazardDirector.js', 'createWastelandHazardDirector'],
+  ['asset-vault-mcp', 'AssetVaultMcpServer.js', 'createAssetVaultMcpServer'],
+  ['asset-vault-mcp', 'GlbQuickAuditor.js', 'auditGlbFile'],
 ]);
 
-test('1. 全部 21 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 21);
+test('1. 全部 22 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 22);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -191,14 +213,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 29 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 30 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 29, `预期 29 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 30, `预期 30 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -283,6 +305,11 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
       result.syncedModules.includes('cross-platform-shell'),
       false,
       '离线/跨端构建壳 cross-platform-shell 必须继续由 OFFLINE_ONLY_MODULE_NAMES 隔离'
+    );
+    assert.equal(
+      result.syncedModules.includes('asset-vault-mcp'),
+      false,
+      '离线资产库服务 asset-vault-mcp 必须继续由 OFFLINE_ONLY_MODULE_NAMES 隔离'
     );
   } finally {
     await rm(tempProjectRoot, { recursive: true, force: true });

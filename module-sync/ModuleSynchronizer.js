@@ -20,6 +20,7 @@ export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'ktx2-pipeline',
   'hlod-bake-pipeline',
   'qa-automation-toolkit',
+  'asset-vault-mcp',
   'cross-platform-shell',
   'sync-ft-engine',
   'module-sync',
