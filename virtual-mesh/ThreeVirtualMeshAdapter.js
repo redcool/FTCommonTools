@@ -13,7 +13,8 @@ import { createFtNanitePageArena } from './VirtualMeshPageArena.js';
 export function createThreeFtNaniteRenderer({
   THREE,
   scene,
-  ftvgBuffer,
+  ftvmBuffer = null,
+  ftvgBuffer = null,
   assetUrl = null,
   material,
   maxInstances = 100000,
@@ -21,13 +22,14 @@ export function createThreeFtNaniteRenderer({
   errorThresholdPx = 1.5,
   vramBudgetBytes = 16 * 1024 * 1024,
   fetchImpl = null,
-  name = 'FT_NaniteVirtualMesh',
+  name = 'FT_VirtualMesh',
 } = {}) {
-  if (!THREE || !scene || !ftvgBuffer || !material) {
-    throw new Error('createThreeFtNaniteRenderer requires THREE, scene, ftvgBuffer, material');
+  const rawBuffer = ftvmBuffer || ftvgBuffer;
+  if (!THREE || !scene || !rawBuffer || !material) {
+    throw new Error('createThreeVirtualMeshRenderer requires THREE, scene, ftvmBuffer, material');
   }
 
-  const parsed = parseFtvgHeaderAndTables(ftvgBuffer);
+  const parsed = parseFtvgHeaderAndTables(rawBuffer);
   const { header, pageTable, clusterMetaF32, clusterMetaU32 } = parsed;
 
   const group = new THREE.Group();
@@ -49,7 +51,7 @@ export function createThreeFtNaniteRenderer({
     clusterMetaU32,
     vramBudgetBytes,
     assetUrl,
-    inlineBuffer: parsed.hasInlinePages ? ftvgBuffer : null,
+    inlineBuffer: parsed.hasInlinePages ? rawBuffer : null,
     fetchImpl,
   });
 
@@ -137,8 +139,16 @@ export function createThreeFtNaniteRenderer({
     selector.resetInstances();
     for (let i = 0; i < list.length; i += 1) {
       const it = list[i];
-      selector.setInstanceTrs(i, Number(it.x) || 0, Number(it.y) || 0, Number(it.z) || 0, Number(it.scale) || 1);
+      if (it.matrix16 && it.matrix16.length >= 16) {
+        selector.setInstanceMatrix16(i, it.matrix16);
+      } else {
+        selector.setInstanceTrs(i, Number(it.x) || 0, Number(it.y) || 0, Number(it.z) || 0, Number(it.scale) || 1, Number(it.rotY) || 0);
+      }
     }
+  }
+
+  function applyOriginShift(dx, dy, dz) {
+    if (!disposed) selector.applyOriginShift(dx, dy, dz);
   }
 
   function setVisible(v) { group.visible = Boolean(v); }
@@ -243,6 +253,7 @@ export function createThreeFtNaniteRenderer({
     selector,
     arena,
     syncInstances,
+    applyOriginShift,
     setVisible,
     setErrorThresholdPx,
     update,

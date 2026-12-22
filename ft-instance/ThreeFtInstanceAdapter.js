@@ -45,6 +45,7 @@ export function createThreeFtInstanceRenderer({
     mesh.name = `${name}_LOD${l}`;
     mesh.frustumCulled = false;
     mesh.count = 0;
+    mesh.userData = { ftLodTier: l };
     group.add(mesh);
     meshes.push(mesh);
   }
@@ -83,6 +84,10 @@ export function createThreeFtInstanceRenderer({
     group.visible = Boolean(v);
   }
 
+  function applyOriginShift(dx, dy, dz) {
+    if (!disposed) kernel.applyOriginShift(dx, dy, dz);
+  }
+
   function setMaterials(nextMaterials) {
     if (!Array.isArray(nextMaterials) || nextMaterials.length === 0) return;
     for (let l = 0; l < meshes.length; l += 1) {
@@ -110,6 +115,7 @@ export function createThreeFtInstanceRenderer({
     update,
     setVisible,
     setMaterials,
+    applyOriginShift,
     getLastStats: () => lastCull,
     dispose,
   };

@@ -116,19 +116,46 @@ export function createFtNaniteDagSelector({
     clusterCounts[clusterId] = n + 1;
   }
 
-  function setInstanceTrs(index, tx, ty, tz, scale = 1) {
+  function setInstanceTrs(index, tx, ty, tz, scale = 1, rotY = 0) {
     const i = Math.trunc(index);
     if (i < 0 || i >= capacity) return false;
     const s = Math.max(1e-4, Number(scale) || 1);
+    const ry = Number(rotY) || 0;
+    const c = ry === 0 ? 1 : Math.cos(ry);
+    const sn = ry === 0 ? 0 : Math.sin(ry);
     const o = i * 16;
-    matrices[o] = s; matrices[o + 1] = 0; matrices[o + 2] = 0; matrices[o + 3] = 0;
+    matrices[o] = c * s; matrices[o + 1] = 0; matrices[o + 2] = -sn * s; matrices[o + 3] = 0;
     matrices[o + 4] = 0; matrices[o + 5] = s; matrices[o + 6] = 0; matrices[o + 7] = 0;
-    matrices[o + 8] = 0; matrices[o + 9] = 0; matrices[o + 10] = s; matrices[o + 11] = 0;
+    matrices[o + 8] = sn * s; matrices[o + 9] = 0; matrices[o + 10] = c * s; matrices[o + 11] = 0;
     matrices[o + 12] = tx; matrices[o + 13] = ty; matrices[o + 14] = tz; matrices[o + 15] = 1;
     posX[i] = tx; posY[i] = ty; posZ[i] = tz; scales[i] = s;
     activeFlags[i] = 1;
     if (i + 1 > instanceCount) instanceCount = i + 1;
     return true;
+  }
+
+  function setInstanceMatrix16(index, mat16) {
+    const i = Math.trunc(index);
+    if (i < 0 || i >= capacity || !mat16 || mat16.length < 16) return false;
+    const o = i * 16;
+    for (let k = 0; k < 16; k += 1) matrices[o + k] = mat16[k];
+    const sx = Math.hypot(mat16[0], mat16[1], mat16[2]);
+    const sy = Math.hypot(mat16[4], mat16[5], mat16[6]);
+    const sz = Math.hypot(mat16[8], mat16[9], mat16[10]);
+    posX[i] = mat16[12]; posY[i] = mat16[13]; posZ[i] = mat16[14];
+    scales[i] = Math.max(sx, sy, sz, 1e-4);
+    activeFlags[i] = 1;
+    if (i + 1 > instanceCount) instanceCount = i + 1;
+    return true;
+  }
+
+  function applyOriginShift(dx, dy, dz) {
+    const sx = Number(dx) || 0, sy = Number(dy) || 0, sz = Number(dz) || 0;
+    for (let i = 0; i < instanceCount; i += 1) {
+      posX[i] += sx; posY[i] += sy; posZ[i] += sz;
+      const o = i * 16;
+      matrices[o + 12] += sx; matrices[o + 13] += sy; matrices[o + 14] += sz;
+    }
   }
 
   function resetInstances() {
@@ -277,6 +304,8 @@ export function createFtNaniteDagSelector({
     clusterInstanceSlots,
     lodBuckets,
     setInstanceTrs,
+    setInstanceMatrix16,
+    applyOriginShift,
     resetInstances,
     selectVisibleClusters,
     get instanceCount() { return instanceCount; },

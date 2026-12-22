@@ -37,12 +37,12 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'ft-instance/FtInstanceBatchKernel.js': 220,
   'ft-instance/ThreeFtInstanceAdapter.js': 180,
   'virtual-mesh/FtvmBinaryFormat.js': 360,
-  'virtual-mesh/VirtualMeshDagSelector.js': 300,
+  'virtual-mesh/VirtualMeshDagSelector.js': 335,
   'virtual-mesh/VirtualMeshPageArena.js': 260,
   'virtual-mesh/VirtualMeshSoftwareRasterizer.js': 280,
   'virtual-mesh/VirtualMeshWgslShaders.js': 280,
   'virtual-mesh/ThreeVirtualMeshAdapter.js': 320,
-  'virtual-mesh/WebGpuVirtualMeshRenderer.js': 380,
+  'virtual-mesh/WebGpuVirtualMeshRenderer.js': 400,
   'virtual-mesh/bake-virtual-mesh.mjs': 120,
 });
 

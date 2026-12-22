@@ -110,6 +110,7 @@ export async function createWebGpuVirtualMeshRenderer({
   ftvmBuffers,
   instances = [],
   errorThresholdPx = 1.5,
+  onDeviceLost = null,
   navigatorObj = globalThis.navigator,
 } = {}) {
   if (!navigatorObj?.gpu || !canvas) {
@@ -118,6 +119,11 @@ export async function createWebGpuVirtualMeshRenderer({
   const adapter = await navigatorObj.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return { supported: false, reason: 'no_webgpu_adapter' };
   const device = await adapter.requestDevice();
+  let deviceLost = false;
+  device.lost?.then?.((info) => {
+    deviceLost = true;
+    onDeviceLost?.(info);
+  });
   const ctx = canvas.getContext('webgpu');
   if (!ctx) return { supported: false, reason: 'no_webgpu_canvas_context' };
 
@@ -265,7 +271,7 @@ export async function createWebGpuVirtualMeshRenderer({
   let disposed = false;
 
   function renderFrame({ vp16, camPos3, projScale, nearPlane = 0.5, width = canvas.width, height = canvas.height }) {
-    if (disposed) return;
+    if (disposed || deviceLost) return;
     ensureTargets(width, height);
     frameCounter += 1;
 
@@ -342,8 +348,20 @@ export async function createWebGpuVirtualMeshRenderer({
     device.destroy?.();
   }
 
+  function applyOriginShift(dx, dy, dz) {
+    if (disposed || deviceLost) return;
+    const sx = Number(dx) || 0, sy = Number(dy) || 0, sz = Number(dz) || 0;
+    for (let i = 0; i < instances.length; i += 1) {
+      const o = i * 8;
+      instF32[o] += sx; instF32[o + 1] += sy; instF32[o + 2] += sz;
+    }
+    device.queue.writeBuffer(instanceGpu, 0, new Uint8Array(instData));
+  }
+
   return {
     supported: true,
+    get isDeviceLost() { return deviceLost; },
+    applyOriginShift,
     setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.5)); },
     setViewMode(modeName) {
       const m = String(modeName || 'lit').toLowerCase();
