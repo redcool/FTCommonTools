@@ -20,7 +20,8 @@ export function createThreeFtNaniteRenderer({
   errorThresholdPx = 1.0,
   vramBudgetBytes = 16 * 1024 * 1024,
   selectionMode = 'auto', // 'auto' | 'per_cluster' | 'per_instance'
-  perClusterInstanceLimit = 256,
+  perClusterInstanceLimit = 16,
+  perClusterMinWorldRadius = 3.5,
   fetchImpl = null,
   name = 'FT_VirtualMesh',
 } = {}) {
@@ -56,6 +57,7 @@ export function createThreeFtNaniteRenderer({
   const vpScratch = new THREE.Matrix4();
   let currentErrorThresholdPx = Math.max(0.25, Number(errorThresholdPx) || 1.0);
   let currentSelectionMode = selectionMode;
+  let maxInstanceScale = 1;
   let activeMaterial = material;
   let disposed = false;
 
@@ -124,11 +126,20 @@ export function createThreeFtNaniteRenderer({
 
   function syncInstances(list) {
     selector.resetInstances();
+    maxInstanceScale = 0;
     for (let i = 0; i < list.length; i += 1) {
       const it = list[i];
-      if (it.matrix16 && it.matrix16.length >= 16) selector.setInstanceMatrix16(i, it.matrix16);
-      else selector.setInstanceTrs(i, Number(it.x) || 0, Number(it.y) || 0, Number(it.z) || 0, Number(it.scale) || 1, Number(it.rotY) || 0);
+      if (it.matrix16 && it.matrix16.length >= 16) {
+        selector.setInstanceMatrix16(i, it.matrix16);
+        const s = Math.max(Math.hypot(it.matrix16[0], it.matrix16[1], it.matrix16[2]), Math.hypot(it.matrix16[4], it.matrix16[5], it.matrix16[6]));
+        if (s > maxInstanceScale) maxInstanceScale = s;
+      } else {
+        const s = Math.max(1e-4, Number(it.scale) || 1);
+        if (s > maxInstanceScale) maxInstanceScale = s;
+        selector.setInstanceTrs(i, Number(it.x) || 0, Number(it.y) || 0, Number(it.z) || 0, s, Number(it.rotY) || 0);
+      }
     }
+    if (maxInstanceScale <= 0) maxInstanceScale = 1;
   }
 
   function applyOriginShift(dx, dy, dz) { if (!disposed) selector.applyOriginShift(dx, dy, dz); }
@@ -153,9 +164,11 @@ export function createThreeFtNaniteRenderer({
     const viewportHeight = Number(opts.viewportHeight) || (typeof globalThis.window !== 'undefined' ? globalThis.window.innerHeight : 720) || 720;
     const fovRad = ((Number(camera.fov) || 56) * Math.PI) / 180;
     const projScale = viewportHeight / (2 * Math.tan(fovRad * 0.5));
+    const maxWorldRad = (header.rootSphere?.[3] || 1) * maxInstanceScale;
+    const autoPerCluster = (selector.instanceCount <= perClusterInstanceLimit && maxWorldRad >= perClusterMinWorldRadius) || selector.instanceCount <= 2;
     const usePerCluster = opts.perClusterMode !== undefined
       ? Boolean(opts.perClusterMode)
-      : (currentSelectionMode === 'per_cluster' || (currentSelectionMode === 'auto' && selector.instanceCount <= perClusterInstanceLimit));
+      : (currentSelectionMode === 'per_cluster' || (currentSelectionMode === 'auto' && autoPerCluster));
 
     const stats = selector.selectVisibleClusters(
       vp16, camera.position?.x || 0, camera.position?.y || 0, camera.position?.z || 0, projScale,
