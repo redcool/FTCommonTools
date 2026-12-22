@@ -221,6 +221,12 @@ fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 @vertex
 fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32) -> VmVisVertOut {
   var out : VmVisVertOut;
+  if (drawIdx >= arrayLength(&visibleDraws)) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.worldNormal = vec3<f32>(0.0, 1.0, 0.0);
+    out.packedVisId = 0xffffffffu;
+    return out;
+  }
   let draw = visibleDraws[drawIdx];
   let clu = clusters[draw.clusterId];
   if (vid >= clu.geomRange.y) {

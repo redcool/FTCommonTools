@@ -85,6 +85,7 @@ export async function createWebGpuVirtualMeshRenderer({
   ftvmBuffers,
   instances = [],
   errorThresholdPx = 1.0,
+  maxVisibleClusters = 1024 * 1024, // 1M 可见簇槽封顶（8MB/缓冲，5 亿面场景立省 >330MB 显存！）
   createHiZPyramid = null, // 注入 @ft/common/gpu-hiz 的 createWebGpuHiZPyramid，保持零跨模块 import！
   enableHiZ = true,
   onDeviceLost = null,
@@ -93,7 +94,14 @@ export async function createWebGpuVirtualMeshRenderer({
   if (!navigatorObj?.gpu || !canvas) return { supported: false, reason: 'webgpu_unavailable' };
   const adapter = await navigatorObj.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) return { supported: false, reason: 'no_webgpu_adapter' };
-  const device = await adapter.requestDevice();
+  const reqLimits = {};
+  if (adapter.limits?.maxStorageBufferBindingSize) {
+    reqLimits.maxStorageBufferBindingSize = Math.min(adapter.limits.maxStorageBufferBindingSize, 512 * 1024 * 1024);
+  }
+  if (adapter.limits?.maxBufferSize) {
+    reqLimits.maxBufferSize = Math.min(adapter.limits.maxBufferSize, 512 * 1024 * 1024);
+  }
+  const device = await adapter.requestDevice(Object.keys(reqLimits).length ? { requiredLimits: reqLimits } : undefined);
   let deviceLost = false;
   device.lost?.then?.((info) => { deviceLost = true; onDeviceLost?.(info); });
   device.addEventListener?.('uncapturederror', (ev) => { console.error('[WebGpuVirtualMesh]', ev?.error?.message || ev); });
@@ -134,7 +142,7 @@ export async function createWebGpuVirtualMeshRenderer({
     for (let c = 0; c < mr.clusterCount; c += 1) { pairData[pCursor++] = i; pairData[pCursor++] = mr.clusterStart + c; }
   }
 
-  const maxVisDraws = Math.max(256, totalPairs);
+  const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
   const workPairsGpu = makeBuf(pairData, GPUBufferUsage.STORAGE);
   const visibleDrawsAGpu = device.createBuffer({ size: maxVisDraws * 8, usage: GPUBufferUsage.STORAGE });
