@@ -1,6 +1,6 @@
 {
   "name": "ft-common-tools",
-  "version": "0.1.6.0",
+  "version": "0.1.7.0",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "private": true,
@@ -15,6 +15,7 @@
     "./scene-grid-ir": "./scene-grid-ir/index.js",
     "./arena-hazard-director": "./arena-hazard-director/index.js",
     "./compute-shader": "./compute-shader/index.js",
+    "./ft-instance": "./ft-instance/index.js",
     "./worker-job-system": "./worker-job-system/index.js",
     "./data-memory": "./data-memory/index.js",
     "./responsive-viewport": "./responsive-viewport/index.js",

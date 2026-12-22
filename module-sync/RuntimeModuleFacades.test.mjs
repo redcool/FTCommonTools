@@ -157,6 +157,15 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'createAssetVaultMcpServer',
     ],
   },
+  // FTCommonTools v0.1.7.0 通用 GPU 实例化与零 GC SoA 批裁剪组件
+  {
+    moduleName: 'ft-instance',
+    requiredExports: [
+      'extractFrustumPlanesInto',
+      'createFtInstanceBatchKernel',
+      'createThreeFtInstanceRenderer',
+    ],
+  },
 ]);
 
 /**
@@ -180,8 +189,8 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['asset-vault-mcp', 'GlbQuickAuditor.js', 'auditGlbFile'],
 ]);
 
-test('1. 全部 22 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 22);
+test('1. 全部 23 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 23);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -213,14 +222,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 30 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 31 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 30, `预期 30 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 31, `预期 31 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -319,7 +328,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.1.6.0');
+  assert.equal(pkg.version, '0.1.7.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 

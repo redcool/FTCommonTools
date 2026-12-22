@@ -34,6 +34,8 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'asset-vault-mcp/AssetVaultQueryEngine.js': 360,
   'asset-vault-mcp/AssetVaultMcpServer.js': 360,
   'static-dev-server/EditorSyncRouter.js': 240,
+  'ft-instance/FtInstanceBatchKernel.js': 220,
+  'ft-instance/ThreeFtInstanceAdapter.js': 180,
 });
 
 /** 本轮抽离的 6 个纯核心子单元（各自强制 <= 600 行，且严禁反向导入调度器） */
