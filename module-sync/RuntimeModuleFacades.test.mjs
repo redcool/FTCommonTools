@@ -187,6 +187,32 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'WGSL_VIRTUAL_MESH_RESOLVE_FRAG',
     ],
   },
+  // FTCommonTools v0.2.1.0 通用 CPU/WebGPU 保守 Hi-Z 遮挡金字塔组件
+  {
+    moduleName: 'gpu-hiz',
+    requiredExports: [
+      'projectSphereToScreenBounds',
+      'createHiZOcclusionPyramid',
+      'createTwoPhaseOcclusionTracker',
+      'WGSL_HIZ_DEPTH_TO_R32_COMPUTE',
+      'WGSL_HIZ_DOWNSAMPLE_COMPUTE',
+      'WGSL_HIZ_CLEAR_COMPUTE',
+      'createWebGpuHiZPyramid',
+    ],
+  },
+  // FTCommonTools v0.2.1.0 通用场景空间索引底盘（FlatBVH + 三尺度 3D 网格 + ZonePortal）
+  {
+    moduleName: 'spatial-index',
+    requiredExports: [
+      'buildStaticFlatBvh',
+      'deserializeStaticFlatBvh',
+      'extractFrustumPlanesFromMatrix',
+      'createMultiScaleSpatialGrid',
+      'createZonePortalGraph',
+      'createUnifiedSceneSpatialIndex',
+      'SPATIAL_ENTITY_CATEGORIES',
+    ],
+  },
 ]);
 
 /**
@@ -210,8 +236,8 @@ const BACKWARD_COMPAT_CHECKS = Object.freeze([
   ['asset-vault-mcp', 'GlbQuickAuditor.js', 'auditGlbFile'],
 ]);
 
-test('1. 全部 24 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
-  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 24);
+test('1. 全部 26 个统一 index.js 门面均可无错动态导入且核心符号完整定义', async () => {
+  assert.equal(UNIFIED_FACADE_CONTRACTS.length, 26);
 
   for (const contract of UNIFIED_FACADE_CONTRACTS) {
     const facadePath = path.join(COMMON_TOOLS_ROOT, contract.moduleName, 'index.js');
@@ -243,14 +269,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 32 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 34 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 32, `预期 32 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 34, `预期 34 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;
@@ -349,7 +375,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.2.0.0');
+  assert.equal(pkg.version, '0.2.1.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 
