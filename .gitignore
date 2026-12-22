@@ -3,6 +3,7 @@ node_modules/
 
 # 临时与中间产物
 tmp/
+target/
 *.log
 __pycache__/
 *.pyc
