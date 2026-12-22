@@ -48,13 +48,22 @@ export {
 } from './VirtualMeshSoftwareRasterizer.js';
 
 export {
+  WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE,
   WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
   WGSL_VIRTUAL_MESH_HIZ_PHASE2_COMPUTE,
   WGSL_VIRTUAL_MESH_VISBUFFER_VERT,
   WGSL_VIRTUAL_MESH_VISBUFFER_FRAG,
   WGSL_VIRTUAL_MESH_RESOLVE_VERT,
   WGSL_VIRTUAL_MESH_RESOLVE_FRAG,
+  WGSL_VIRTUAL_MESH_FT_PBR_RESOLVE_FRAG,
+  WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE,
+  WGSL_VIRTUAL_MESH_SHADOW_VERT,
 } from './VirtualMeshWgslShaders.js';
+
+export {
+  computeTexelSnappedCsmMatrices,
+  createWebGpuVirtualMeshCsm,
+} from './WebGpuVirtualMeshCsm.js';
 
 export {
   createThreeFtNaniteRenderer,
@@ -62,6 +71,7 @@ export {
 } from './ThreeVirtualMeshAdapter.js';
 
 export {
+  DEFAULT_FT_PBR_MATERIALS,
   packFtvmAssetsToGpuMegabuffer,
   createWebGpuVirtualMeshRenderer,
 } from './WebGpuVirtualMeshRenderer.js';

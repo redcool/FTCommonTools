@@ -27,11 +27,16 @@ import {
   VISBUFFER_EMPTY_PIXEL,
   createThreeVirtualMeshRenderer,
   packFtvmAssetsToGpuMegabuffer,
+  DEFAULT_FT_PBR_MATERIALS,
+  computeTexelSnappedCsmMatrices,
+  WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE,
   WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
   WGSL_VIRTUAL_MESH_VISBUFFER_VERT,
   WGSL_VIRTUAL_MESH_VISBUFFER_FRAG,
   WGSL_VIRTUAL_MESH_RESOLVE_VERT,
   WGSL_VIRTUAL_MESH_RESOLVE_FRAG,
+  WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE,
+  WGSL_VIRTUAL_MESH_SHADOW_VERT,
 } from './index.js';
 import { runRustVirtualMeshBaker } from './bake-virtual-mesh.mjs';
 
@@ -262,4 +267,25 @@ test('TC-VM-06: 纯 JS 真 QEM Cluster DAG 烘焙器（与 Rust 同构）满足�
   assert.ok(st.selectedClusterDraws > 1);
   const nonZeroLods = st.lodDistribution.filter((v) => v > 0).length;
   assert.ok(nonZeroLods >= 2, `单栋近景大型建筑逐簇 DAG 切割应同时呈现多级 LOD，实际分布 ${JSON.stringify(st.lodDistribution)}`);
+});
+
+test('TC-VM-07: 两级 GPU Megabuffer rootSphere + 3-Cascade Texel-Snapped CSM 深度方向与 FT_PBR 材质表校验', () => {
+  assert.equal(DEFAULT_FT_PBR_MATERIALS.length, 8);
+  for (const wgsl of [WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE, WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE, WGSL_VIRTUAL_MESH_SHADOW_VERT]) {
+    assert.ok(typeof wgsl === 'string' && wgsl.length > 200);
+  }
+  const mesh = makeSphereLodMesh(16, 12, 3.0);
+  const ftvm = buildVirtualMeshDagToFtvm({ positions: mesh.positions, indices: mesh.indices });
+  const mega = packFtvmAssetsToGpuMegabuffer([ftvm]);
+  assert.equal(mega.meshMetaBytes.byteLength, 32);
+  assert.ok(mega.meshRanges[0].rootSphere[3] >= 2.9, `rootSphere 半径应包裹 3.0m 球体，实际 ${mega.meshRanges[0].rootSphere[3]}`);
+
+  const csm = computeTexelSnappedCsmMatrices([0, 20, 60], [0, -0.25, -0.96], [0.55, 0.75, 0.35], [50, 160, 420], 1024);
+  assert.equal(csm.matrices.length, 3);
+  assert.equal(csm.planes.length, 3);
+  // 校验深度方向：屋顶(y=20) 比 地面(y=0) 更靠近太阳，clipZ 必须更小以匹配 compare:'less'
+  const m0 = csm.matrices[0];
+  const zRoof = m0[2] * 0 + m0[6] * 20 + m0[10] * 0 + m0[14];
+  const zGround = m0[2] * 0 + m0[6] * 0 + m0[10] * 0 + m0[14];
+  assert.ok(zRoof < zGround, `屋顶光源深度 (${zRoof}) 必须小于地面 (${zGround}) 以匹配 compare:less`);
 });

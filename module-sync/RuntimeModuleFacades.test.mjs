@@ -180,11 +180,18 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'createThreeVirtualMeshRenderer',
       'packFtvmAssetsToGpuMegabuffer',
       'createWebGpuVirtualMeshRenderer',
+      'DEFAULT_FT_PBR_MATERIALS',
+      'computeTexelSnappedCsmMatrices',
+      'createWebGpuVirtualMeshCsm',
+      'WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE',
       'WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE',
       'WGSL_VIRTUAL_MESH_VISBUFFER_VERT',
       'WGSL_VIRTUAL_MESH_VISBUFFER_FRAG',
       'WGSL_VIRTUAL_MESH_RESOLVE_VERT',
       'WGSL_VIRTUAL_MESH_RESOLVE_FRAG',
+      'WGSL_VIRTUAL_MESH_FT_PBR_RESOLVE_FRAG',
+      'WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE',
+      'WGSL_VIRTUAL_MESH_SHADOW_VERT',
     ],
   },
   // FTCommonTools v0.2.1.0 通用 CPU/WebGPU 保守 Hi-Z 遮挡金字塔组件
@@ -375,7 +382,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.2.1.0');
+  assert.equal(pkg.version, '0.2.2.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 
