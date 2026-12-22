@@ -3,7 +3,12 @@
 //   - 将数百个互不相同的独特 .ftvm 资产全部打进同一张 GPU Megabuffer；
 //   - 每帧仅写 160B 相机 Uniform -> 1 次 GPU Compute 剔除 -> 1 次 drawIndirect 写 r32uint VisBuffer -> 1 次全屏 Resolve 直出 Swapchain（整景仅 2 DrawCalls！）。
 
-import { parseFtvgHeaderAndTables, decodeClusterFromPageBytes } from './FtvmBinaryFormat.js';
+import {
+  parseFtvgHeaderAndTables,
+  decodeClusterFromPageBytes,
+  FTVM_CLUSTER_META_BYTES,
+  FTVM_CLUSTER_META_STRIDE,
+} from './FtvmBinaryFormat.js';
 import { extractFrustumPlanes6Into } from './VirtualMeshDagSelector.js';
 import {
   WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
@@ -33,7 +38,7 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
     totalLod0Tris += header.totalLod0Tris;
 
     for (let c = 0; c < header.clusterCount; c += 1) {
-      const o = c * 16;
+      const o = c * FTVM_CLUSTER_META_STRIDE;
       const pid = clusterMetaU32[o + 12];
       const offInPage = clusterMetaU32[o + 13];
       const vCnt = clusterMetaU32[o + 14];
@@ -48,6 +53,8 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
         parentErr: clusterMetaF32[o + 9],
         lod: Math.round(clusterMetaF32[o + 10]),
         groupId: Math.round(clusterMetaF32[o + 11]),
+        selfLodSphere: [clusterMetaF32[o + 16], clusterMetaF32[o + 17], clusterMetaF32[o + 18], clusterMetaF32[o + 19]],
+        parentLodSphere: [clusterMetaF32[o + 20], clusterMetaF32[o + 21], clusterMetaF32[o + 22], clusterMetaF32[o + 23]],
         firstIndex: totalIndices,
         indexCount: dec.indices.length,
         baseVertex: totalVerts,
@@ -60,8 +67,8 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
     decodedPerAsset.push(parsed.header);
   }
 
-  // 打包成 16B 对齐 GPU 缓冲
-  const clusterMetaBuf = new ArrayBuffer(Math.max(1, allClusters.length) * 64);
+  // 打包成 96B (6×vec4) 16B 对齐 GPU 缓冲（严格含 selfLodSphere 与 parentLodSphere）
+  const clusterMetaBuf = new ArrayBuffer(Math.max(1, allClusters.length) * FTVM_CLUSTER_META_BYTES);
   const cmF32 = new Float32Array(clusterMetaBuf);
   const cmU32 = new Uint32Array(clusterMetaBuf);
   const vertexData = new Float32Array(Math.max(1, totalVerts) * 8); // pos.xyz, cid, norm.xyz, lod
@@ -69,11 +76,13 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
 
   for (let c = 0; c < allClusters.length; c += 1) {
     const clu = allClusters[c];
-    const o = c * 16;
+    const o = c * FTVM_CLUSTER_META_STRIDE;
     cmF32[o] = clu.sphere[0]; cmF32[o + 1] = clu.sphere[1]; cmF32[o + 2] = clu.sphere[2]; cmF32[o + 3] = clu.sphere[3];
     cmF32[o + 4] = clu.cone[0]; cmF32[o + 5] = clu.cone[1]; cmF32[o + 6] = clu.cone[2]; cmF32[o + 7] = clu.cone[3];
     cmF32[o + 8] = clu.selfErr; cmF32[o + 9] = clu.parentErr; cmF32[o + 10] = clu.lod; cmF32[o + 11] = clu.groupId;
     cmU32[o + 12] = clu.firstIndex; cmU32[o + 13] = clu.indexCount; cmU32[o + 14] = clu.baseVertex; cmU32[o + 15] = clu.lod;
+    cmF32[o + 16] = clu.selfLodSphere[0]; cmF32[o + 17] = clu.selfLodSphere[1]; cmF32[o + 18] = clu.selfLodSphere[2]; cmF32[o + 19] = clu.selfLodSphere[3];
+    cmF32[o + 20] = clu.parentLodSphere[0]; cmF32[o + 21] = clu.parentLodSphere[1]; cmF32[o + 22] = clu.parentLodSphere[2]; cmF32[o + 23] = clu.parentLodSphere[3];
 
     const vCnt = clu.dec.positions.length / 3;
     for (let i = 0; i < vCnt; i += 1) {
@@ -159,8 +168,12 @@ export async function createWebGpuVirtualMeshRenderer({
     totalPairs += mr.clusterCount;
     sourceSceneLod0Tris += mr.lod0Tris;
     const o = i * 8;
+    const ry = Number(it.rotY) || 0;
     instF32[o] = it.x || 0; instF32[o + 1] = it.y || 0; instF32[o + 2] = it.z || 0; instF32[o + 3] = it.scale || 1;
-    instU32[o + 4] = mr.assetIndex; instU32[o + 5] = it.chunkId || 0; instU32[o + 6] = i; instU32[o + 7] = 0;
+    instF32[o + 4] = ry === 0 ? 1 : Math.cos(ry);
+    instF32[o + 5] = ry === 0 ? 0 : Math.sin(ry);
+    instF32[o + 6] = mr.assetIndex;
+    instF32[o + 7] = it.chunkId || 0;
   }
   const pairData = new Uint32Array(Math.max(1, totalPairs) * 2);
   let pCursor = 0;

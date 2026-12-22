@@ -13,9 +13,13 @@ import test from 'node:test';
 
 import {
   FTVM_MAGIC,
+  FTVM_VERSION,
+  FTVM_CLUSTER_META_STRIDE,
   parseFtvmHeaderAndTables,
   decodeClusterFromPageBytes,
   encodeMultiLodMeshesToFtvm,
+  extractLodMeshFromFtvm,
+  buildVirtualMeshDagToFtvm,
   evaluateProjectedErrorPx,
   createVirtualMeshDagSelector,
   createVirtualMeshPageArena,
@@ -63,11 +67,21 @@ test('TC-VM-01: Rust 1.95 邻接图分簇单物体烘焙 .ftvm，DAG 误差严�
 
     const bytes = fs.readFileSync(outFtvm);
     const parsed = parseFtvmHeaderAndTables(bytes);
+    assert.equal(parsed.header.version, FTVM_VERSION);
     assert.equal(parsed.header.clusterCount, stats.clusterCount);
     assert.equal(parsed.hasInlinePages, true);
     for (let c = 0; c < parsed.header.clusterCount; c += 1) {
-      const o = c * 16;
+      const o = c * FTVM_CLUSTER_META_STRIDE;
       assert.ok(parsed.clusterMetaF32[o + 9] > parsed.clusterMetaF32[o + 8], `簇 ${c} 违反 DAG 单调误差`);
+      // 严验严格球包含不变量：parentLodSphere ⊇ selfLodSphere
+      const dx = parsed.clusterMetaF32[o + 16] - parsed.clusterMetaF32[o + 20];
+      const dy = parsed.clusterMetaF32[o + 17] - parsed.clusterMetaF32[o + 21];
+      const dz = parsed.clusterMetaF32[o + 18] - parsed.clusterMetaF32[o + 22];
+      const dist = Math.hypot(dx, dy, dz);
+      assert.ok(
+        dist + parsed.clusterMetaF32[o + 19] <= parsed.clusterMetaF32[o + 23] + 1e-3,
+        `簇 ${c} 违反 parentLodSphere ⊇ selfLodSphere 无裂缝不变量`
+      );
     }
     const p0 = parsed.pageTable[0];
     const c0 = decodeClusterFromPageBytes(
@@ -211,4 +225,41 @@ test('TC-VM-05: 多独特资产 GPU Megabuffer 打包 + 5 套原生 WGSL + Three
   }
   assert.equal(geoDelta, 0);
   assert.equal(meshDelta, 0);
+});
+
+test('TC-VM-06: 纯 JS 真 QEM Cluster DAG 烘焙器（与 Rust 同构）满足严格无裂缝球包含不变量 + extractLodMeshFromFtvm 同源导出', () => {
+  const highPoly = makeSphereLodMesh(28, 20, 4.0);
+  const ftvmBytes = buildVirtualMeshDagToFtvm({ positions: highPoly.positions, indices: highPoly.indices });
+  const parsed = parseFtvmHeaderAndTables(ftvmBytes);
+  assert.equal(parsed.header.version, FTVM_VERSION);
+  assert.ok(parsed.header.maxLodLevel >= 3, `应生成 >=4 级连续 QEM DAG，实际 maxLod=${parsed.header.maxLodLevel}`);
+
+  // 严验所有簇的 (selfLodSphere ⊆ parentLodSphere) 与单调误差不变量
+  for (let c = 0; c < parsed.header.clusterCount; c += 1) {
+    const o = c * FTVM_CLUSTER_META_STRIDE;
+    assert.ok(parsed.clusterMetaF32[o + 9] > parsed.clusterMetaF32[o + 8]);
+    const dist = Math.hypot(
+      parsed.clusterMetaF32[o + 16] - parsed.clusterMetaF32[o + 20],
+      parsed.clusterMetaF32[o + 17] - parsed.clusterMetaF32[o + 21],
+      parsed.clusterMetaF32[o + 18] - parsed.clusterMetaF32[o + 22]
+    );
+    assert.ok(dist + parsed.clusterMetaF32[o + 19] <= parsed.clusterMetaF32[o + 23] + 1e-3);
+  }
+
+  // 验证 extractLodMeshFromFtvm 让 FT-Instance / Single Object 共享同一 Cluster DAG 烘焙真源
+  const lod0 = extractLodMeshFromFtvm(ftvmBytes, 0);
+  const lodMid = extractLodMeshFromFtvm(ftvmBytes, Math.min(2, parsed.header.maxLodLevel));
+  assert.ok(lod0.triCount > lodMid.triCount && lodMid.triCount >= 16);
+
+  // 严验真逐簇 WebGL2 DAG 切割：单座大型 8m 建筑近景必同时出现多个不同 LOD 簇（近绿远黄/红无缝混合）！
+  const sel = createVirtualMeshDagSelector({
+    header: parsed.header, clusterMetaF32: parsed.clusterMetaF32, clusterMetaU32: parsed.clusterMetaU32,
+    maxInstances: 4, errorThresholdPx: 1.5,
+  });
+  sel.setInstanceTrs(0, 0, 0, -9.5, 2.2, 0.4);
+  const st = sel.selectVisibleClusters(null, 0, 0, 0, 900, { enableFrustum: false, enableConeCull: false, perClusterMode: true });
+  assert.equal(st.perClusterMode, true);
+  assert.ok(st.selectedClusterDraws > 1);
+  const nonZeroLods = st.lodDistribution.filter((v) => v > 0).length;
+  assert.ok(nonZeroLods >= 2, `单栋近景大型建筑逐簇 DAG 切割应同时呈现多级 LOD，实际分布 ${JSON.stringify(st.lodDistribution)}`);
 });

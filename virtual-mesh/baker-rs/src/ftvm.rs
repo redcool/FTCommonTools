@@ -1,10 +1,11 @@
-// ftvm.rs — .ftvm (FT VirtualMesh) Binary Page Container Encoder (v1, 16-byte GPU-aligned).
+// ftvm.rs — .ftvm (FT VirtualMesh) Binary Page Container Encoder (v2, 96B ClusterMeta with selfLodSphere + parentLodSphere).
 
 use crate::dag::{BuiltVirtualMeshDag, DagCluster};
 
 pub const FTVM_MAGIC: &[u8; 4] = b"FTVM";
-pub const FTVM_VERSION: u32 = 1;
+pub const FTVM_VERSION: u32 = 2;
 pub const DEFAULT_PAGE_BUDGET_BYTES: usize = 65536;
+pub const FTVM_CLUSTER_META_BYTES: u32 = 96;
 
 fn encode_oct_i8(n: [f32; 3]) -> [i8; 2] {
     let sum = n[0].abs() + n[1].abs() + n[2].abs();
@@ -119,7 +120,7 @@ pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> Enco
 
     let page_table_offset = 64u32;
     let cluster_meta_offset = (page_table_offset + (pages.len() * 24) as u32 + 15) & !15;
-    let pages_data_offset = (cluster_meta_offset + (sorted_order.len() * 64) as u32 + 15) & !15;
+    let pages_data_offset = (cluster_meta_offset + (sorted_order.len() as u32) * FTVM_CLUSTER_META_BYTES + 15) & !15;
     let total_payload: usize = pages.iter().map(|p| p.data.len()).sum();
     let mut out = Vec::with_capacity(pages_data_offset as usize + total_payload);
 
@@ -163,6 +164,8 @@ pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> Enco
         out.extend_from_slice(&pl.offset_in_page.to_le_bytes());
         out.extend_from_slice(&(c.positions.len() as u32).to_le_bytes());
         out.extend_from_slice(&((c.local_indices.len() / 3) as u32).to_le_bytes());
+        for &f in &c.self_lod_sphere { out.extend_from_slice(&f.to_le_bytes()); }
+        for &f in &c.parent_lod_sphere { out.extend_from_slice(&f.to_le_bytes()); }
     }
     while out.len() < pages_data_offset as usize { out.push(0); }
     for p in &pages { out.extend_from_slice(&p.data); }

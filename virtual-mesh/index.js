@@ -1,4 +1,4 @@
-// index.js — FTCommonTools/virtual-mesh 统一聚合导出入口（VirtualMesh 虚拟网格 Cluster DAG + 多核64m增量烘焙 + Range流式页池 + 软光栅 + 原生WebGPU VisBuffer，v0.1.9.0）。
+// index.js — FTCommonTools/virtual-mesh 统一聚合导出入口（VirtualMesh 真 QEM Cluster DAG + 多核64m增量烘焙 + Range流式页池 + 软光栅 + WebGPU/WebGL2 真逐簇切割，v0.2.0.0）。
 
 export {
   FTVM_MAGIC,
@@ -11,13 +11,23 @@ export {
   FTVG_PAGE_ENTRY_BYTES,
   FTVM_CLUSTER_META_BYTES,
   FTVG_CLUSTER_META_BYTES,
+  FTVM_CLUSTER_META_STRIDE,
   decodeOctNormalI8,
+  encodeOctNormalI8,
   parseFtvgHeaderAndTables,
   parseFtvgHeaderAndTables as parseFtvmHeaderAndTables,
   decodeClusterFromPageBytes,
+  encodeDagClustersToFtvm,
+  extractLodMeshFromFtvm,
   encodeMultiLodMeshesToFtvg,
   encodeMultiLodMeshesToFtvg as encodeMultiLodMeshesToFtvm,
 } from './FtvmBinaryFormat.js';
+
+export {
+  mergeBoundingSpheres,
+  simplifyGroupBoundaryLocked,
+  buildVirtualMeshDagToFtvm,
+} from './VirtualMeshDagBuilder.js';
 
 export {
   extractFrustumPlanes6Into,

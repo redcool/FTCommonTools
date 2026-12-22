@@ -4,7 +4,7 @@
 //   2. 精细 LOD 页按需经 HTTP `Range: bytes=start-end`（206 Partial Content，自动兼容 200 整包切片）异步流式拉取；
 //   3. 严格控制常驻字节 <= vramBudgetBytes，超限按 LRU 淘汰冷页；4 轮创建/销毁严格 +0/+0。
 
-import { decodeClusterFromPageBytes } from './FtvmBinaryFormat.js';
+import { decodeClusterFromPageBytes, FTVM_CLUSTER_META_STRIDE } from './FtvmBinaryFormat.js';
 
 /** 创建固定字节预算的 LRU 流式页池（支持内存整包或 HTTP/2 Range 206 真流式分页）。 */
 export function createFtNanitePageArena({
@@ -162,7 +162,7 @@ export function createFtNanitePageArena({
 
   /** 获取并按需缓存页内单个簇的解码几何（pos/norm/idx）。 */
   function getDecodedCluster(clusterId) {
-    const o = clusterId * 16;
+    const o = clusterId * FTVM_CLUSTER_META_STRIDE;
     const pageId = clusterMetaU32[o + 12];
     const rec = residentMap.get(pageId);
     if (!rec) return null;

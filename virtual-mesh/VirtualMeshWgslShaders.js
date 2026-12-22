@@ -1,7 +1,6 @@
-// VirtualMeshWgslShaders.js — VirtualMesh 真原生 WebGPU WGSL 五件套（Compute 选簇 + 1-DC drawIndirect 硬件 r32uint VisBuffer + 全屏延迟 Resolve，FTCommonTools v0.1.9.0 · <=280L）。
-// 全部 5 套 WGSL 均直通真实 WebGPU 渲染管线并由 FTEngine audit:shaders 原生 WebGPU 编译器校验。
+// VirtualMeshWgslShaders.js — VirtualMesh 真原生 WebGPU WGSL 五件套（v2 96B ClusterMeta 严格 selfLodSphere/parentLodSphere 零裂缝 DAG 切割 + 实例 rotY + 1-DC drawIndirect VisBuffer + 全屏延迟 Resolve，FTCommonTools v0.2.0.0 · <=280L）。
 
-/** 1. GPU Compute：零 CPU 参与，对海量 (instance, cluster) 对执行视锥+屏幕误差 DAG 切割+背面锥剔除，原子写入 drawIndirectArgs.instanceCount！ */
+/** 1. GPU Compute：严格使用 selfLodSphere 算 selfErrPx、parentLodSphere 算 parentErrPx（与父簇逐比特一致，数学保证 0 裂缝/0 双绘/零跳变）+ 视锥/背面锥剔除！ */
 export const WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE = /* wgsl */ `
 struct VmCullUniforms {
   viewProj : mat4x4<f32>,
@@ -11,15 +10,17 @@ struct VmCullUniforms {
 };
 
 struct VmClusterMeta {
-  boundSphere : vec4<f32>,     // cx, cy, cz, radius
-  coneAndCutoff : vec4<f32>,   // nx, ny, nz, cutoff
-  lodErrors : vec4<f32>,       // selfErr, parentErr, lodLevel, groupId
-  geomRange : vec4<u32>,       // firstIndex, indexCount, baseVertex, lodLevelU32
+  boundSphere : vec4<f32>,       // cx, cy, cz, radius (紧密视锥剔除球)
+  coneAndCutoff : vec4<f32>,     // nx, ny, nz, cutoff (背面法线锥)
+  lodErrors : vec4<f32>,         // selfErr, parentErr, lodLevel, groupId
+  geomRange : vec4<u32>,         // firstIndex, indexCount, baseVertex, lodLevelU32
+  selfLodSphere : vec4<f32>,     // 同组兄弟共享 LOD 评估球
+  parentLodSphere : vec4<f32>,   // 父组共享 LOD 评估球（与父簇 selfLodSphere 逐比特一致！）
 };
 
 struct VmInstanceTrs {
-  posAndScale : vec4<f32>,     // xyz = world pos, w = uniform scale
-  metaInfo : vec4<u32>,        // x = meshId, y = chunkId, z = colorSeed, w = unused
+  posAndScale : vec4<f32>,       // xyz = world pos, w = uniform scale
+  rotAndMeta : vec4<f32>,        // x = cos(rotY), y = sin(rotY), z = meshId, w = chunkId
 };
 
 struct VmPairItem {
@@ -28,8 +29,8 @@ struct VmPairItem {
 };
 
 struct VmIndirectDrawArgs {
-  vertexCount : u32,           // 固定 384 (128 tris * 3)
-  instanceCount : atomic<u32>, // GPU 原子累加可见簇数！
+  vertexCount : u32,
+  instanceCount : atomic<u32>,
   firstVertex : u32,
   firstInstance : u32,
 };
@@ -40,6 +41,10 @@ struct VmIndirectDrawArgs {
 @group(0) @binding(3) var<storage, read> workPairs : array<VmPairItem>;
 @group(0) @binding(4) var<storage, read_write> visibleDraws : array<VmPairItem>;
 @group(0) @binding(5) var<storage, read_write> indirectArgs : VmIndirectDrawArgs;
+
+fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
+  return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
 
 fn vmEvalProjErrPx(worldErr : f32, dist : f32, radius : f32, projScale : f32, nearPlane : f32) -> f32 {
   if (worldErr <= 0.0) { return 0.0; }
@@ -57,28 +62,40 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let inst = instances[pair.instanceId];
   let clu = clusters[pair.clusterId];
   let s = max(inst.posAndScale.w, 0.0001);
+  let cr = inst.rotAndMeta.x;
+  let sr = inst.rotAndMeta.y;
+  let camPos = uCull.cameraPosAndProjScale.xyz;
+  let projScale = uCull.cameraPosAndProjScale.w;
+  let tau = uCull.errorAndCounts.x;
+  let nearP = max(uCull.errorAndCounts.y, 0.05);
 
-  let worldCenter = inst.posAndScale.xyz + clu.boundSphere.xyz * s;
+  // 1. 严格 Nanite 零裂缝 DAG 切割（先裁 DAG 再算视锥，保证无裂缝且极速）
+  let selfCenter = inst.posAndScale.xyz + vmRotY(clu.selfLodSphere.xyz, cr, sr) * s;
+  let selfRad = clu.selfLodSphere.w * s;
+  let selfDist = max(length(selfCenter - camPos), 0.0001);
+  let selfErrPx = vmEvalProjErrPx(clu.lodErrors.x * s, selfDist, selfRad, projScale, nearP);
+  if (selfErrPx > tau) { return; }
+
+  let parentCenter = inst.posAndScale.xyz + vmRotY(clu.parentLodSphere.xyz, cr, sr) * s;
+  let parentRad = clu.parentLodSphere.w * s;
+  let parentDist = max(length(parentCenter - camPos), 0.0001);
+  let parentErrPx = vmEvalProjErrPx(clu.lodErrors.y * s, parentDist, parentRad, projScale, nearP);
+  if (parentErrPx <= tau) { return; }
+
+  // 2. 紧密簇包围球 6 平面视锥剔除
+  let worldCenter = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
   let worldRadius = clu.boundSphere.w * s;
-
   for (var p : u32 = 0u; p < 6u; p = p + 1u) {
     let pl = uCull.frustumPlanes[p];
     if (dot(pl.xyz, worldCenter) + pl.w < -worldRadius) { return; }
   }
 
-  let toCluster = worldCenter - uCull.cameraPosAndProjScale.xyz;
-  let dist = max(length(toCluster), 0.0001);
-  let projScale = uCull.cameraPosAndProjScale.w;
-  let tau = uCull.errorAndCounts.x;
-  let nearP = max(uCull.errorAndCounts.y, 0.05);
-
-  let selfErrPx = vmEvalProjErrPx(clu.lodErrors.x * s, dist, worldRadius, projScale, nearP);
-  let parentErrPx = vmEvalProjErrPx(clu.lodErrors.y * s, dist, worldRadius, projScale, nearP);
-  if (!(selfErrPx <= tau && parentErrPx > tau)) { return; }
-
+  // 3. 背面法线锥剔除（同步旋转法线锥轴）
   if (clu.coneAndCutoff.w < 0.995) {
-    let viewDir = toCluster / dist;
-    if (dot(viewDir, clu.coneAndCutoff.xyz) >= clu.coneAndCutoff.w + worldRadius / dist) { return; }
+    let toCluster = worldCenter - camPos;
+    let dist = max(length(toCluster), 0.0001);
+    let coneAxis = vmRotY(clu.coneAndCutoff.xyz, cr, sr);
+    if (dot(toCluster / dist, coneAxis) >= clu.coneAndCutoff.w + worldRadius / dist) { return; }
   }
 
   let maxDraws = u32(uCull.errorAndCounts.w);
@@ -89,7 +106,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 }
 `;
 
-/** 2. 1-DC drawIndirect 硬件 Visibility Buffer 顶点着色器：无 VB 绑定，直接按 (instance_index, vertex_index) 从 Megabuffer 抓顶点！ */
+/** 2. 1-DC drawIndirect 硬件 Visibility Buffer 顶点着色器（同步支持实例 rotY）。 */
 export const WGSL_VIRTUAL_MESH_VISBUFFER_VERT = /* wgsl */ `
 struct VmCamUniforms {
   viewProj : mat4x4<f32>,
@@ -100,11 +117,13 @@ struct VmClusterMeta {
   coneAndCutoff : vec4<f32>,
   lodErrors : vec4<f32>,
   geomRange : vec4<u32>,
+  selfLodSphere : vec4<f32>,
+  parentLodSphere : vec4<f32>,
 };
 
 struct VmInstanceTrs {
   posAndScale : vec4<f32>,
-  metaInfo : vec4<u32>,
+  rotAndMeta : vec4<f32>,
 };
 
 struct VmPairItem {
@@ -130,6 +149,10 @@ struct VmVisVertOut {
 @group(0) @binding(4) var<storage, read> vertices : array<VmPackedVertex>;
 @group(0) @binding(5) var<storage, read> indices : array<u32>;
 
+fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
+  return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
 @vertex
 fn main(
   @builtin(vertex_index) vid : u32,
@@ -147,11 +170,13 @@ fn main(
   let vIdx = clu.geomRange.z + indices[clu.geomRange.x + vid];
   let v = vertices[vIdx];
   let inst = instances[draw.instanceId];
-  let wp = inst.posAndScale.xyz + v.posAndCluster.xyz * inst.posAndScale.w;
+  let cr = inst.rotAndMeta.x;
+  let sr = inst.rotAndMeta.y;
+  let wp = inst.posAndScale.xyz + vmRotY(v.posAndCluster.xyz, cr, sr) * inst.posAndScale.w;
   var clip = uCam.viewProj * vec4<f32>(wp, 1.0);
   clip.z = clip.z * 0.5 + clip.w * 0.5;
   out.clipPos = clip;
-  out.worldNormal = normalize(v.normAndLod.xyz);
+  out.worldNormal = normalize(vmRotY(v.normAndLod.xyz, cr, sr));
   let lodBits = (clu.geomRange.w & 15u) << 28u;
   let cluBits = (draw.clusterId & 4095u) << 16u;
   let instBits = draw.instanceId & 65535u;
@@ -198,10 +223,10 @@ fn main(@builtin(vertex_index) vid : u32) -> VmResolveVertOut {
 }
 `;
 
-/** 5. 全屏延迟 Visibility Buffer Resolve 片元着色器：直出 Swapchain，一次解析 Lit PBR / 零闪烁 Cluster 马赛克 / 连续 LOD 彩虹 / 法线。 */
+/** 5. 全屏延迟 Visibility Buffer Resolve 片元着色器：Lit PBR / 零闪烁簇马赛克 / 连续 LOD 彩虹 / 世界法线。 */
 export const WGSL_VIRTUAL_MESH_RESOLVE_FRAG = /* wgsl */ `
 struct VmResolveUniforms {
-  resolutionAndMode : vec4<u32>,  // x=w, y=h, z=mode(0=lit,1=meshlet,2=lod,3=normals), w=0
+  resolutionAndMode : vec4<u32>,
   sunDirAndExposure : vec4<f32>,
 };
 

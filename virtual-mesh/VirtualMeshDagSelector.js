@@ -1,7 +1,10 @@
-// FtNaniteDagSelector.js — 屏幕空间误差 Cluster DAG 连续微 LOD 无缝切割 + 视锥/背面锥/Hi-Z 剔除核（FTCommonTools v0.1.8.0 · <=260L）。
-// 零 Three.js/DOM 依赖、零稳态 GC：
-//   核心切割不变量：仅当 projErr(selfError) <= errorThresholdPx < projErr(parentError) 时选中该簇，
-//   保证任意视角与误差阈值下 Cluster DAG 切割严格 100% 封闭无缝、零重叠、零裂缝！
+// VirtualMeshDagSelector.js — 屏幕空间误差 Cluster DAG 连续微 LOD 无缝切割 + 视锥/背面锥/Hi-Z 剔除核（FTCommonTools v0.2.0.0 · <=340L）。
+// 零 Three.js/DOM 依赖、零稳态 GC，严格 100% 同构 WebGPU WGSL Compute 数学公式：
+//   - perClusterMode=true（真逐簇 Nanite DAG）：严格用 selfLodSphere 算 selfErrPx、parentLodSphere 算 parentErrPx，
+//     仅当 selfErrPx <= tau && parentErrPx > tau 时选中，数学保证任意视角 0 裂缝、0 双绘、零跳变！
+//   - perClusterMode=false（100K WebGL2 批选）：消费同一真 QEM Cluster DAG，附 15% 误差滞回带消除临界翻跳。
+
+import { FTVM_CLUSTER_META_STRIDE } from './FtvmBinaryFormat.js';
 
 export function extractFrustumPlanes6Into(vp16, out24) {
   const m0 = vp16[0], m1 = vp16[1], m2 = vp16[2], m3 = vp16[3];
@@ -30,43 +33,43 @@ export function evaluateProjectedErrorPx(worldError, dist, sphereRadius, projSca
   return (worldError * projScale) / effDist;
 }
 
-/**
- * 创建零 GC FT-Nanite Cluster DAG 切割与多实例批选核。
- * 对标 UE5 Nanite / webgpu-virtual-mesh：先按实例包围球视锥粗筛，再按实例距离挑选严格无缝的 Cluster DAG 切割集。
- */
+/** 创建零 GC VirtualMesh Cluster DAG 切割与多实例批选核（支持真逐簇 DAG 与 100K 滞回批选双模）。 */
 export function createFtNaniteDagSelector({
   header,
   clusterMetaF32,
   clusterMetaU32,
   maxInstances = 100000,
   cullDistance = 420,
-  errorThresholdPx = 1.5,
+  errorThresholdPx = 1.0,
 } = {}) {
+  const S = header.clusterMetaStride || FTVM_CLUSTER_META_STRIDE;
   const clusterCount = header.clusterCount;
   const maxLodLevel = header.maxLodLevel;
   const rootSphere = header.rootSphere;
   const capacity = Math.max(1, Math.trunc(maxInstances));
   const maxD = Math.max(10, Number(cullDistance) || 420);
 
-  // SoA 实例存储（16B 列主序矩阵 + 中心/缩放）
   const matrices = new Float32Array(capacity * 16);
   const posX = new Float32Array(capacity);
   const posY = new Float32Array(capacity);
   const posZ = new Float32Array(capacity);
   const scales = new Float32Array(capacity);
+  const cosY = new Float32Array(capacity);
+  const sinY = new Float32Array(capacity);
   const activeFlags = new Uint8Array(capacity);
+  const prevInstLod = new Int8Array(capacity).fill(-1);
   let instanceCount = 0;
 
-  // 预提取簇的层级区间与按 LOD 分桶索引，避免对 100K 实例每次全量扫几百个簇！
-  // 先根据实例与相机的距离快速定位该实例唯一命中的目标误差窗口，或逐簇精确 DAG 切割。
   const lodBuckets = Array.from({ length: maxLodLevel + 1 }, () => []);
+  const clusterLods = new Uint8Array(clusterCount);
   const lodSelfErr = new Float32Array(maxLodLevel + 1);
   const lodParentErr = new Float32Array(maxLodLevel + 1);
   lodSelfErr.fill(0);
   lodParentErr.fill(1e30);
   for (let c = 0; c < clusterCount; c += 1) {
-    const o = c * 16;
+    const o = c * S;
     const lod = Math.min(maxLodLevel, Math.max(0, Math.round(clusterMetaF32[o + 10])));
+    clusterLods[c] = lod;
     lodBuckets[lod].push(c);
     const se = clusterMetaF32[o + 8];
     const pe = clusterMetaF32[o + 9];
@@ -74,19 +77,17 @@ export function createFtNaniteDagSelector({
     if (pe < lodParentErr[lod]) lodParentErr[lod] = pe;
   }
 
-  // 每 LOD 层的可见实例槽列表（WebGL2/Three.js 路径仅 1 次矩阵拷贝/实例、<=9 DC！）
   const lodCounts = new Uint32Array(maxLodLevel + 1);
   const lodInstanceSlots = Array.from({ length: maxLodLevel + 1 }, () => new Uint32Array(Math.min(capacity, 256)));
   const lodTriTotals = new Uint32Array(maxLodLevel + 1);
   for (let l = 0; l <= maxLodLevel; l += 1) {
     let sum = 0;
-    for (const cid of lodBuckets[l]) sum += clusterMetaU32[cid * 16 + 15];
+    for (const cid of lodBuckets[l]) sum += clusterMetaU32[cid * S + 15];
     lodTriTotals[l] = sum;
   }
 
-  // 每簇的可见实例槽列表（供精细逐簇查询/WebGPU 对齐，按需启用）
   const clusterCounts = new Uint32Array(clusterCount);
-  const clusterInstanceSlots = Array.from({ length: clusterCount }, () => new Uint32Array(64));
+  const clusterInstanceSlots = Array.from({ length: clusterCount }, () => new Uint32Array(32));
   const frustumPlanes = new Float32Array(24);
   const lodDistribution = new Uint32Array(maxLodLevel + 1);
 
@@ -95,25 +96,19 @@ export function createFtNaniteDagSelector({
     const n = lodCounts[lod];
     if (n >= arr.length) {
       const next = new Uint32Array(Math.min(capacity, Math.max(arr.length * 2, n + 256)));
-      next.set(arr);
-      arr = next;
-      lodInstanceSlots[lod] = arr;
+      next.set(arr); arr = next; lodInstanceSlots[lod] = arr;
     }
-    arr[n] = instIdx;
-    lodCounts[lod] = n + 1;
+    arr[n] = instIdx; lodCounts[lod] = n + 1;
   }
 
   function pushClusterInstance(clusterId, instIdx) {
     let arr = clusterInstanceSlots[clusterId];
     const n = clusterCounts[clusterId];
     if (n >= arr.length) {
-      const next = new Uint32Array(Math.min(capacity, Math.max(arr.length * 2, n + 64)));
-      next.set(arr);
-      arr = next;
-      clusterInstanceSlots[clusterId] = arr;
+      const next = new Uint32Array(Math.min(capacity, Math.max(arr.length * 2, n + 32)));
+      next.set(arr); arr = next; clusterInstanceSlots[clusterId] = arr;
     }
-    arr[n] = instIdx;
-    clusterCounts[clusterId] = n + 1;
+    arr[n] = instIdx; clusterCounts[clusterId] = n + 1;
   }
 
   function setInstanceTrs(index, tx, ty, tz, scale = 1, rotY = 0) {
@@ -128,8 +123,8 @@ export function createFtNaniteDagSelector({
     matrices[o + 4] = 0; matrices[o + 5] = s; matrices[o + 6] = 0; matrices[o + 7] = 0;
     matrices[o + 8] = sn * s; matrices[o + 9] = 0; matrices[o + 10] = c * s; matrices[o + 11] = 0;
     matrices[o + 12] = tx; matrices[o + 13] = ty; matrices[o + 14] = tz; matrices[o + 15] = 1;
-    posX[i] = tx; posY[i] = ty; posZ[i] = tz; scales[i] = s;
-    activeFlags[i] = 1;
+    posX[i] = tx; posY[i] = ty; posZ[i] = tz; scales[i] = s; cosY[i] = c; sinY[i] = sn;
+    activeFlags[i] = 1; prevInstLod[i] = -1;
     if (i + 1 > instanceCount) instanceCount = i + 1;
     return true;
   }
@@ -144,7 +139,9 @@ export function createFtNaniteDagSelector({
     const sz = Math.hypot(mat16[8], mat16[9], mat16[10]);
     posX[i] = mat16[12]; posY[i] = mat16[13]; posZ[i] = mat16[14];
     scales[i] = Math.max(sx, sy, sz, 1e-4);
-    activeFlags[i] = 1;
+    cosY[i] = sx > 1e-5 ? mat16[0] / sx : 1;
+    sinY[i] = sx > 1e-5 ? mat16[8] / sx : 0;
+    activeFlags[i] = 1; prevInstLod[i] = -1;
     if (i + 1 > instanceCount) instanceCount = i + 1;
     return true;
   }
@@ -161,18 +158,16 @@ export function createFtNaniteDagSelector({
   function resetInstances() {
     instanceCount = 0;
     activeFlags.fill(0);
+    prevInstLod.fill(-1);
   }
 
-  /**
-   * 评估当前帧所有实例的严格无缝 Cluster DAG 切割与视锥/背面法线锥/Hi-Z 剔除。
-   * 当某簇所属页尚未驻留（isPageResident(pageId) === false）时，自动回退至最高驻留父 LOD，零破洞且收集缺失页 ID 供异步流式拉取！
-   */
   function selectVisibleClusters(vp16, camX, camY, camZ, projScale, opts = {}) {
     const enableFrustum = opts.enableFrustum !== false && Boolean(vp16);
     const enableConeCull = opts.enableConeCull !== false;
     const perClusterMode = opts.perClusterMode === true;
     const hiZ = opts.hiZ || null;
     const tau = Math.max(0.25, Number(opts.errorThresholdPx) || errorThresholdPx);
+    const nearP = Math.max(0.05, Number(opts.nearPlane) || 0.25);
     const isPageResident = typeof opts.isPageResident === 'function' ? opts.isPageResident : null;
 
     if (enableFrustum) extractFrustumPlanes6Into(vp16, frustumPlanes);
@@ -195,119 +190,124 @@ export function createFtNaniteDagSelector({
     for (let i = 0; i < instanceCount; i += 1) {
       if (activeFlags[i] === 0) continue;
       totalActive += 1;
-      const s = scales[i];
-      const wx = posX[i] + rCx * s, wy = posY[i] + rCy * s, wz = posZ[i] + rCz * s;
+      const s = scales[i], cr = cosY[i], sr = sinY[i];
+      const wx = posX[i] + (rCx * cr + rCz * sr) * s;
+      const wy = posY[i] + rCy * s;
+      const wz = posZ[i] + (-rCx * sr + rCz * cr) * s;
       const wr = rRad * s;
       const dx = wx - camX, dy = wy - camY, dz = wz - camZ;
       const d2 = dx * dx + dy * dy + dz * dz;
       const lim = maxD + wr;
       if (d2 > lim * lim) { culledFrustum += 1; continue; }
 
-      if (enableFrustum) {
-        if (
-          p0x * wx + p0y * wy + p0z * wz + p0w < -wr ||
-          p1x * wx + p1y * wy + p1z * wz + p1w < -wr ||
-          p2x * wx + p2y * wy + p2z * wz + p2w < -wr ||
-          p3x * wx + p3y * wy + p3z * wz + p3w < -wr ||
-          p4x * wx + p4y * wy + p4z * wz + p4w < -wr ||
-          p5x * wx + p5y * wy + p5z * wz + p5w < -wr
-        ) {
-          culledFrustum += 1;
-          continue;
+      if (enableFrustum && (
+        p0x * wx + p0y * wy + p0z * wz + p0w < -wr ||
+        p1x * wx + p1y * wy + p1z * wz + p1w < -wr ||
+        p2x * wx + p2y * wy + p2z * wz + p2w < -wr ||
+        p3x * wx + p3y * wy + p3z * wz + p3w < -wr ||
+        p4x * wx + p4y * wy + p4z * wz + p4w < -wr ||
+        p5x * wx + p5y * wy + p5z * wz + p5w < -wr
+      )) { culledFrustum += 1; continue; }
+      if (hiZ && hiZ.testSphereOccluded(wx, wy, wz, wr, vp16)) { culledHiZ += 1; continue; }
+
+      visibleInstances += 1;
+
+      if (perClusterMode) {
+        // 真逐簇 Nanite DAG 切割（与 WebGPU WGSL Compute 逐比特同式：selfLodSphere + parentLodSphere）
+        const tx = posX[i], ty = posY[i], tz = posZ[i];
+        for (let cid = 0; cid < clusterCount; cid += 1) {
+          const o = cid * S;
+          const slx = clusterMetaF32[o + 16], sly = clusterMetaF32[o + 17], slz = clusterMetaF32[o + 18], slr = clusterMetaF32[o + 19] * s;
+          const scx = tx + (slx * cr + slz * sr) * s, scy = ty + sly * s, scz = tz + (-slx * sr + slz * cr) * s;
+          const sDist = Math.hypot(scx - camX, scy - camY, scz - camZ) || 1e-4;
+          if (evaluateProjectedErrorPx(clusterMetaF32[o + 8] * s, sDist, slr, projScale, nearP) > tau) continue;
+
+          const plx = clusterMetaF32[o + 20], ply = clusterMetaF32[o + 21], plz = clusterMetaF32[o + 22], plr = clusterMetaF32[o + 23] * s;
+          const pcx = tx + (plx * cr + plz * sr) * s, pcy = ty + ply * s, pcz = tz + (-plx * sr + plz * cr) * s;
+          const pDist = Math.hypot(pcx - camX, pcy - camY, pcz - camZ) || 1e-4;
+          if (evaluateProjectedErrorPx(clusterMetaF32[o + 9] * s, pDist, plr, projScale, nearP) <= tau) continue;
+
+          const bx = clusterMetaF32[o], by = clusterMetaF32[o + 1], bz = clusterMetaF32[o + 2], br = clusterMetaF32[o + 3] * s;
+          const wbx = tx + (bx * cr + bz * sr) * s, wby = ty + by * s, wbz = tz + (-bx * sr + bz * cr) * s;
+          if (enableFrustum && (
+            p0x * wbx + p0y * wby + p0z * wbz + p0w < -br ||
+            p1x * wbx + p1y * wby + p1z * wbz + p1w < -br ||
+            p2x * wbx + p2y * wby + p2z * wbz + p2w < -br ||
+            p3x * wbx + p3y * wby + p3z * wbz + p3w < -br ||
+            p4x * wbx + p4y * wby + p4z * wbz + p4w < -br ||
+            p5x * wbx + p5y * wby + p5z * wbz + p5w < -br
+          )) { continue; }
+
+          if (enableConeCull) {
+            const cutoff = clusterMetaF32[o + 7];
+            if (cutoff < 0.995) {
+              const cdx = wbx - camX, cdy = wby - camY, cdz = wbz - camZ;
+              const cd = Math.hypot(cdx, cdy, cdz) || 1e-4;
+              const nx = clusterMetaF32[o + 4], ny = clusterMetaF32[o + 5], nz = clusterMetaF32[o + 6];
+              const wnx = nx * cr + nz * sr, wnz = -nx * sr + nz * cr;
+              if ((cdx * wnx + cdy * ny + cdz * wnz) / cd >= cutoff + br / cd) { culledCone += 1; continue; }
+            }
+          }
+
+          if (isPageResident) {
+            const pid = clusterMetaU32[o + 12];
+            if (!isPageResident(pid)) { missingPages.add(pid); continue; }
+          }
+          pushClusterInstance(cid, i);
+          lodDistribution[clusterLods[cid]] += 1;
+          selectedClusterDraws += 1;
+          renderedTris += clusterMetaU32[o + 15];
         }
-      }
-      if (hiZ && hiZ.testSphereOccluded(wx, wy, wz, wr, vp16)) {
-        culledHiZ += 1;
         continue;
       }
 
-      visibleInstances += 1;
+      // 100K 海量小实例 WebGL2 批选：消费真 QEM DAG 层 + 15% 屏幕误差滞回防临界翻跳
       const instDist = Math.sqrt(d2) || 1;
-
-      // 屏幕空间误差连续 DAG 切割：从最粗根 LOD 向下找满足 selfErrPx <= tau 的最粗无损层
+      const prev = prevInstLod[i];
       let targetLod = 0;
       for (let l = maxLodLevel; l >= 0; l -= 1) {
-        const ePx = evaluateProjectedErrorPx(lodSelfErr[l] * s, instDist, wr, projScale);
-        if (ePx <= tau) { targetLod = l; break; }
+        const effTau = prev >= 0 ? (l > prev ? tau * 0.92 : (l < prev ? tau * 1.08 : tau)) : tau;
+        if (evaluateProjectedErrorPx(lodSelfErr[l] * s, instDist, wr, projScale, nearP) <= effTau) { targetLod = l; break; }
       }
+      prevInstLod[i] = targetLod;
 
-      // 若目标页尚未流式驻留，记录缺失页并临时回退到最近的已驻留父 LOD（严格无缝零破洞！）
       let emitLod = targetLod;
       if (isPageResident) {
         const candList = lodBuckets[targetLod];
         let allRes = true;
         for (let b = 0; b < candList.length; b += 1) {
-          const pid = clusterMetaU32[candList[b] * 16 + 12];
+          const pid = clusterMetaU32[candList[b] * S + 12];
           if (!isPageResident(pid)) { missingPages.add(pid); allRes = false; }
         }
         if (!allRes) {
-          for (let fallback = targetLod + 1; fallback <= maxLodLevel; fallback += 1) {
-            const fl = lodBuckets[fallback];
+          for (let fb = targetLod + 1; fb <= maxLodLevel; fb += 1) {
+            const fl = lodBuckets[fb];
             let ok = true;
-            for (let b = 0; b < fl.length; b += 1) {
-              if (!isPageResident(clusterMetaU32[fl[b] * 16 + 12])) { ok = false; break; }
-            }
-            if (ok) { emitLod = fallback; break; }
+            for (let b = 0; b < fl.length; b += 1) if (!isPageResident(clusterMetaU32[fl[b] * S + 12])) { ok = false; break; }
+            if (ok) { emitLod = fb; break; }
           }
         }
       }
-
       pushLodInstance(emitLod, i);
       lodDistribution[emitLod] += 1;
-      if (!perClusterMode) {
-        selectedClusterDraws += lodBuckets[emitLod].length;
-        renderedTris += lodTriTotals[emitLod];
-        continue;
-      }
-
-      const vx = dx / instDist, vy = dy / instDist, vz = dz / instDist;
-      const emitList = lodBuckets[emitLod];
-      for (let b = 0; b < emitList.length; b += 1) {
-        const cid = emitList[b];
-        const o = cid * 16;
-        if (enableConeCull) {
-          const cutoff = clusterMetaF32[o + 7];
-          if (cutoff < 0.995) {
-            const dotVal = vx * clusterMetaF32[o + 4] + vy * clusterMetaF32[o + 5] + vz * clusterMetaF32[o + 6];
-            if (dotVal >= cutoff + (clusterMetaF32[o + 3] * s) / instDist) { culledCone += 1; continue; }
-          }
-        }
-        pushClusterInstance(cid, i);
-        selectedClusterDraws += 1;
-        renderedTris += clusterMetaU32[o + 15];
-      }
+      selectedClusterDraws += lodBuckets[emitLod].length;
+      renderedTris += lodTriTotals[emitLod];
     }
 
     return {
-      totalActive,
-      visibleTotal: visibleInstances,
-      culledCount: culledFrustum + culledHiZ,
-      culledFrustum,
-      culledCone,
-      culledHiZ,
-      selectedClusterDraws,
-      renderedTris,
+      totalActive, visibleTotal: visibleInstances, culledCount: culledFrustum + culledHiZ,
+      culledFrustum, culledCone, culledHiZ, selectedClusterDraws, renderedTris,
       sourceLod0Tris: visibleInstances * header.totalLod0Tris,
       lodDistribution: Array.from(lodDistribution),
       missingPages: Array.from(missingPages),
+      perClusterMode,
     };
   }
 
   return {
-    capacity,
-    clusterCount,
-    maxLodLevel,
-    matrices,
-    lodCounts,
-    lodInstanceSlots,
-    clusterCounts,
-    clusterInstanceSlots,
-    lodBuckets,
-    setInstanceTrs,
-    setInstanceMatrix16,
-    applyOriginShift,
-    resetInstances,
-    selectVisibleClusters,
+    capacity, clusterCount, maxLodLevel, matrices, clusterLods,
+    lodBuckets, lodCounts, lodInstanceSlots, clusterCounts, clusterInstanceSlots,
     get instanceCount() { return instanceCount; },
+    setInstanceTrs, setInstanceMatrix16, applyOriginShift, resetInstances, selectVisibleClusters,
   };
 }

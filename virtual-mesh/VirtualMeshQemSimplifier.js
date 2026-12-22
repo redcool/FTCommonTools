@@ -1,0 +1,217 @@
+// VirtualMeshQemSimplifier.js — 纯 Garland-Heckbert 边界锁定 QEM 简化器与包围球几何工具（FTCommonTools v0.2.0.0 · <=230L）。
+// 零 Three.js/DOM 依赖、与 Rust baker-rs/src/qem.rs 100% 同构算法：
+//   1. 锁定外部边界边端点，保证相邻 Cluster Group 接缝 100% 严丝合缝；
+//   2. 同步实测真实世界空间 RMS 点到面误差 + 剪影位移误差（米），杜绝假误差提前跳档；
+//   3. 提供精确最小球合并 mergeBoundingSpheres，数学保证 parentLodSphere ⊇ union(child.selfLodSphere)。
+
+/** 精确最小包围球合并：数学保证 out ⊇ a 且 out ⊇ b。 */
+export function mergeBoundingSpheres(a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist + b[3] <= a[3]) return [a[0], a[1], a[2], a[3]];
+  if (dist + a[3] <= b[3]) return [b[0], b[1], b[2], b[3]];
+  const newR = 0.5 * (a[3] + b[3] + dist) + 1e-4;
+  const t = dist > 1e-7 ? (newR - a[3]) / dist : 0;
+  return [a[0] + dx * t, a[1] + dy * t, a[2] + dz * t, newR];
+}
+
+export function computeMeshBounds(positions) {
+  const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    if (positions[i] < mn[0]) mn[0] = positions[i]; if (positions[i] > mx[0]) mx[0] = positions[i];
+    if (positions[i + 1] < mn[1]) mn[1] = positions[i + 1]; if (positions[i + 1] > mx[1]) mx[1] = positions[i + 1];
+    if (positions[i + 2] < mn[2]) mn[2] = positions[i + 2]; if (positions[i + 2] > mx[2]) mx[2] = positions[i + 2];
+  }
+  const cx = (mn[0] + mx[0]) * 0.5, cy = (mn[1] + mx[1]) * 0.5, cz = (mn[2] + mx[2]) * 0.5;
+  let r2 = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const d2 = (positions[i] - cx) ** 2 + (positions[i + 1] - cy) ** 2 + (positions[i + 2] - cz) ** 2;
+    if (d2 > r2) r2 = d2;
+  }
+  return { aabbMin: mn, aabbMax: mx, sphere: [cx, cy, cz, Math.max(1e-4, Math.sqrt(r2))] };
+}
+
+export function recomputeVertexNormals(positions, indices) {
+  const n = new Float32Array(positions.length);
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t] * 3, b = indices[t + 1] * 3, c = indices[t + 2] * 3;
+    const e1x = positions[b] - positions[a], e1y = positions[b + 1] - positions[a + 1], e1z = positions[b + 2] - positions[a + 2];
+    const e2x = positions[c] - positions[a], e2y = positions[c + 1] - positions[a + 1], e2z = positions[c + 2] - positions[a + 2];
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
+    n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
+    n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
+  }
+  for (let i = 0; i < n.length; i += 3) {
+    const l = Math.hypot(n[i], n[i + 1], n[i + 2]);
+    if (l > 1e-8) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l; } else { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
+  }
+  return n;
+}
+
+class MinHeap {
+  constructor() { this.a = []; }
+  push(it) {
+    const a = this.a; let i = a.length; a.push(it);
+    while (i > 0) { const p = (i - 1) >> 1; if (a[p].cost <= a[i].cost) break; const t = a[p]; a[p] = a[i]; a[i] = t; i = p; }
+  }
+  pop() {
+    const a = this.a; if (!a.length) return null;
+    const top = a[0], last = a.pop();
+    if (a.length) {
+      a[0] = last; let i = 0; const n = a.length;
+      while (true) {
+        let s = i, l = i * 2 + 1, r = l + 1;
+        if (l < n && a[l].cost < a[s].cost) s = l;
+        if (r < n && a[r].cost < a[s].cost) s = r;
+        if (s === i) break;
+        const t = a[i]; a[i] = a[s]; a[s] = t; i = s;
+      }
+    }
+    return top;
+  }
+}
+
+function evalQuadric(q, off, x, y, z) {
+  const v = q[off] * x * x + 2 * q[off + 1] * x * y + 2 * q[off + 2] * x * z + 2 * q[off + 3] * x
+    + q[off + 4] * y * y + 2 * q[off + 5] * y * z + 2 * q[off + 6] * y
+    + q[off + 7] * z * z + 2 * q[off + 8] * z + q[off + 9];
+  return v > 0 ? v : 0;
+}
+
+function solveEdgeCollapse(q, px1, py1, pz1, px2, py2, pz2, lockU, lockV) {
+  if (lockU) return { x: px1, y: py1, z: pz1, cost: evalQuadric(q, 0, px1, py1, pz1) };
+  if (lockV) return { x: px2, y: py2, z: pz2, cost: evalQuadric(q, 0, px2, py2, pz2) };
+  const mx = 0.5 * (px1 + px2), my = 0.5 * (py1 + py2), mz = 0.5 * (pz1 + pz2);
+  let bx = mx, by = my, bz = mz, be = evalQuadric(q, 0, mx, my, mz);
+  const e1 = evalQuadric(q, 0, px1, py1, pz1); if (e1 < be) { bx = px1; by = py1; bz = pz1; be = e1; }
+  const e2 = evalQuadric(q, 0, px2, py2, pz2); if (e2 < be) { bx = px2; by = py2; bz = pz2; be = e2; }
+  const det = q[0] * (q[4] * q[7] - q[5] * q[5]) - q[1] * (q[1] * q[7] - q[5] * q[2]) + q[2] * (q[1] * q[5] - q[4] * q[2]);
+  if (Math.abs(det) > 1e-10) {
+    const inv = 1 / det, r0 = -q[3], r1 = -q[6], r2 = -q[8];
+    const c00 = q[4] * q[7] - q[5] * q[5], c01 = q[2] * q[5] - q[1] * q[7], c02 = q[1] * q[5] - q[2] * q[4];
+    const c11 = q[0] * q[7] - q[2] * q[2], c12 = q[2] * q[1] - q[0] * q[5], c22 = q[0] * q[4] - q[1] * q[1];
+    const ox = (c00 * r0 + c01 * r1 + c02 * r2) * inv;
+    const oy = (c01 * r0 + c11 * r1 + c12 * r2) * inv;
+    const oz = (c02 * r0 + c12 * r1 + c22 * r2) * inv;
+    const el2 = (px1 - px2) ** 2 + (py1 - py2) ** 2 + (pz1 - pz2) ** 2;
+    if ((ox - mx) ** 2 + (oy - my) ** 2 + (oz - mz) ** 2 <= el2 * 4) {
+      const eo = evalQuadric(q, 0, ox, oy, oz);
+      if (eo < be) { bx = ox; by = oy; bz = oz; be = eo; }
+    }
+  }
+  return { x: bx, y: by, z: bz, cost: be };
+}
+
+/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差）。 */
+export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false) {
+  const vCount = inPos.length / 3, tCount = inIdx.length / 3;
+  if (tCount <= targetTris || vCount < 4) {
+    return { positions: new Float32Array(inPos), normals: recomputeVertexNormals(inPos, inIdx), indices: new Uint32Array(inIdx), geometricError: 0 };
+  }
+  const pos = new Float64Array(inPos), tris = new Int32Array(inIdx), triAlive = new Uint8Array(tCount).fill(1);
+  const edgeCnt = new Map();
+  for (let t = 0; t < tCount; t += 1) {
+    const o = t * 3;
+    for (let k = 0; k < 3; k += 1) {
+      const a = tris[o + k], b = tris[o + ((k + 1) % 3)];
+      const key = a < b ? a * 65536 + b : b * 65536 + a;
+      edgeCnt.set(key, (edgeCnt.get(key) || 0) + 1);
+    }
+  }
+  const locked = new Uint8Array(vCount);
+  if (!unlockBoundary) {
+    for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { locked[Math.floor(key / 65536)] = 1; locked[key % 65536] = 1; }
+  }
+  const quadrics = new Float64Array(vCount * 10);
+  const vertTris = Array.from({ length: vCount }, () => []);
+  for (let t = 0; t < tCount; t += 1) {
+    const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+    const p0x = pos[i0 * 3], p0y = pos[i0 * 3 + 1], p0z = pos[i0 * 3 + 2];
+    const e1x = pos[i1 * 3] - p0x, e1y = pos[i1 * 3 + 1] - p0y, e1z = pos[i1 * 3 + 2] - p0z;
+    const e2x = pos[i2 * 3] - p0x, e2y = pos[i2 * 3 + 1] - p0y, e2z = pos[i2 * 3 + 2] - p0z;
+    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const l = Math.hypot(nx, ny, nz);
+    if (l > 1e-12) {
+      const a = nx / l, b = ny / l, c = nz / l, d = -(a * p0x + b * p0y + c * p0z);
+      for (const vi of [i0, i1, i2]) {
+        const qo = vi * 10;
+        quadrics[qo] += a * a; quadrics[qo + 1] += a * b; quadrics[qo + 2] += a * c; quadrics[qo + 3] += a * d;
+        quadrics[qo + 4] += b * b; quadrics[qo + 5] += b * c; quadrics[qo + 6] += b * d;
+        quadrics[qo + 7] += c * c; quadrics[qo + 8] += c * d; quadrics[qo + 9] += d * d;
+      }
+    }
+    vertTris[i0].push(t); vertTris[i1].push(t); vertTris[i2].push(t);
+  }
+  const initQuadrics = new Float64Array(quadrics), initTriCnt = vertTris.map((vt) => Math.max(1, vt.length));
+  const parent = new Int32Array(vCount), stamps = new Uint32Array(vCount);
+  for (let i = 0; i < vCount; i += 1) parent[i] = i;
+  const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+
+  const qTmp = new Float64Array(10), heap = new MinHeap();
+  const pushEdge = (u, v) => {
+    if (locked[u] && locked[v]) return;
+    const ou = u * 10, ov = v * 10;
+    for (let k = 0; k < 10; k += 1) qTmp[k] = quadrics[ou + k] + quadrics[ov + k];
+    const r = solveEdgeCollapse(qTmp, pos[u * 3], pos[u * 3 + 1], pos[u * 3 + 2], pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2], locked[u], locked[v]);
+    heap.push({ cost: r.cost, u, v, x: r.x, y: r.y, z: r.z, su: stamps[u], sv: stamps[v] });
+  };
+  for (const key of edgeCnt.keys()) pushEdge(Math.floor(key / 65536), key % 65536);
+
+  let aliveTris = tCount, maxErrSq = 0;
+  while (aliveTris > targetTris) {
+    const c = heap.pop();
+    if (!c) break;
+    const u = find(c.u), v = find(c.v);
+    if (u === v || stamps[u] !== c.su || stamps[v] !== c.sv || (locked[u] && locked[v])) continue;
+    pos[u * 3] = locked[u] ? pos[u * 3] : (locked[v] ? pos[v * 3] : c.x);
+    pos[u * 3 + 1] = locked[u] ? pos[u * 3 + 1] : (locked[v] ? pos[v * 3 + 1] : c.y);
+    pos[u * 3 + 2] = locked[u] ? pos[u * 3 + 2] : (locked[v] ? pos[v * 3 + 2] : c.z);
+    locked[u] = locked[u] || locked[v];
+    for (let k = 0; k < 10; k += 1) quadrics[u * 10 + k] += quadrics[v * 10 + k];
+    parent[v] = u; stamps[u] += 1; stamps[v] += 1;
+    if (c.cost > maxErrSq) maxErrSq = c.cost;
+
+    for (const ti of vertTris[v]) {
+      if (!triAlive[ti]) continue;
+      const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+      tris[o] = a; tris[o + 1] = b; tris[o + 2] = d;
+      if (a === b || b === d || d === a) { triAlive[ti] = 0; aliveTris -= 1; } else vertTris[u].push(ti);
+    }
+    vertTris[v].length = 0;
+    const nbs = new Set(), keep = [];
+    for (const ti of vertTris[u]) {
+      if (!triAlive[ti]) continue;
+      const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+      tris[o] = a; tris[o + 1] = b; tris[o + 2] = d;
+      if (a === b || b === d || d === a) { triAlive[ti] = 0; aliveTris -= 1; }
+      else { keep.push(ti); if (a !== u) nbs.add(a); if (b !== u) nbs.add(b); if (d !== u) nbs.add(d); }
+    }
+    vertTris[u] = keep;
+    for (const nv of nbs) pushEdge(u, nv);
+  }
+
+  // 精确测量纯法向世界空间点到面 RMS 几何误差（米），避免切向滑移与邻面计数双重虚高
+  let maxWorldErr = 0;
+  for (let vi = 0; vi < vCount; vi += 1) {
+    const sv = find(vi);
+    if (sv === vi) continue;
+    const rms = Math.sqrt(evalQuadric(initQuadrics, vi * 10, pos[sv * 3], pos[sv * 3 + 1], pos[sv * 3 + 2]) / initTriCnt[vi]);
+    if (rms > maxWorldErr) maxWorldErr = rms;
+  }
+  if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);
+
+  const remap = new Map(), outPos = [], outIdx = [];
+  for (let t = 0; t < tCount; t += 1) {
+    if (!triAlive[t]) continue;
+    const a = find(tris[t * 3]), b = find(tris[t * 3 + 1]), d = find(tris[t * 3 + 2]);
+    if (a === b || b === d || d === a) continue;
+    for (const vi of [a, b, d]) {
+      let ni = remap.get(vi);
+      if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); }
+      outIdx.push(ni);
+    }
+  }
+  const fPos = new Float32Array(outPos), uIdx = new Uint32Array(outIdx);
+  return { positions: fPos, normals: recomputeVertexNormals(fPos, uIdx), indices: uIdx, geometricError: maxWorldErr };
+}

@@ -179,7 +179,7 @@ pub fn simplify_boundary_locked(
     }
     let locked_boundary_verts = locked.iter().filter(|&&b| b).count();
 
-    // 2. Build vertex quadrics & adjacency.
+    // 2. Build vertex quadrics & adjacency (keep initial per-vertex quadrics for true world-space deviation).
     let mut quadrics = vec![Quadric::default(); v_count];
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); v_count];
     for (ti, tri) in tris.iter().enumerate() {
@@ -204,6 +204,8 @@ pub fn simplify_boundary_locked(
             vert_tris[vi].push(ti);
         }
     }
+    let init_quadrics = quadrics.clone();
+    let init_tri_counts: Vec<usize> = vert_tris.iter().map(|v| v.len().max(1)).collect();
 
     // Union-Find redirect + version stamps
     let mut parent: Vec<usize> = (0..v_count).collect();
@@ -308,7 +310,23 @@ pub fn simplify_boundary_locked(
         }
     }
 
-    // 4. Compact surviving vertices and triangles.
+    // 4. Measure true normal-direction world-space geometric error (exact per-vertex RMS point-to-plane distance in meters,
+    // zero tangential edge-slide inflation & zero incident-plane-count bias) so DAG switches strictly at <= tau pixels!
+    let mut max_world_err = 0.0f64;
+    for vi in 0..v_count {
+        let surv = find(&mut parent, vi);
+        if surv == vi { continue; }
+        let p_new = pos[surv];
+        let plane_rms = (init_quadrics[vi].eval(p_new) / (init_tri_counts[vi] as f64)).sqrt();
+        if plane_rms > max_world_err {
+            max_world_err = plane_rms;
+        }
+    }
+    if max_world_err <= 1e-6 {
+        max_world_err = (max_err_sq / 6.0).sqrt();
+    }
+
+    // 5. Compact surviving vertices and triangles.
     let mut remap: HashMap<usize, u32> = HashMap::new();
     let mut out_pos: Vec<[f32; 3]> = Vec::new();
     let mut out_idx: Vec<u32> = Vec::with_capacity(alive_tris * 3);
@@ -330,7 +348,7 @@ pub fn simplify_boundary_locked(
         positions: out_pos,
         normals: out_normals,
         indices: out_idx,
-        geometric_error: max_err_sq.sqrt() as f32,
+        geometric_error: max_world_err as f32,
         locked_boundary_verts,
     }
 }

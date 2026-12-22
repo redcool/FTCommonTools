@@ -20,10 +20,25 @@ pub struct DagCluster {
     pub aabb_min: [f32; 3],
     pub aabb_max: [f32; 3],
     pub bound_sphere: [f32; 4],
+    pub self_lod_sphere: [f32; 4],
+    pub parent_lod_sphere: [f32; 4],
     pub cone_and_cutoff: [f32; 4],
     pub self_error: f32,
     pub parent_error: f32,
     pub morton_code: u32,
+}
+
+/// Exact minimal enclosing sphere merge: guarantees `out ⊇ a` and `out ⊇ b` (monotonic Nanite DAG invariant).
+pub fn merge_spheres(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let dz = b[2] - a[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist + b[3] <= a[3] { return a; }
+    if dist + a[3] <= b[3] { return b; }
+    let new_r = 0.5 * (a[3] + b[3] + dist) + 1e-4;
+    let t = if dist > 1e-7 { (new_r - a[3]) / dist } else { 0.0 };
+    [a[0] + dx * t, a[1] + dy * t, a[2] + dz * t, new_r]
 }
 
 pub struct BuiltVirtualMeshDag {
@@ -263,6 +278,8 @@ pub fn partition_into_clusters_adjacency(
                 aabb_min,
                 aabb_max,
                 bound_sphere,
+                self_lod_sphere: bound_sphere,
+                parent_lod_sphere: bound_sphere,
                 cone_and_cutoff: cone,
                 self_error,
                 parent_error: 1.0e30,
@@ -399,18 +416,30 @@ pub fn build_virtual_mesh_dag(positions: &[[f32; 3]], indices: &[u32]) -> BuiltV
             }
 
             let max_child_err = slice.iter().map(|&ci| all_clusters[ci].self_error).fold(0.0f32, f32::max);
-            let norm_qem = (simp.geometric_error * 0.14).clamp(root_sphere[3] * 0.015, root_sphere[3] * 0.18);
-            let target_step = root_sphere[3] * 0.032 * (1.42f32).powi((next_lod as i32) - 1);
-            let group_err = (max_child_err + norm_qem.min(target_step * 1.35).max(target_step * 0.75)).max(max_child_err + 1e-4);
+            let real_qem_err = simp.geometric_error.max(root_sphere[3] * 0.002);
+            let group_err = (max_child_err + real_qem_err).max(max_child_err + 1e-4);
 
+            // Compute strict enclosing group LOD sphere: group_sphere ⊇ union(child.self_lod_sphere) ∪ parent_geom
+            let (_, _, simp_sphere) = compute_bounds(&simp.positions);
+            let mut group_sphere = simp_sphere;
             for &ci in &slice {
-                all_clusters[ci].parent_error = group_err;
+                group_sphere = merge_spheres(group_sphere, all_clusters[ci].self_lod_sphere);
             }
 
-            let parents = partition_into_clusters_adjacency(
+            // Guarantee bit-identical parent error & sphere on every child AND every parent in this group!
+            for &ci in &slice {
+                all_clusters[ci].parent_error = group_err;
+                all_clusters[ci].parent_lod_sphere = group_sphere;
+            }
+
+            let mut parents = partition_into_clusters_adjacency(
                 &simp.positions, &simp.normals, &simp.indices,
                 next_lod, group_id, group_err, root_min, root_inv_ext, &mut next_id,
             );
+            for p in &mut parents {
+                p.self_lod_sphere = group_sphere;
+                p.parent_lod_sphere = group_sphere;
+            }
             group_id += 1;
 
             let base = all_clusters.len();

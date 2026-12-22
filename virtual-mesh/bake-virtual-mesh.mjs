@@ -31,7 +31,15 @@ export function runRustVirtualMeshBaker({
   const exeName = process.platform === 'win32' ? 'ft-virtual-mesh-baker.exe' : 'ft-virtual-mesh-baker';
   const exePath = path.join(targetDir, 'release', exeName);
 
-  if (!fs.existsSync(exePath)) {
+  const srcDir = path.join(BAKER_CRATE_DIR, 'src');
+  let needsBuild = !fs.existsSync(exePath);
+  if (!needsBuild && fs.existsSync(srcDir)) {
+    const exeMtime = fs.statSync(exePath).mtimeMs;
+    for (const f of fs.readdirSync(srcDir)) {
+      if (f.endsWith('.rs') && fs.statSync(path.join(srcDir, f)).mtimeMs > exeMtime) { needsBuild = true; break; }
+    }
+  }
+  if (needsBuild) {
     const build = spawnSync('cargo', ['build', '--release', '--target-dir', targetDir], {
       cwd: BAKER_CRATE_DIR, encoding: 'utf8', shell: false,
     });
