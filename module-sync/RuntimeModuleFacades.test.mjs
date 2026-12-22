@@ -166,22 +166,25 @@ const UNIFIED_FACADE_CONTRACTS = Object.freeze([
       'createThreeFtInstanceRenderer',
     ],
   },
-  // FTCommonTools v0.1.8.0 FT-Nanite 虚拟几何（Rust Cluster DAG + Range 流式页池 + 软光栅 + WGSL VisBuffer）
+  // FTCommonTools v0.1.9.0 VirtualMesh 虚拟网格（Rust 邻接图 Cluster DAG + 64m 增量分块烘焙 + Range 流式页池 + 软光栅 + 原生 WebGPU VisBuffer）
   {
-    moduleName: 'ft-nanite',
+    moduleName: 'virtual-mesh',
     requiredExports: [
-      'FTVG_MAGIC',
-      'parseFtvgHeaderAndTables',
+      'FTVM_MAGIC',
+      'parseFtvmHeaderAndTables',
       'decodeClusterFromPageBytes',
-      'encodeMultiLodMeshesToFtvg',
-      'createFtNaniteDagSelector',
-      'createFtNanitePageArena',
-      'createFtNaniteSoftwareRasterizer',
-      'createThreeFtNaniteRenderer',
-      'WGSL_FT_NANITE_DAG_CULL_COMPUTE',
-      'WGSL_FT_NANITE_VISBUFFER_VERT',
-      'WGSL_FT_NANITE_VISBUFFER_FRAG',
-      'WGSL_FT_NANITE_VISBUFFER_RESOLVE_COMPUTE',
+      'encodeMultiLodMeshesToFtvm',
+      'createVirtualMeshDagSelector',
+      'createVirtualMeshPageArena',
+      'createVirtualMeshSoftwareRasterizer',
+      'createThreeVirtualMeshRenderer',
+      'packFtvmAssetsToGpuMegabuffer',
+      'createWebGpuVirtualMeshRenderer',
+      'WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE',
+      'WGSL_VIRTUAL_MESH_VISBUFFER_VERT',
+      'WGSL_VIRTUAL_MESH_VISBUFFER_FRAG',
+      'WGSL_VIRTUAL_MESH_RESOLVE_VERT',
+      'WGSL_VIRTUAL_MESH_RESOLVE_FRAG',
     ],
   },
 ]);
@@ -346,7 +349,7 @@ test('4. module-sync 无损同步全部新增运行期 index.js 门面并继续�
 test('5. 双仓单一真源治理门禁：package.json 版本号合规、net-sync 标注 @deprecated-in-favor-of 且 100% 保持兼容导出', async () => {
   const pkg = JSON.parse(await readFile(path.join(COMMON_TOOLS_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'ft-common-tools');
-  assert.equal(pkg.version, '0.1.8.0');
+  assert.equal(pkg.version, '0.1.9.0');
   assert.equal(pkg.exports['./*'], './*');
   assert.equal(pkg.type, 'module');
 

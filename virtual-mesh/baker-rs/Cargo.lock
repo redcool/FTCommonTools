@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "ft-nanite-baker"
-version = "0.1.8"
+name = "ft-virtual-mesh-baker"
+version = "0.1.9"

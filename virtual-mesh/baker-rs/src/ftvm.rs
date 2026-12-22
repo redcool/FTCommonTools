@@ -1,14 +1,9 @@
-// ftvg.rs — .ftvg (FT Virtual Geometry) Binary Page Container Encoder.
-// Layout (little-endian, 16-byte GPU-aligned metadata):
-//   [0..64)      Header (64B)
-//   [64..)       PageTable (page_count * 24B) — byte_offset/byte_length for HTTP/2 Range streaming
-//   [meta..)     ClusterMeta (cluster_count * 64B) — directly uploadable to WebGPU storage buffer
-//   [pages..)    Streaming Pages (<=64KB each), containing quantized 16-bit positions + Oct8 normals + u8 local indices.
+// ftvm.rs — .ftvm (FT VirtualMesh) Binary Page Container Encoder (v1, 16-byte GPU-aligned).
 
-use crate::dag::{BuiltNaniteDag, DagCluster};
+use crate::dag::{BuiltVirtualMeshDag, DagCluster};
 
-pub const FTVG_MAGIC: &[u8; 4] = b"FTVG";
-pub const FTVG_VERSION: u32 = 1;
+pub const FTVM_MAGIC: &[u8; 4] = b"FTVM";
+pub const FTVM_VERSION: u32 = 1;
 pub const DEFAULT_PAGE_BUDGET_BYTES: usize = 65536;
 
 fn encode_oct_i8(n: [f32; 3]) -> [i8; 2] {
@@ -22,16 +17,13 @@ fn encode_oct_i8(n: [f32; 3]) -> [i8; 2] {
         ox = nx;
         oy = ny;
     }
-    let qx = (ox.clamp(-1.0, 1.0) * 127.0).round() as i8;
-    let qy = (oy.clamp(-1.0, 1.0) * 127.0).round() as i8;
-    [qx, qy]
+    [(ox.clamp(-1.0, 1.0) * 127.0).round() as i8, (oy.clamp(-1.0, 1.0) * 127.0).round() as i8]
 }
 
 fn encode_cluster_payload(c: &DagCluster) -> Vec<u8> {
     let v_count = c.positions.len();
     let i_count = c.local_indices.len();
     let idx_padded = (i_count + 3) & !3;
-    // 24B (aabb min + extent) + v_count * 8B + idx_padded
     let mut buf = Vec::with_capacity(24 + v_count * 8 + idx_padded);
 
     let ext = [
@@ -56,21 +48,16 @@ fn encode_cluster_payload(c: &DagCluster) -> Vec<u8> {
     }
 
     buf.extend_from_slice(&c.local_indices);
-    while buf.len() % 4 != 0 {
-        buf.push(0);
-    }
+    while buf.len() % 4 != 0 { buf.push(0); }
     buf
 }
 
-pub struct EncodedFtvg {
+pub struct EncodedFtvm {
     pub bytes: Vec<u8>,
     pub page_count: u32,
-    #[allow(dead_code)]
-    pub total_payload_bytes: usize,
 }
 
-pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFtvg {
-    // Sort clusters coarse-to-fine (highest LOD root first!) so Page 0 always holds the root streaming pages!
+pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> EncodedFtvm {
     let mut sorted_order: Vec<usize> = (0..dag.clusters.len()).collect();
     sorted_order.sort_by(|&a, &b| {
         let ca = &dag.clusters[a];
@@ -85,10 +72,7 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
         lod_min: u32,
         lod_max: u32,
     }
-    struct ClusterPlacement {
-        page_id: u32,
-        offset_in_page: u32,
-    }
+    struct ClusterPlacement { page_id: u32, offset_in_page: u32 }
 
     let mut pages: Vec<PageEntry> = Vec::new();
     let mut placements: Vec<ClusterPlacement> = Vec::with_capacity(sorted_order.len());
@@ -97,7 +81,6 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
     let mut cur_count: u32 = 0;
     let mut cur_lod_min: u32 = u32::MAX;
     let mut cur_lod_max: u32 = 0;
-
     let budget = page_budget.max(4096);
 
     for (out_idx, &orig_idx) in sorted_order.iter().enumerate() {
@@ -134,19 +117,14 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
         });
     }
 
-    let header_size = 64u32;
-    let page_table_offset = header_size;
-    let page_table_size = (pages.len() * 24) as u32;
-    let cluster_meta_offset = (page_table_offset + page_table_size + 15) & !15;
-    let cluster_meta_size = (sorted_order.len() * 64) as u32;
-    let pages_data_offset = (cluster_meta_offset + cluster_meta_size + 15) & !15;
+    let page_table_offset = 64u32;
+    let cluster_meta_offset = (page_table_offset + (pages.len() * 24) as u32 + 15) & !15;
+    let pages_data_offset = (cluster_meta_offset + (sorted_order.len() * 64) as u32 + 15) & !15;
+    let total_payload: usize = pages.iter().map(|p| p.data.len()).sum();
+    let mut out = Vec::with_capacity(pages_data_offset as usize + total_payload);
 
-    let total_payload_bytes: usize = pages.iter().map(|p| p.data.len()).sum();
-    let mut out = Vec::with_capacity(pages_data_offset as usize + total_payload_bytes);
-
-    // 1. Header (64B)
-    out.extend_from_slice(FTVG_MAGIC);
-    out.extend_from_slice(&FTVG_VERSION.to_le_bytes());
+    out.extend_from_slice(FTVM_MAGIC);
+    out.extend_from_slice(&FTVM_VERSION.to_le_bytes());
     out.extend_from_slice(&(sorted_order.len() as u32).to_le_bytes());
     out.extend_from_slice(&dag.group_count.to_le_bytes());
     out.extend_from_slice(&(pages.len() as u32).to_le_bytes());
@@ -157,10 +135,8 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
     out.extend_from_slice(&page_table_offset.to_le_bytes());
     out.extend_from_slice(&cluster_meta_offset.to_le_bytes());
     out.extend_from_slice(&pages_data_offset.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes()); // reserved
-    debug_assert_eq!(out.len(), 64);
+    out.extend_from_slice(&0u32.to_le_bytes());
 
-    // 2. PageTable (page_count * 24B)
     let mut running_offset = pages_data_offset;
     for p in &pages {
         let len = p.data.len() as u32;
@@ -174,7 +150,6 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
     }
     while out.len() < cluster_meta_offset as usize { out.push(0); }
 
-    // 3. ClusterMeta (cluster_count * 64B, 16-byte GPU-aligned)
     for (out_idx, &orig_idx) in sorted_order.iter().enumerate() {
         let c = &dag.clusters[orig_idx];
         let pl = &placements[out_idx];
@@ -190,11 +165,7 @@ pub fn encode_ftvg_binary(dag: &BuiltNaniteDag, page_budget: usize) -> EncodedFt
         out.extend_from_slice(&((c.local_indices.len() / 3) as u32).to_le_bytes());
     }
     while out.len() < pages_data_offset as usize { out.push(0); }
+    for p in &pages { out.extend_from_slice(&p.data); }
 
-    // 4. Streaming Pages Data
-    for p in &pages {
-        out.extend_from_slice(&p.data);
-    }
-
-    EncodedFtvg { bytes: out, page_count: pages.len() as u32, total_payload_bytes }
+    EncodedFtvm { bytes: out, page_count: pages.len() as u32 }
 }

@@ -36,13 +36,14 @@ const REFACTORED_ORCHESTRATOR_LIMITS = Object.freeze({
   'static-dev-server/EditorSyncRouter.js': 240,
   'ft-instance/FtInstanceBatchKernel.js': 220,
   'ft-instance/ThreeFtInstanceAdapter.js': 180,
-  'ft-nanite/FtvgBinaryFormat.js': 360,
-  'ft-nanite/FtNaniteDagSelector.js': 300,
-  'ft-nanite/FtNanitePageArena.js': 260,
-  'ft-nanite/FtNaniteSoftwareRasterizer.js': 280,
-  'ft-nanite/FtNaniteWgslShaders.js': 280,
-  'ft-nanite/ThreeFtNaniteAdapter.js': 320,
-  'ft-nanite/bake-ftvg.mjs': 120,
+  'virtual-mesh/FtvmBinaryFormat.js': 360,
+  'virtual-mesh/VirtualMeshDagSelector.js': 300,
+  'virtual-mesh/VirtualMeshPageArena.js': 260,
+  'virtual-mesh/VirtualMeshSoftwareRasterizer.js': 280,
+  'virtual-mesh/VirtualMeshWgslShaders.js': 280,
+  'virtual-mesh/ThreeVirtualMeshAdapter.js': 320,
+  'virtual-mesh/WebGpuVirtualMeshRenderer.js': 380,
+  'virtual-mesh/bake-virtual-mesh.mjs': 120,
 });
 
 /** 本轮抽离的 6 个纯核心子单元（各自强制 <= 600 行，且严禁反向导入调度器） */

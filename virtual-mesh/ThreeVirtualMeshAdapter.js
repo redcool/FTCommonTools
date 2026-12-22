@@ -5,9 +5,9 @@
 //   - 固定显存预算 LRU 页池 + HTTP/2 Range 206 按需流式拉页（根 LOD 页永久驻留，零破洞回退）；
 //   - 逐顶点 `aClusterId` 与 `userData.ftLodTier` 完整保留，全局 X-Ray 零闪烁 Nanite 簇马赛克 + 连续 LOD0~LOD8 彩虹热力色 100% 生效！
 
-import { parseFtvgHeaderAndTables } from './FtvgBinaryFormat.js';
-import { createFtNaniteDagSelector } from './FtNaniteDagSelector.js';
-import { createFtNanitePageArena } from './FtNanitePageArena.js';
+import { parseFtvgHeaderAndTables } from './FtvmBinaryFormat.js';
+import { createFtNaniteDagSelector } from './VirtualMeshDagSelector.js';
+import { createFtNanitePageArena } from './VirtualMeshPageArena.js';
 
 /** 创建 FT-Nanite 虚拟几何 Three.js 场景渲染适配器（WebGL2/WebGPU 通用，<=9 DC + Range 206 流式）。 */
 export function createThreeFtNaniteRenderer({

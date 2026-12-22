@@ -1,0 +1,214 @@
+// VirtualMesh.test.mjs — FTCommonTools/virtual-mesh 全链路单测：
+//   1. Rust 1.95 邻接图分簇单物体烘焙 (.ftvm) + DAG 单调误差不变量 + 量化解码；
+//   2. Rust 1.95 多核 64m 场景分块全烘焙 + 修改单块内容哈希增量重烘（15 块跳过、仅重烘 1 块）；
+//   3. HTTP/2 Range 206 流式页池（根页钉住 + 预算 LRU 淘汰）；
+//   4. 屏幕误差 DAG 连续选簇 + CPU 软光栅 VisBuffer 与 4 级 Hi-Z 金字塔；
+//   5. 多独特资产 GPU Megabuffer 打包 + 5 套原生 WGSL + ThreeVirtualMeshAdapter 4 轮 +0/+0。
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  FTVM_MAGIC,
+  parseFtvmHeaderAndTables,
+  decodeClusterFromPageBytes,
+  encodeMultiLodMeshesToFtvm,
+  evaluateProjectedErrorPx,
+  createVirtualMeshDagSelector,
+  createVirtualMeshPageArena,
+  createVirtualMeshSoftwareRasterizer,
+  VISBUFFER_EMPTY_PIXEL,
+  createThreeVirtualMeshRenderer,
+  packFtvmAssetsToGpuMegabuffer,
+  WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
+  WGSL_VIRTUAL_MESH_VISBUFFER_VERT,
+  WGSL_VIRTUAL_MESH_VISBUFFER_FRAG,
+  WGSL_VIRTUAL_MESH_RESOLVE_VERT,
+  WGSL_VIRTUAL_MESH_RESOLVE_FRAG,
+} from './index.js';
+import { runRustVirtualMeshBaker } from './bake-virtual-mesh.mjs';
+
+function makeSphereLodMesh(segs, rings, radius = 0.65) {
+  const pos = [], idx = [];
+  for (let y = 0; y <= rings; y += 1) {
+    const phi = (y / rings) * Math.PI;
+    for (let x = 0; x <= segs; x += 1) {
+      const theta = (x / segs) * Math.PI * 2;
+      pos.push(-radius * Math.cos(theta) * Math.sin(phi), radius * Math.cos(phi), radius * Math.sin(theta) * Math.sin(phi));
+    }
+  }
+  const stride = segs + 1;
+  for (let y = 0; y < rings; y += 1) {
+    for (let x = 0; x < segs; x += 1) {
+      const a = y * stride + x, b = a + 1, c = a + stride, d = c + 1;
+      if (y > 0) idx.push(a, c, b);
+      if (y < rings - 1) idx.push(b, c, d);
+    }
+  }
+  return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };
+}
+
+test('TC-VM-01: Rust 1.95 邻接图分簇单物体烘焙 .ftvm，DAG 误差严格单调且量化解码无损还原', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-vm-asset-'));
+  const outFtvm = path.join(tmpDir, 'rock-5120.ftvm');
+  try {
+    const stats = runRustVirtualMeshBaker({ mode: 'asset', outputPath: outFtvm, subdiv: 4, displace: 0.14 });
+    assert.equal(stats.ok, true);
+    assert.equal(stats.lod0Tris, 5120);
+    assert.ok(stats.maxLodLevel >= 6, `应折叠至 >=6 档连续 DAG，实际 ${stats.maxLodLevel}`);
+    assert.equal(stats.lodClusters[stats.lodClusters.length - 1], 1, '顶层必须收口至 1 个根簇');
+
+    const bytes = fs.readFileSync(outFtvm);
+    const parsed = parseFtvmHeaderAndTables(bytes);
+    assert.equal(parsed.header.clusterCount, stats.clusterCount);
+    assert.equal(parsed.hasInlinePages, true);
+    for (let c = 0; c < parsed.header.clusterCount; c += 1) {
+      const o = c * 16;
+      assert.ok(parsed.clusterMetaF32[o + 9] > parsed.clusterMetaF32[o + 8], `簇 ${c} 违反 DAG 单调误差`);
+    }
+    const p0 = parsed.pageTable[0];
+    const c0 = decodeClusterFromPageBytes(
+      bytes.subarray(p0.byteOffset, p0.byteOffset + p0.byteLength),
+      parsed.clusterMetaU32[13], parsed.clusterMetaU32[14], parsed.clusterMetaU32[15]
+    );
+    assert.ok(c0.positions.length >= 9 && c0.indices.length >= 3);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-VM-02: Rust 1.95 多核 64m 场景全烘焙 + 修改单块内容哈希增量重烘（15 块跳过、仅重烘 1 块）', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-vm-chunks-'));
+  try {
+    const full = runRustVirtualMeshBaker({ mode: 'scene', outDir: tmpDir, subdiv: 3, chunkSize: 64 });
+    assert.equal(full.ok, true);
+    assert.equal(full.totalChunks, 16);
+    assert.equal(full.bakedChunks, 16);
+    assert.equal(full.skippedChunks, 0);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'chunk-manifest.json')), true);
+
+    // 模拟 Houdini/Agent 仅修改了 (0, 0) 块内的一栋建筑，执行增量重烘
+    const inc = runRustVirtualMeshBaker({ mode: 'incremental', outDir: tmpDir, subdiv: 3, chunkSize: 64, dirtyCx: 0, dirtyCz: 0 });
+    assert.equal(inc.ok, true);
+    assert.equal(inc.totalChunks, 16);
+    assert.equal(inc.bakedChunks, 1, '增量模式仅允许重烘被修改的 1 个块');
+    assert.equal(inc.skippedChunks, 15, '其余 15 个未改动块必须 100% 跳过');
+    assert.deepEqual(inc.bakedKeys, ['chunk_0_0']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-VM-03: HTTP/2 Range 206 流式页池（根页钉住 + 按需流式 + 销毁归零）', async () => {
+  const rawFtvm = encodeMultiLodMeshesToFtvm({
+    lodMeshes: [
+      { ...makeSphereLodMesh(24, 16), error: 0 },
+      { ...makeSphereLodMesh(14, 10), error: 0.02 },
+      { ...makeSphereLodMesh(8, 6), error: 0.08 },
+      { ...makeSphereLodMesh(6, 4), error: 0.25 },
+    ],
+    pageBudgetBytes: 4096,
+  });
+  const parsed = parseFtvmHeaderAndTables(rawFtvm);
+  const ranges = [];
+  const mockFetch = async (_u, init) => {
+    const rng = String(init?.headers?.Range || '');
+    ranges.push(rng);
+    const m = /^bytes=(\d+)-(\d+)$/.exec(rng);
+    const slice = rawFtvm.slice(Number(m[1]), Number(m[2]) + 1);
+    return { ok: true, status: 206, arrayBuffer: async () => slice.buffer };
+  };
+  const arena = createVirtualMeshPageArena({
+    header: parsed.header, pageTable: parsed.pageTable, clusterMetaU32: parsed.clusterMetaU32,
+    vramBudgetBytes: 64 * 1024, assetUrl: '/mock/test.ftvm', inlineBuffer: null, fetchImpl: mockFetch,
+  });
+  await arena.requestPages([0, 1]);
+  assert.equal(arena.isPageResident(0), true);
+  assert.equal(arena.isPageResident(1), true);
+  assert.equal(ranges.length, 2);
+  arena.dispose();
+  assert.equal(arena.getStats().residentBytes, 0);
+});
+
+test('TC-VM-04: 屏幕误差 DAG 连续选簇 + CPU 软光栅 VisBuffer 与 4 级 Hi-Z 金字塔', () => {
+  const rawFtvm = encodeMultiLodMeshesToFtvm({
+    lodMeshes: [
+      { ...makeSphereLodMesh(20, 14), error: 0 },
+      { ...makeSphereLodMesh(12, 8), error: 0.025 },
+      { ...makeSphereLodMesh(6, 4), error: 0.14 },
+    ],
+  });
+  const parsed = parseFtvmHeaderAndTables(rawFtvm);
+  const sel = createVirtualMeshDagSelector({
+    header: parsed.header, clusterMetaF32: parsed.clusterMetaF32, clusterMetaU32: parsed.clusterMetaU32,
+    maxInstances: 16, errorThresholdPx: 1.5,
+  });
+  sel.setInstanceTrs(0, 0, 0, -4, 1);
+  sel.setInstanceTrs(1, 0, 0, -45, 1);
+  sel.setInstanceTrs(2, 0, 0, -240, 1);
+  const st = sel.selectVisibleClusters(null, 0, 0, 0, 720, { enableFrustum: false, enableConeCull: false });
+  assert.equal(st.visibleTotal, 3);
+  assert.ok(st.lodDistribution[0] > 0 && st.lodDistribution[2] > 0);
+  assert.ok(st.renderedTris < st.sourceLod0Tris);
+  assert.ok(evaluateProjectedErrorPx(0.05, 50, 1, 700) > 0);
+
+  const sr = createVirtualMeshSoftwareRasterizer({ width: 64, height: 64 });
+  const idMvp = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  sr.rasterizeCluster(new Float32Array([-0.5, -0.5, 0.2, 0.5, -0.5, 0.2, 0.0, 0.5, 0.2]), new Uint16Array([0, 1, 2]), idMvp, { instanceId: 3, clusterId: 7, lodLevel: 1 });
+  sr.buildHiZPyramid();
+  assert.notEqual(sr.visBuffer[32 * 64 + 32], VISBUFFER_EMPTY_PIXEL);
+  assert.equal(sr.testSphereOccluded(0, 0, 0.9, 0.05, idMvp), true);
+});
+
+test('TC-VM-05: 多独特资产 GPU Megabuffer 打包 + 5 套原生 WGSL + ThreeVirtualMeshAdapter 4 轮 +0/+0', () => {
+  for (const wgsl of [
+    WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
+    WGSL_VIRTUAL_MESH_VISBUFFER_VERT,
+    WGSL_VIRTUAL_MESH_VISBUFFER_FRAG,
+    WGSL_VIRTUAL_MESH_RESOLVE_VERT,
+    WGSL_VIRTUAL_MESH_RESOLVE_FRAG,
+  ]) {
+    assert.ok(typeof wgsl === 'string' && wgsl.length > 100);
+  }
+  const a1 = encodeMultiLodMeshesToFtvm({ lodMeshes: [{ ...makeSphereLodMesh(16, 10, 0.7), error: 0 }, { ...makeSphereLodMesh(8, 5, 0.7), error: 0.12 }] });
+  const a2 = encodeMultiLodMeshesToFtvm({ lodMeshes: [{ ...makeSphereLodMesh(14, 9, 0.9), error: 0 }, { ...makeSphereLodMesh(6, 4, 0.9), error: 0.15 }] });
+  const mega = packFtvmAssetsToGpuMegabuffer([a1, a2]);
+  assert.equal(mega.meshRanges.length, 2);
+  assert.equal(mega.clusterCount, mega.meshRanges[0].clusterCount + mega.meshRanges[1].clusterCount);
+  assert.ok(mega.vertexData.length > 0 && mega.indexData.length > 0);
+  assert.equal(FTVM_MAGIC, 'FTVM');
+
+  let geoDelta = 0, meshDelta = 0;
+  class Matrix4 { constructor() { this.elements = new Float32Array(16); } multiplyMatrices() { return this; } }
+  class BufferAttribute { constructor(a, s) { this.array = a; this.itemSize = s; } }
+  class BufferGeometry {
+    constructor() { geoDelta += 1; this.attributes = {}; }
+    setAttribute(k, v) { this.attributes[k] = v; }
+    setIndex(v) { this.index = v; }
+    dispose() { geoDelta -= 1; }
+  }
+  class Object3D {
+    constructor() { this.children = []; this.visible = true; this.parent = null; this.userData = {}; }
+    add(c) { c.parent = this; this.children.push(c); }
+    remove(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parent = null; }
+  }
+  class Group extends Object3D {}
+  class InstancedMesh extends Object3D {
+    constructor(g, m, c) { super(); meshDelta += 1; this.geometry = g; this.material = m; this.count = c; this.instanceMatrix = { array: new Float32Array(c * 16), needsUpdate: false }; }
+    dispose() { meshDelta -= 1; }
+  }
+  const THREE = { Matrix4, BufferAttribute, BufferGeometry, Group, InstancedMesh };
+  for (let r = 0; r < 4; r += 1) {
+    const scene = new Group();
+    const ad = createThreeVirtualMeshRenderer({ THREE, scene, ftvgBuffer: a1, material: { id: 'pbr' }, maxInstances: 16 });
+    ad.syncInstances([{ x: 0, y: 0, z: -6, scale: 1 }, { x: 0, y: 0, z: -150, scale: 1 }]);
+    const st = ad.update({ position: { x: 0, y: 0, z: 0 }, fov: 56 }, { enableFrustum: false, enableConeCull: false });
+    assert.equal(st.visibleTotal, 2);
+    ad.dispose();
+  }
+  assert.equal(geoDelta, 0);
+  assert.equal(meshDelta, 0);
+});

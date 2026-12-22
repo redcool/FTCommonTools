@@ -1,14 +1,19 @@
-// FtvgBinaryFormat.js — FT-Nanite .ftvg 虚拟几何二进制页容器编解码器（FTCommonTools v0.1.8.0 · <=340L）。
-// 严格对齐 Rust 1.95 ft-nanite-baker 输出字节布局（小端、16B GPU 对齐）：
+// FtvmBinaryFormat.js — VirtualMesh .ftvm 虚拟几何二进制页容器编解码器（FTCommonTools v0.1.9.0 · <=350L）。
+// 严格对齐 Rust 1.95 ft-virtual-mesh-baker 输出字节布局（小端、16B GPU 对齐，向后兼容旧 FTVG 魔数）：
 //   [0..64)      Header (64B)
 //   [64..)       PageTable (pageCount × 24B) — 专供 HTTP/2 Range 按需流式页拉取
 //   [meta..)     ClusterMeta (clusterCount × 64B) — 直传 WebGPU Storage Buffer
 //   [pages..)    Streaming Pages — 16-bit 局部量化顶点 + Oct8 法线 + u8 局部索引（约 8B/vert + 3B/tri）
 
-export const FTVG_MAGIC = 'FTVG';
-export const FTVG_VERSION = 1;
+export const FTVM_MAGIC = 'FTVM';
+export const FTVG_MAGIC = FTVM_MAGIC;
+export const FTVM_VERSION = 1;
+export const FTVG_VERSION = FTVM_VERSION;
+export const FTVM_HEADER_BYTES = 64;
 export const FTVG_HEADER_BYTES = 64;
+export const FTVM_PAGE_ENTRY_BYTES = 24;
 export const FTVG_PAGE_ENTRY_BYTES = 24;
+export const FTVM_CLUSTER_META_BYTES = 64;
 export const FTVG_CLUSTER_META_BYTES = 64;
 
 /** 解码 Octahedral 2×i8 压缩法线为单位三维向量。 */
@@ -58,8 +63,8 @@ export function parseFtvgHeaderAndTables(buffer) {
     throw new Error(`Invalid .ftvg buffer: too short (${bytes.byteLength}B)`);
   }
   const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
-  if (magic !== FTVG_MAGIC) {
-    throw new Error(`Invalid .ftvg magic "${magic}", expected "${FTVG_MAGIC}"`);
+  if (magic !== FTVM_MAGIC && magic !== 'FTVG') {
+    throw new Error(`Invalid .ftvm magic "${magic}", expected "${FTVM_MAGIC}"`);
   }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const version = dv.getUint32(4, true);
@@ -300,7 +305,7 @@ export function encodeMultiLodMeshesToFtvg({ lodMeshes = [], pageBudgetBytes = 6
   const totalBytes = pagesDataOffset + pages.reduce((s, p) => s + p.byteLength, 0);
   const out = new Uint8Array(totalBytes);
   const dv = new DataView(out.buffer);
-  out[0] = 70; out[1] = 84; out[2] = 86; out[3] = 71; // FTVG
+  out[0] = 70; out[1] = 84; out[2] = 86; out[3] = 77; // FTVM
   dv.setUint32(4, FTVG_VERSION, true);
   dv.setUint32(8, allClusters.length, true);
   dv.setUint32(12, lodMeshes.length, true);
