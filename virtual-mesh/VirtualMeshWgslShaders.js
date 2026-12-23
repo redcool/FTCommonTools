@@ -206,7 +206,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       }
       if (culled) { continue; }
       let distCam = max(length(worldCenter - camPos), 0.0001);
-      let clusterScreenPx = (worldRadius * 2.0 * projScale) / max(nearP, distCam);
+      let clusterScreenPx = (worldRadius * 2.0 * projScale) / max(nearP, distCam - worldRadius);
       if (clusterScreenPx < 0.35 && clu.lodErrors.y < 1.0e18) { continue; }
 
       if (selfErrPx > tau && cluLod == pEntry.activeMinLod && pEntry.missingChildPage < fbLen) {
@@ -225,17 +225,17 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
           continue;
         }
       }
-      // 亚像素/微簇(<=swThresholdPx 默认18px)走 32-bit Reversed-Z 确定性 SW 软光栅（8簇/WG = 524,280 槽零溢出！clusterId+1 哨兵）
+      // 亚像素/微簇(<=swThresholdPx 默认18px)走 32-bit Reversed-Z 确定性 SW 软光栅（16簇/WG = 1,048,560 槽！满溢自动回落 HW 零丢簇！）
       let triCnt = clu.geomRange.y / 3u;
       let swPx = max(4.0, uCull.extraParams.y);
       if (clusterScreenPx <= swPx) {
         let swSlot = atomicAdd(&cullFb.swCount, 1u);
         if (swSlot < maxSwSlots) {
           visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);
-          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 3u) + 1u));
+          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 4u) + 1u));
           atomicAdd(&cullFb.renderedSwTris, triCnt);
           continue;
-        } else { atomicOr(&cullFb.overflowFlags, 64u); }
+        }
       }
       let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
       if (slot < maxDraws) { visibleDraws[slot] = pair; atomicAdd(&cullFb.renderedHwTris, triCnt); }
@@ -337,7 +337,7 @@ fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32) -> VmVisVertOut {
   var out : VmVisVertOut;
   let globalDrawIdx = uCam.drawParams.x + drawIdx;
-  if (globalDrawIdx >= arrayLength(&visibleDraws)) {
+  if ((uCam.drawParams.y > 0u && drawIdx >= uCam.drawParams.y) || globalDrawIdx >= arrayLength(&visibleDraws)) {
     out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     out.packedVisId = 0xffffffffu;
     return out;

@@ -111,7 +111,7 @@ export async function createWebGpuVirtualMeshRenderer({
 
   const maxTaskTiles = 524288;
   const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
-  const maxSwDraws = 524280, maxImpostors = 589824;
+  const maxSwDraws = 1048560, maxImpostors = 589824;
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
   const taskTilesGpu = device.createBuffer({ size: maxTaskTiles * 16, usage: GPUBufferUsage.STORAGE });
   const tileDispatchGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
@@ -229,7 +229,7 @@ export async function createWebGpuVirtualMeshRenderer({
   let hasPrevVp = false;
   const camUniformABuf = new ArrayBuffer(80), camUniformAF32 = new Float32Array(camUniformABuf), camUniformAU32 = new Uint32Array(camUniformABuf);
   const camUniformBBuf = new ArrayBuffer(80), camUniformBF32 = new Float32Array(camUniformBBuf), camUniformBU32 = new Uint32Array(camUniformBBuf);
-  camUniformAU32[16] = 0; camUniformBU32[16] = maxVisDraws;
+  camUniformAU32[16] = 0; camUniformAU32[17] = maxVisDraws; camUniformBU32[16] = maxVisDraws; camUniformBU32[17] = maxVisDraws;
   const resetIndirectCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0]);
   const resetCullFbHeadCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
   const resetDispCpu = new Uint32Array([0, 1, 1, 0]);
@@ -258,8 +258,9 @@ export async function createWebGpuVirtualMeshRenderer({
 
     if (camForward3) { camFwdScratch[0] = camForward3[0]; camFwdScratch[1] = camForward3[1]; camFwdScratch[2] = camForward3[2]; }
     else { const fl = Math.hypot(vp16[3], vp16[7], vp16[11]) || 1; camFwdScratch[0] = vp16[3] / fl; camFwdScratch[1] = vp16[7] / fl; camFwdScratch[2] = vp16[11] / fl; }
-    const rx = -camFwdScratch[2], rz = camFwdScratch[0], rl = Math.hypot(rx, rz) || 1;
-    camRightScratch[0] = rx / rl; camRightScratch[1] = 0; camRightScratch[2] = rz / rl;
+    const rx = -camFwdScratch[2], rz = camFwdScratch[0], rl = Math.hypot(rx, rz);
+    if (rl > 1e-4) { camRightScratch[0] = rx / rl; camRightScratch[1] = 0; camRightScratch[2] = rz / rl; }
+    else { const vx = vp16[0], vy = vp16[4], vz = vp16[8], vl = Math.hypot(vx, vy, vz); if (vl > 1e-4) { camRightScratch[0] = vx / vl; camRightScratch[1] = vy / vl; camRightScratch[2] = vz / vl; } else { camRightScratch[0] = 1; camRightScratch[1] = 0; camRightScratch[2] = 0; } }
 
     const hiZDims = hiZ?.getDims();
     const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth && hasPrevVp);
@@ -294,7 +295,7 @@ export async function createWebGpuVirtualMeshRenderer({
 
     const vPass1 = enc.beginRenderPass({
       ...(tsFrame ? { timestampWrites: tsFrame.passWrites('vis') } : {}),
-      colorAttachments: [{ view: visTex.createView(), clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
+      colorAttachments: [{ view: visView, clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
       depthStencilAttachment: { view: depthView, depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
     vPass1.setPipeline(visPipeline); vPass1.setBindGroup(0, visBindGroupA); vPass1.drawIndirect(pagePool.cullFeedbackGpu, 0); vPass1.end();
@@ -305,7 +306,7 @@ export async function createWebGpuVirtualMeshRenderer({
       hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       if (useHiZThisFrame) {
         const cPass2 = enc.beginComputePass(); cPass2.setPipeline(phase2Pipeline); cPass2.setBindGroup(0, phase2BindGroup); cPass2.dispatchWorkgroupsIndirect(pagePool.cullFeedbackGpu, 16); cPass2.end();
-        const vPass2 = enc.beginRenderPass({ colorAttachments: [{ view: visTex.createView(), loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
+        const vPass2 = enc.beginRenderPass({ colorAttachments: [{ view: visView, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
         vPass2.setPipeline(visPipeline); vPass2.setBindGroup(0, visBindGroupB); vPass2.drawIndirect(indirectArgsBGpu, 0); vPass2.end();
         hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       }

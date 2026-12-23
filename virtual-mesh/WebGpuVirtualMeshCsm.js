@@ -158,7 +158,7 @@ export function createWebGpuVirtualMeshCsm({
   const curSplits = [splits[0] || 52, splits[1] || 165, splits[2] || 440];
   const cachedMatrices = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
   const lastSun = new Float32Array([99, 99, 99]);
-  const lastCam = new Float32Array([9e9, 9e9, 9e9]);
+  const lastCam = new Float32Array([9e9, 9e9, 9e9]), lastFwd = new Float32Array([0, 0, -1]);
   let timeSlicingOn = Boolean(enableTimeSlicing);
   let lastRenderedCascades = 3;
   let csmFrame = 0, disposed = false;
@@ -168,9 +168,11 @@ export function createWebGpuVirtualMeshCsm({
     csmFrame += 1;
     const sunChanged = Math.hypot(sunDir3[0] - lastSun[0], sunDir3[1] - lastSun[1], sunDir3[2] - lastSun[2]) > 0.0015;
     const camJumped = Math.hypot(camPos3[0] - lastCam[0], camPos3[1] - lastCam[1], camPos3[2] - lastCam[2]) > 10.0;
-    const needAll = forceAll || csmFrame <= 2 || sunChanged || camJumped || !timeSlicingOn;
+    const camTurned = (camForward3[0] * lastFwd[0] + camForward3[1] * lastFwd[1] + camForward3[2] * lastFwd[2]) < 0.96;
+    const needAll = forceAll || csmFrame <= 2 || sunChanged || camJumped || camTurned || !timeSlicingOn;
     lastSun[0] = sunDir3[0]; lastSun[1] = sunDir3[1]; lastSun[2] = sunDir3[2];
     lastCam[0] = camPos3[0]; lastCam[1] = camPos3[1]; lastCam[2] = camPos3[2];
+    lastFwd[0] = camForward3[0]; lastFwd[1] = camForward3[1]; lastFwd[2] = camForward3[2];
 
     const { matrices, planes, halfExtents } = computeTexelSnappedCsmMatrices(camPos3, camForward3, sunDir3, curSplits, safeSize);
     const instWg = Math.ceil(instanceCount / 64);

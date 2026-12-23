@@ -75,6 +75,7 @@ fn fsMain(in : ImpVsOut) -> @location(0) vec4<f32> {
   let alb = textureSample(impAlbedoArr, impSampler, in.uv, i32(in.layerIdx));
   if (alb.a < 0.45) { discard; }
   if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); }
+  if (uImp.modeAndPad.x == 2u) { return vec4<f32>(0.66, 0.33, 0.97, 1.0); }
   let nTex = textureSample(impNormalArr, impSampler, in.uv, i32(in.layerIdx)).xyz * 2.0 - vec3<f32>(1.0);
   let n = normalize(nTex);
   let sunDir = normalize(uImp.sunDirAndInt.xyz);

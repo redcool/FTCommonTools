@@ -340,7 +340,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.88 + ciHash(hBase + 4u) * 0.30;
       let midRaw = (hBase >> 4u) % meshLen;
       let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
-      let matPick = (hBase >> 8u) % 7u; let matId = select(matPick, matPick + 1u, matPick >= 5u);
+      let matPick = (hBase >> 8u) % 7u; let baseMat = select(matPick, matPick + 1u, matPick >= 5u);
+      let matId = select(baseMat, 5u, mid == 5u || mid == 10u);
       inst = VmInstanceTrs(vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc), vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId)));
     }
 

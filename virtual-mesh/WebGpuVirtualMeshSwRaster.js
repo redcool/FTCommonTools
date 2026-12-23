@@ -61,8 +61,8 @@ export const WGSL_SW_RASTER_DEPTH_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  for (var sub : u32 = 0u; sub < 8u; sub = sub + 1u) {
-    let swIdx = wgId.x * 8u + sub;
+  for (var sub : u32 = 0u; sub < 16u; sub = sub + 1u) {
+    let swIdx = wgId.x * 16u + sub;
     if (swIdx >= uSw.screenAndParams.w) { break; }
     let drawIdx = uSw.screenAndParams.z + swIdx;
     if (drawIdx >= arrayLength(&swDraws)) { break; }
@@ -99,7 +99,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
       let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
       let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
       let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-      if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+      if (minX > maxX || minY > maxY || (maxX - minX) > 96 || (maxY - minY) > 96) { continue; }
       let invA = 1.0 / area;
       let tl0 = swTopLeft(p1.xy, p2.xy); let tl1 = swTopLeft(p2.xy, p0.xy); let tl2 = swTopLeft(p0.xy, p1.xy);
       for (var py : i32 = minY; py <= maxY; py = py + 1) {
@@ -138,8 +138,8 @@ export const WGSL_SW_RASTER_VIS_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  for (var sub : u32 = 0u; sub < 8u; sub = sub + 1u) {
-    let swIdx = wgId.x * 8u + sub;
+  for (var sub : u32 = 0u; sub < 16u; sub = sub + 1u) {
+    let swIdx = wgId.x * 16u + sub;
     if (swIdx >= uSw.screenAndParams.w) { break; }
     let drawIdx = uSw.screenAndParams.z + swIdx;
     if (drawIdx >= arrayLength(&swDraws)) { break; }
@@ -176,7 +176,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
       let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
       let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
       let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-      if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+      if (minX > maxX || minY > maxY || (maxX - minX) > 96 || (maxY - minY) > 96) { continue; }
       let invA = 1.0 / area;
       let tl0 = swTopLeft(p1.xy, p2.xy); let tl1 = swTopLeft(p2.xy, p0.xy); let tl2 = swTopLeft(p0.xy, p1.xy);
       let packedId = ((drawIdx & 0x00ffffffu) << 7u) | (tid & 127u) | 0x80000000u;
