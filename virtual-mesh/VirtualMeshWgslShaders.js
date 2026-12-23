@@ -234,8 +234,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
         continue;
       }
     }
-    // Wave B 混合光栅自动分流：屏幕直径 <= 28px 的亚像素微簇送入 Compute 软光栅，大簇走硬件光栅！
-    if (clusterScreenPx <= 28.0) {
+    // Wave B 混合光栅自动分流：仅真正亚像素微簇 (<= 12px) 送入 Compute 软光栅，中大簇 100% 走硬件光栅（零丢面、满速、溢出自动回退硬件！）
+    if (clusterScreenPx <= 12.0) {
       let swSlot = atomicAdd(&cullFb.swCount, 1u);
       if (swSlot < 65535u && (maxDraws * 2u + swSlot) < arrayLength(&visibleDraws)) {
         visibleDraws[maxDraws * 2u + swSlot] = pair;

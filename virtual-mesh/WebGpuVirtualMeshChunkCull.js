@@ -103,21 +103,21 @@ export function buildHybridMegaContinentChunks({
   const needInsts = Math.ceil(remainTris / avgLod0Tris);
   const procChunkCount = Math.min(16384, Math.max(1, Math.ceil(needInsts / instancesPerChunk)));
   const instsPerRealChunk = Math.ceil(needInsts / procChunkCount);
-  const gridSide = Math.ceil(Math.sqrt(procChunkCount));
-  const halfGrid = gridSide * 0.5;
-  const totalChunks = base.chunkCount + procChunkCount;
-
+  let maxExpR = chunkSize * 0.72;
+  for (let i = 0; i < explicitInstances.length; i += 1) { const r = Math.hypot(Number(explicitInstances[i].x) || 0, (Number(explicitInstances[i].z) || 0) + 24); if (r > maxExpR) maxExpR = r; }
+  const innerSkipR = maxExpR + chunkSize * 0.35;
+  const gridSide = Math.ceil(Math.sqrt(procChunkCount + Math.ceil((Math.PI * innerSkipR * innerSkipR) / (chunkSize * chunkSize)))) + 2;
+  const halfGrid = gridSide * 0.5, totalChunks = base.chunkCount + procChunkCount;
   const combined = new ArrayBuffer(totalChunks * CHUNK_META_STRIDE_BYTES);
   new Uint8Array(combined).set(base.chunkBytes, 0);
-  const cF32 = new Float32Array(combined);
-  const cU32 = new Uint32Array(combined);
+  const cF32 = new Float32Array(combined), cU32 = new Uint32Array(combined);
 
   let built = 0;
   for (let gz = 0; gz < gridSide && built < procChunkCount; gz += 1) {
     for (let gx = 0; gx < gridSide && built < procChunkCount; gx += 1) {
       const cx = (gx - halfGrid + 0.5) * chunkSize;
       const cz = (gz - halfGrid + 0.5) * chunkSize - 60;
-      if (Math.hypot(cx, cz + 24) < chunkSize * 0.72) continue; // 避开近景手摆核心广场
+      if (Math.hypot(cx, cz + 24) < innerSkipR) continue; // 严禁与前景显式城重叠！
       const o = (base.chunkCount + built) * 8;
       cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.85;
       cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = Math.trunc(chunkSize); cU32[o + 7] = 1;
@@ -319,7 +319,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let lz = (ciHash(hBase + 2u) * 2.0 - 1.0) * halfS;
     let ang = ciHash(hBase + 3u) * 6.2831853;
     let sc = 0.72 + ciHash(hBase + 4u) * 0.75;
-    let mid = (hBase >> 4u) % meshLen;
+    let midRaw = (hBase >> 4u) % meshLen;
+    let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
     let matId = mid % 8u;
     inst = VmInstanceTrs(
       vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc),
@@ -343,7 +344,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { return; }
     let dynCap = arrayLength(&instances) - explicitCount;
     if (dynCap == 0u) { return; }
-    let slot = explicitCount + ((itile.chunkId * 256u + localIdx) % dynCap);
+    let slot = explicitCount + ((wgId.x * 64u + lid.x) % dynCap);
     instances[slot] = inst;
     outInstId = slot;
   } else if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
@@ -355,14 +356,14 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
       return;
     }
   }
-  // 极远距（>520m）直接走 2 三角八面体 Impostor 代理（保留 440..520m 交叉 Dither 重叠带，0 跳变！）
-  if (distToCam > 440.0) {
+  // 极远距（>620m 起淡入、>740m 纯代理）走 2 三角八面体 Impostor，排除超宽扁平地形块 (rootSphere.w>=24m) 防拉远变竖墙！
+  if (distToCam > 620.0 && m.rootSphere.w < 24.0) {
     let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
     let impBase = u32(uCull.errorAndCounts.w);
     if (impSlot < 65536u && (impBase + impSlot) < arrayLength(&occludedCandidates)) {
       occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId);
     }
-    if (distToCam > 520.0) { return; }
+    if (distToCam > 740.0) { return; }
   }
 
   let cCount = m.clusterRange.y;

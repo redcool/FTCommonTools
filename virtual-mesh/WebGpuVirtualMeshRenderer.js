@@ -364,7 +364,7 @@ export async function createWebGpuVirtualMeshRenderer({
       readbackGpu.mapAsync(GPUMapMode.READ).then(() => {
         if (!disposed) {
           const u = new Uint32Array(readbackGpu.getMappedRange());
-          lastPhase1Visible = u[1]; lastPhase1Occluded = u[7]; lastSwClusters = u[11]; lastImpostors = u[13];
+          lastPhase1Visible = u[1]; lastPhase1Occluded = u[7]; lastSwClusters = Math.min(u[11], maxSwDraws); lastImpostors = Math.min(u[13], maxImpostors);
           lastPhase2Recovered = u[17]; lastTaskTiles = u[20];
           readbackGpu.unmap();
         }

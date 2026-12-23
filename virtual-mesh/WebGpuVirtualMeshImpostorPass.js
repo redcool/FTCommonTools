@@ -48,7 +48,7 @@ fn vsMain(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) 
   let r = max(2.0, m.rootSphere.w * s);
   let q = QUAD_POS[vid % 6u];
   let baseWp = inst.posAndScale.xyz;
-  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 1.95) + vec3<f32>(0.0, q.y * r * 1.85, 0.0);
+  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 1.05) + vec3<f32>(0.0, q.y * r * 1.22, 0.0);
   var clip = uImp.viewProj * vec4<f32>(wp, 1.0);
   clip.z = clip.z * 0.5 + clip.w * 0.5;
   o.clipPos = clip;
@@ -156,11 +156,11 @@ export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMet
   const uBuf = new ArrayBuffer(144), uF32 = new Float32Array(uBuf), uU32 = new Uint32Array(uBuf);
   let disposed = false;
 
-  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 520, viewMode = 0 }) {
+  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 740, viewMode = 0 }) {
     if (disposed || !hdrView || !depthView) return;
     uF32.set(vp16, 0);
     uF32[16] = camPos3[0]; uF32[17] = camPos3[1]; uF32[18] = camPos3[2]; uF32[19] = fogDensity;
-    uF32[20] = camRight3[0]; uF32[21] = camRight3[1]; uF32[22] = camRight3[2]; uF32[23] = impostorDist * 0.85;
+    uF32[20] = camRight3[0]; uF32[21] = camRight3[1]; uF32[22] = camRight3[2]; uF32[23] = impostorDist * 0.84;
     uF32[24] = sunDir3[0]; uF32[25] = sunDir3[1]; uF32[26] = sunDir3[2]; uF32[27] = sunIntensity;
     uF32[28] = sunColor3[0]; uF32[29] = sunColor3[1]; uF32[30] = sunColor3[2]; uF32[31] = impostorDist;
     uU32[32] = viewMode; uU32[33] = maxImpostors; uU32[34] = impPairOffset;

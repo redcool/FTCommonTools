@@ -172,8 +172,23 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
   let screenUv = fragXy / resF;
   let sunDir = normalize(uRes.sunDirAndIntensity.xyz);
   if (vis == 0xffffffffu) {
-    let sky = mix(vec3<f32>(0.58, 0.44, 0.34), vec3<f32>(0.14, 0.28, 0.48), pow(clamp(1.0 - screenUv.y, 0.0, 1.0), 0.75));
-    textureStore(hdrOutTex, coord, vec4<f32>(sky * 1.1, 1.0));
+    let ndcBg = vec2<f32>(screenUv.x * 2.0 - 1.0, 1.0 - screenUv.y * 2.0);
+    let r0 = vec3<f32>(uRes.viewProj[0].x, uRes.viewProj[1].x, uRes.viewProj[2].x);
+    let r1 = vec3<f32>(uRes.viewProj[0].y, uRes.viewProj[1].y, uRes.viewProj[2].y);
+    let r3 = vec3<f32>(uRes.viewProj[0].w, uRes.viewProj[1].w, uRes.viewProj[2].w);
+    let rayRaw = cross(r0 - ndcBg.x * r3, r1 - ndcBg.y * r3);
+    let rayDir = normalize(select(-rayRaw, rayRaw, dot(rayRaw, r3) > 0.0));
+    let horizonCol = vec3<f32>(0.54, 0.43, 0.34);
+    var bgCol = mix(horizonCol, vec3<f32>(0.14, 0.28, 0.48), pow(clamp(rayDir.y * 2.2, 0.0, 1.0), 0.72));
+    if (rayDir.y < -0.0005 && uRes.camPosAndFog.y > 0.0) {
+      let tGnd = -uRes.camPosAndFog.y / rayDir.y;
+      let hitP = uRes.camPosAndFog.xyz + rayDir * tGnd;
+      let ripple = 0.94 + 0.06 * sin(hitP.x * 0.32 + sin(hitP.z * 0.14) * 1.4);
+      let sandLin = vec3<f32>(0.58, 0.46, 0.33) * ripple * (0.48 + 0.52 * max(sunDir.y, 0.08));
+      let fogG = 1.0 - exp(-tGnd * uRes.camPosAndFog.w * 0.85);
+      bgCol = mix(sandLin, horizonCol, clamp(fogG, 0.0, 0.95));
+    }
+    textureStore(hdrOutTex, coord, vec4<f32>(bgCol * 1.05, 1.0));
     return;
   }
 

@@ -93,7 +93,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
     let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
     let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-    if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+    if (minX > maxX || minY > maxY || (maxX - minX) > 64 || (maxY - minY) > 64) { continue; }
     let invA = 1.0 / area;
     for (var py : i32 = minY; py <= maxY; py = py + 1) {
       for (var px : i32 = minX; px <= maxX; px = px + 1) {
@@ -164,7 +164,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
     let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
     let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-    if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+    if (minX > maxX || minY > maxY || (maxX - minX) > 64 || (maxY - minY) > 64) { continue; }
     let invA = 1.0 / area;
     let packedId = ((drawIdx & 0x00ffffffu) << 7u) | (tid & 127u) | 0x80000000u;
     for (var py : i32 = minY; py <= maxY; py = py + 1) {
