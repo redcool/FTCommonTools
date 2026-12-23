@@ -20,6 +20,7 @@ import {
   decodeClusterFromPageBytes,
   encodeMultiLodMeshesToFtvm,
   extractLodMeshFromFtvm,
+  simplifyGroupBoundaryLocked,
   buildVirtualMeshDagToFtvm,
   generateDefaultWastelandPbrTextureArrayData,
   evaluateProjectedErrorPx,
@@ -456,4 +457,42 @@ test('TC-VM-10: .ftvm 端到端 UV 保真编解码 + 旧版盒式 UV 兜底 + 8�
   assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('textureSampleGrad'));
   assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('dBaryDx'));
   assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('albedoArrayTex'));
+});
+
+test('TC-VM-11: 剪影棱角保守 Hausdorff 误差防远中景 LOD 突变 + 齐次解析重心 safeWSum 除零保护', () => {
+  // 1. 构造带锐利 90° 棱角的建筑方柱，验证边界解锁简化时剪影棱角 3D 位移被保守计入误差（防止纯面法向 RMS 低估导致远景突变）
+  const pos = [], idx = [];
+  const faces = [
+    [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [-1, 0, 0], [0, 1, 0]],
+    [[1, 0, 0], [0, 0, -1], [0, 1, 0]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    [[0, 1, 0], [1, 0, 0], [0, 0, -1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+  ];
+  const vMap = new Map();
+  const addV = (x, y, z) => {
+    const k = `${Math.round(x * 1000)}_${Math.round(y * 1000)}_${Math.round(z * 1000)}`;
+    if (vMap.has(k)) return vMap.get(k);
+    const id = pos.length / 3;
+    vMap.set(k, id); pos.push(x, y, z);
+    return id;
+  };
+  const seg = 4;
+  for (const [n, u, v] of faces) {
+    const grid = [];
+    for (let iy = 0; iy <= seg; iy += 1) {
+      for (let ix = 0; ix <= seg; ix += 1) {
+        const tu = ix / seg - 0.5, tv = iy / seg - 0.5;
+        grid.push(addV((n[0] * 0.5 + u[0] * tu + v[0] * tv) * 4, (n[1] * 0.5 + u[1] * tu + v[1] * tv) * 10, (n[2] * 0.5 + u[2] * tu + v[2] * tv) * 4));
+      }
+    }
+    for (let iy = 0; iy < seg; iy += 1) {
+      for (let ix = 0; ix < seg; ix += 1) {
+        const a = grid[iy * (seg + 1) + ix], b = grid[iy * (seg + 1) + ix + 1];
+        const c = grid[(iy + 1) * (seg + 1) + ix], d = grid[(iy + 1) * (seg + 1) + ix + 1];
+        idx.push(a, b, d, a, d, c);
+      }
+    }
+  }
+  const simp = simplifyGroupBoundaryLocked(new Float32Array(pos), new Uint32Array(idx), 16, true);
+  assert.ok(simp.geometricError >= 0.35, `锐角建筑大幅简化必须反映真实剪影位移误差（>=0.35m），实际 ${simp.geometricError}`);
+  assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('validTri'), 'VisBuffer Resolve 必须含保留符号的除零保护防止微三角 NaN');
 });

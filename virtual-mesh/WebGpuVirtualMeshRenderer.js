@@ -32,7 +32,7 @@ export async function createWebGpuVirtualMeshRenderer({
   ftvmBuffers,
   instances = [],
   materials = null,
-  errorThresholdPx = 1.0,
+  errorThresholdPx = 0.75,
   maxVisibleClusters = 1024 * 1024,
   vramPagePoolBytes = 64 * 1024 * 1024,
   streamingMode = 'auto', // 'auto' | 'demand' | 'eager'

@@ -108,13 +108,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   const vCount = inPos.length / 3, tCount = inIdx.length / 3;
   const hasUv = Boolean(inUvs && inUvs.length >= vCount * 2);
   if (tCount <= targetTris || vCount < 4) {
-    return {
-      positions: new Float32Array(inPos),
-      normals: recomputeVertexNormals(inPos, inIdx),
-      uvs: hasUv ? new Float32Array(inUvs) : null,
-      indices: new Uint32Array(inIdx),
-      geometricError: 0,
-    };
+    return { positions: new Float32Array(inPos), normals: recomputeVertexNormals(inPos, inIdx), uvs: hasUv ? new Float32Array(inUvs) : null, indices: new Uint32Array(inIdx), geometricError: 0 };
   }
   const pos = new Float64Array(inPos), tris = new Int32Array(inIdx), triAlive = new Uint8Array(tCount).fill(1);
   const uv = hasUv ? new Float64Array(inUvs) : null;
@@ -133,6 +127,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   }
   const quadrics = new Float64Array(vCount * 10);
   const vertTris = Array.from({ length: vCount }, () => []);
+  const faceNormals = new Float32Array(tCount * 3);
   for (let t = 0; t < tCount; t += 1) {
     const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
     const p0x = pos[i0 * 3], p0y = pos[i0 * 3 + 1], p0z = pos[i0 * 3 + 2];
@@ -142,6 +137,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     const l = Math.hypot(nx, ny, nz);
     if (l > 1e-12) {
       const a = nx / l, b = ny / l, c = nz / l, d = -(a * p0x + b * p0y + c * p0z);
+      faceNormals[t * 3] = a; faceNormals[t * 3 + 1] = b; faceNormals[t * 3 + 2] = c;
       for (const vi of [i0, i1, i2]) {
         const qo = vi * 10;
         quadrics[qo] += a * a; quadrics[qo + 1] += a * b; quadrics[qo + 2] += a * c; quadrics[qo + 3] += a * d;
@@ -150,6 +146,13 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
       }
     }
     vertTris[i0].push(t); vertTris[i1].push(t); vertTris[i2].push(t);
+  }
+  const isCrease = new Uint8Array(vCount);
+  for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { isCrease[Math.floor(key / 65536)] = 1; isCrease[key % 65536] = 1; }
+  for (let vi = 0; vi < vCount; vi += 1) {
+    if (isCrease[vi] || vertTris[vi].length < 2) continue;
+    const vt = vertTris[vi], f0 = vt[0] * 3, n0x = faceNormals[f0], n0y = faceNormals[f0 + 1], n0z = faceNormals[f0 + 2];
+    for (let k = 1; k < vt.length; k += 1) { const fk = vt[k] * 3; if (n0x * faceNormals[fk] + n0y * faceNormals[fk + 1] + n0z * faceNormals[fk + 2] < 0.88) { isCrease[vi] = 1; break; } }
   }
   const initQuadrics = new Float64Array(quadrics), initTriCnt = vertTris.map((vt) => Math.max(1, vt.length));
   const parent = new Int32Array(vCount), stamps = new Uint32Array(vCount);
@@ -179,14 +182,11 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     const nz = locked[u] ? oldUz : (locked[v] ? oldVz : c.z);
     pos[u * 3] = nx; pos[u * 3 + 1] = ny; pos[u * 3 + 2] = nz;
     if (uv) {
-      if (locked[v] && !locked[u]) {
-        uv[u * 2] = uv[v * 2]; uv[u * 2 + 1] = uv[v * 2 + 1];
-      } else if (!locked[u]) {
-        const ex = oldVx - oldUx, ey = oldVy - oldUy, ez = oldVz - oldUz;
-        const el2 = ex * ex + ey * ey + ez * ez;
+      if (locked[v] && !locked[u]) { uv[u * 2] = uv[v * 2]; uv[u * 2 + 1] = uv[v * 2 + 1]; }
+      else if (!locked[u]) {
+        const ex = oldVx - oldUx, ey = oldVy - oldUy, ez = oldVz - oldUz, el2 = ex * ex + ey * ey + ez * ez;
         const t = el2 > 1e-12 ? Math.max(0, Math.min(1, ((nx - oldUx) * ex + (ny - oldUy) * ey + (nz - oldUz) * ez) / el2)) : 0.5;
-        uv[u * 2] += (uv[v * 2] - uv[u * 2]) * t;
-        uv[u * 2 + 1] += (uv[v * 2 + 1] - uv[u * 2 + 1]) * t;
+        uv[u * 2] += (uv[v * 2] - uv[u * 2]) * t; uv[u * 2 + 1] += (uv[v * 2 + 1] - uv[u * 2 + 1]) * t;
       }
     }
     locked[u] = locked[u] || locked[v];
@@ -213,13 +213,14 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     for (const nv of nbs) pushEdge(u, nv);
   }
 
-  // 精确测量纯法向世界空间点到面 RMS 几何误差（米），避免切向滑移与邻面计数双重虚高
+  // 保守世界误差 = max(点到面 RMS, 剪影棱角 3D 位移 × 0.65)，彻底根治远中景建筑 LOD 肉眼突变！
   let maxWorldErr = 0;
   for (let vi = 0; vi < vCount; vi += 1) {
-    const sv = find(vi);
-    if (sv === vi) continue;
-    const rms = Math.sqrt(evalQuadric(initQuadrics, vi * 10, pos[sv * 3], pos[sv * 3 + 1], pos[sv * 3 + 2]) / initTriCnt[vi]);
-    if (rms > maxWorldErr) maxWorldErr = rms;
+    const sv = find(vi); if (sv === vi) continue;
+    const sx = pos[sv * 3], sy = pos[sv * 3 + 1], sz = pos[sv * 3 + 2];
+    let vErr = Math.sqrt(evalQuadric(initQuadrics, vi * 10, sx, sy, sz) / initTriCnt[vi]);
+    if (isCrease[vi]) vErr = Math.max(vErr, Math.hypot(sx - inPos[vi * 3], sy - inPos[vi * 3 + 1], sz - inPos[vi * 3 + 2]) * 0.65);
+    if (vErr > maxWorldErr) maxWorldErr = vErr;
   }
   if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);
 
@@ -230,17 +231,10 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     if (a === b || b === d || d === a) continue;
     for (const vi of [a, b, d]) {
       let ni = remap.get(vi);
-      if (ni === undefined) {
-        ni = outPos.length / 3; remap.set(vi, ni);
-        outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]);
-        if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]);
-      }
+      if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]); }
       outIdx.push(ni);
     }
   }
   const fPos = new Float32Array(outPos), uIdx = new Uint32Array(outIdx);
-  return {
-    positions: fPos, normals: recomputeVertexNormals(fPos, uIdx),
-    uvs: outUv ? new Float32Array(outUv) : null, indices: uIdx, geometricError: maxWorldErr,
-  };
+  return { positions: fPos, normals: recomputeVertexNormals(fPos, uIdx), uvs: outUv ? new Float32Array(outUv) : null, indices: uIdx, geometricError: maxWorldErr };
 }
