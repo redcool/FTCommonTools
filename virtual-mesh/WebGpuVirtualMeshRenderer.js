@@ -50,6 +50,7 @@ export async function createWebGpuVirtualMeshRenderer({
   pcfRadiusTexels = 1.15,
   pbrTextureSize = 256,
   customPbrTextures = null,
+  maxFramesInFlight = 2,
   fetchImpl = null,
   onDeviceLost = null,
   navigatorObj = globalThis.navigator,
@@ -257,10 +258,13 @@ export async function createWebGpuVirtualMeshRenderer({
   let curSunInt = Number(sunIntensity) || 3.1, curFog = Number(fogDensity) || 0.0022, curPcfRad = Number(pcfRadiusTexels) || 1.15;
   let lastPhase1Visible = 0, lastPhase1Occluded = 0, lastPhase2Recovered = 0, lastTaskTiles = 0;
   let readbackInFlight = false, frameCounter = 0, disposed = false;
+  const maxInFlight = Math.max(1, Math.min(4, Math.trunc(Number(maxFramesInFlight) || 2)));
+  let inFlightFrames = 0, completedGpuFrames = 0, backpressureSkips = 0, lastGpuLatencyMs = 0;
   const instWorkgroups = Math.ceil(instances.length / 64);
 
   function renderFrame({ vp16, camPos3, camForward3 = null, projScale, nearPlane = 0.5, width = canvas.width, height = canvas.height }) {
-    if (disposed || deviceLost) return;
+    if (disposed || deviceLost) return { submitted: false, reason: 'disposed', inFlightFrames };
+    if (inFlightFrames >= maxInFlight) { backpressureSkips += 1; return { submitted: false, reason: 'gpu_backpressure', inFlightFrames }; }
     ensureTargets(width, height);
     frameCounter += 1;
 
@@ -355,18 +359,16 @@ export async function createWebGpuVirtualMeshRenderer({
       enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, 32, 16);
       enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, 48, 16);
     }
-
-    const rPass = enc.beginRenderPass({
-      colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.14, g: 0.24, b: 0.38, a: 1 } }],
-    });
-    rPass.setPipeline(resolvePipeline);
-    rPass.setBindGroup(0, resolveBindGroup);
-    rPass.draw(3, 1, 0, 0);
-    rPass.end();
-
+    const rPass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.14, g: 0.24, b: 0.38, a: 1 } }] });
+    rPass.setPipeline(resolvePipeline); rPass.setBindGroup(0, resolveBindGroup); rPass.draw(3, 1, 0, 0); rPass.end();
     device.queue.submit([enc.finish()]);
+    inFlightFrames += 1;
+    const submitTs = typeof performance !== 'undefined' ? performance.now() : 0;
+    device.queue.onSubmittedWorkDone?.().then(() => {
+      inFlightFrames = Math.max(0, inFlightFrames - 1); completedGpuFrames += 1;
+      if (submitTs > 0) lastGpuLatencyMs = Math.max(0, performance.now() - submitTs);
+    }, () => { inFlightFrames = Math.max(0, inFlightFrames - 1); });
     pagePool.pollFeedbackAfterSubmit(didFeedbackCopy);
-
     if (doReadback) {
       readbackInFlight = true;
       readbackGpu.mapAsync(GPUMapMode.READ).then(() => {
@@ -378,6 +380,7 @@ export async function createWebGpuVirtualMeshRenderer({
         readbackInFlight = false;
       }).catch(() => { readbackInFlight = false; });
     }
+    return { submitted: true, inFlightFrames, completedGpuFrames };
   }
 
   function applyOriginShift(dx, dy, dz) {
@@ -418,8 +421,9 @@ export async function createWebGpuVirtualMeshRenderer({
       csmEnabled, csmTimeSlicing: csm.isTimeSlicingEnabled, shadowFilterMode: curShadowFilter,
       shadowDrawCalls: shadowDc, drawCalls: mainDc + shadowDc,
       sourceSceneLod0Tris, errorThresholdPx: curErrorPx,
-      streaming: pagePool.getStats(),
-      deviceLost,
+      inFlightFrames, maxFramesInFlight: maxInFlight, completedGpuFrames,
+      gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,
+      streaming: pagePool.getStats(), deviceLost,
     };
   }
 
