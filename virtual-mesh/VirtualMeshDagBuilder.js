@@ -12,18 +12,12 @@ import {
 } from './VirtualMeshQemSimplifier.js';
 
 export { mergeBoundingSpheres, simplifyGroupBoundaryLocked };
-
-const MAX_TRIS_PER_CLUSTER = 128;
-const MAX_VERTS_PER_CLUSTER = 64;
+const MAX_TRIS_PER_CLUSTER = 128, MAX_VERTS_PER_CLUSTER = 64;
 
 function expandBits10(v) {
-  let x = v & 0x3ff;
-  x = (x | (x << 16)) & 0x030000ff;
-  x = (x | (x << 8)) & 0x0300f00f;
-  x = (x | (x << 4)) & 0x030c30c3;
+  let x = v & 0x3ff; x = (x | (x << 16)) & 0x030000ff; x = (x | (x << 8)) & 0x0300f00f; x = (x | (x << 4)) & 0x030c30c3;
   return (x | (x << 2)) & 0x09249249;
 }
-
 function morton3d(x, y, z, rmn, rinv) {
   const nx = Math.max(0, Math.min(1023, Math.trunc((x - rmn[0]) * rinv[0] * 1023)));
   const ny = Math.max(0, Math.min(1023, Math.trunc((y - rmn[1]) * rinv[1] * 1023)));
@@ -32,24 +26,19 @@ function morton3d(x, y, z, rmn, rinv) {
 }
 
 function computeNormalCone(positions, indices) {
-  let ax = 0, ay = 0, az = 0;
-  const norms = [];
+  let ax = 0, ay = 0, az = 0; const norms = [];
   for (let t = 0; t < indices.length; t += 3) {
     const a = indices[t] * 3, b = indices[t + 1] * 3, c = indices[t + 2] * 3;
-    const e1x = positions[b] - positions[a], e1y = positions[b + 1] - positions[a + 1], e1z = positions[b + 2] - positions[a + 2];
-    const e2x = positions[c] - positions[a], e2y = positions[c + 1] - positions[a + 1], e2z = positions[c + 2] - positions[a + 2];
-    const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    const nx = (positions[b + 1] - positions[a + 1]) * (positions[c + 2] - positions[a + 2]) - (positions[b + 2] - positions[a + 2]) * (positions[c + 1] - positions[a + 1]);
+    const ny = (positions[b + 2] - positions[a + 2]) * (positions[c] - positions[a]) - (positions[b] - positions[a]) * (positions[c + 2] - positions[a + 2]);
+    const nz = (positions[b] - positions[a]) * (positions[c + 1] - positions[a + 1]) - (positions[b + 1] - positions[a + 1]) * (positions[c] - positions[a]);
     const l = Math.hypot(nx, ny, nz);
     if (l > 1e-7) { const ux = nx / l, uy = ny / l, uz = nz / l; ax += ux; ay += uy; az += uz; norms.push(ux, uy, uz); }
   }
   const al = Math.hypot(ax, ay, az);
   if (al < 1e-6 || !norms.length) return [0, 1, 0, 1.0];
-  const ux = ax / al, uy = ay / al, uz = az / al;
-  let minDot = 1;
-  for (let i = 0; i < norms.length; i += 3) {
-    const d = ux * norms[i] + uy * norms[i + 1] + uz * norms[i + 2];
-    if (d < minDot) minDot = d;
-  }
+  const ux = ax / al, uy = ay / al, uz = az / al; let minDot = 1;
+  for (let i = 0; i < norms.length; i += 3) { const d = ux * norms[i] + uy * norms[i + 1] + uz * norms[i + 2]; if (d < minDot) minDot = d; }
   return [ux, uy, uz, minDot <= 0.1 ? 1.0 : Math.min(0.99, Math.sqrt(Math.max(0, 1 - minDot * minDot)))];
 }
 
@@ -74,6 +63,7 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
   for (const l of edgeTris.values()) if (l.length >= 2 && l.length <= 4) for (const t1 of l) for (const t2 of l) if (t1 !== t2) adj[t1].push(t2);
   const used = new Uint8Array(tCount), inFr = new Uint8Array(tCount), out = [];
   let seedCur = 0;
+  const maxVerts = lod === 0 ? MAX_VERTS_PER_CLUSTER : 128;
   while (seedCur < tCount) {
     while (seedCur < tCount && used[order[seedCur].t]) seedCur += 1;
     if (seedCur >= tCount) break;
@@ -81,7 +71,17 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
     const curMap = new Map(), curPos = [], curNrm = [], curUv = uvs ? [] : null, curIdx = [], frontier = [seed];
     inFr[seed] = 1;
     let sx = 0, sy = 0, sz = 0, tIn = 0;
-    while (frontier.length && tIn < MAX_TRIS_PER_CLUSTER) {
+    while (tIn < MAX_TRIS_PER_CLUSTER) {
+      if (!frontier.length) {
+        if (lod === 0 || tIn >= 64) break;
+        while (seedCur < tCount && used[order[seedCur].t]) seedCur += 1;
+        if (seedCur >= tCount) break;
+        const nxt = order[seedCur].t;
+        const n0 = indices[nxt * 3], n1 = indices[nxt * 3 + 1], n2 = indices[nxt * 3 + 2];
+        const addV = (!curMap.has(n0) ? 1 : 0) + (!curMap.has(n1) && n1 !== n0 ? 1 : 0) + (!curMap.has(n2) && n2 !== n0 && n2 !== n1 ? 1 : 0);
+        if (curPos.length / 3 + addV > maxVerts) break;
+        frontier.push(nxt); inFr[nxt] = 1;
+      }
       let bestK = 0, bestSc = -1e18;
       const ax = tIn ? sx / tIn : cen[seed * 3], ay = tIn ? sy / tIn : cen[seed * 3 + 1], az = tIn ? sz / tIn : cen[seed * 3 + 2];
       for (let k = 0; k < frontier.length; k += 1) {
@@ -94,7 +94,7 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
       if (used[ft]) continue;
       const g0 = indices[ft * 3], g1 = indices[ft * 3 + 1], g2 = indices[ft * 3 + 2];
       const nv = (!curMap.has(g0) ? 1 : 0) + (!curMap.has(g1) && g1 !== g0 ? 1 : 0) + (!curMap.has(g2) && g2 !== g0 && g2 !== g1 ? 1 : 0);
-      if (curPos.length / 3 + nv > MAX_VERTS_PER_CLUSTER) continue;
+      if (curPos.length / 3 + nv > maxVerts) continue;
       used[ft] = 1; tIn += 1; sx += cen[ft * 3]; sy += cen[ft * 3 + 1]; sz += cen[ft * 3 + 2];
       for (const vi of [g0, g1, g2]) {
         let li = curMap.get(vi);
@@ -173,35 +173,57 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
   while (curLevel.length > 1 && lodLevel < maxLodLevels) {
     const groups = groupBySharedBoundary(allClusters, curLevel);
     const nextLevel = [], nextLod = lodLevel + 1, isFinal = curLevel.length <= 4, prevLen = allClusters.length;
+    const posUseCnt = new Map();
+    for (const ci of curLevel) {
+      const p = allClusters[ci].positions, seen = new Set();
+      for (let i = 0; i < p.length; i += 3) {
+        const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`;
+        if (!seen.has(k)) { seen.add(k); posUseCnt.set(k, (posUseCnt.get(k) || 0) + 1); }
+      }
+    }
     for (const slice of groups) {
-      const wMap = new Map(), wPos = [], wUv = hasUv ? [] : null, wIdx = [];
+      const slicePosCnt = new Map();
+      for (const ci of slice) {
+        const p = allClusters[ci].positions, seen = new Set();
+        for (let i = 0; i < p.length; i += 3) {
+          const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`;
+          if (!seen.has(k)) { seen.add(k); slicePosCnt.set(k, (slicePosCnt.get(k) || 0) + 1); }
+        }
+      }
+      const extPosKeys = new Set();
+      if (!isFinal) {
+        for (const [k, sc] of slicePosCnt.entries()) if ((posUseCnt.get(k) || 0) > sc) extPosKeys.add(k);
+      }
+      const wMap = new Map(), wPos = [], wUv = hasUv ? [] : null, wIdx = [], wLocked = [];
       for (const ci of slice) {
         const c = allClusters[ci];
         for (let k = 0; k < c.indices.length; k += 1) {
           const idxV = c.indices[k], vi = idxV * 3, x = c.positions[vi], y = c.positions[vi + 1], z = c.positions[vi + 2];
           const uV = c.uvs ? c.uvs[idxV * 2] : 0, vV = c.uvs ? c.uvs[idxV * 2 + 1] : 0;
-          // LOD1 保留硬 UV 接缝防建筑转角斜向拉伸；更远 LOD2+ 允许跨接缝充分塌陷收口至单根簇
-          const key = (hasUv && nextLod <= 1)
-            ? `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}_${Math.round(uV * 32)}_${Math.round(vV * 32)}`
-            : `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
+          const posKey = `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
+          // 非最终远根簇严守 UV 接缝隔离（杜绝中近景纹理弯曲），远景 LOD>=4 允许跨接缝收口至单根簇！
+          const key = (hasUv && nextLod <= 3 && !isFinal)
+            ? `${posKey}_${Math.round(uV * 16)}_${Math.round(vV * 16)}`
+            : posKey;
           let ni = wMap.get(key);
           if (ni === undefined) {
             ni = wPos.length / 3; wMap.set(key, ni); wPos.push(x, y, z);
             if (wUv) wUv.push(uV, vV);
+            wLocked.push(extPosKeys.has(posKey) ? 1 : 0);
           }
           wIdx.push(ni);
         }
       }
       const mergedTris = wIdx.length / 3;
-      const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(24, mergedTris >> 1);
-      // 严守 Nanite 边界锁死铁律：仅最终根簇组（isFinal=true）才允许塌陷外边界，非最终组绝不解锁外边界，100% 杜绝簇组间裂缝破面！
-      const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv);
+      const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(20, mergedTris >> 1);
+      // 严守 Nanite 组边界锁死铁律：仅锁死真正与外部簇共享的 3D 顶点，允许组内平直边充分塌陷、彻底根治 LOD0 停滞与裂缝！
+      const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv, isFinal ? null : wLocked);
       let maxChildErr = 0, groupSphere = computeMeshBounds(simp.positions).sphere;
       for (const ci of slice) {
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
         groupSphere = mergeBoundingSpheres(groupSphere, allClusters[ci].selfLodSphere);
       }
-      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(simp.geometricError, rootB.sphere[3] * 0.002));
+      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError)));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
       for (const p of parents) { p.selfLodSphere = groupSphere; p.parentLodSphere = groupSphere; }
@@ -210,7 +232,7 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
       for (let k = 0; k < parents.length; k += 1) nextLevel.push(base + k);
       allClusters.push(...parents);
     }
-    if (nextLevel.length >= curLevel.length) { allClusters.length = prevLen; break; }
+    if (nextLevel.length >= curLevel.length && !isFinal) { allClusters.length = prevLen; break; }
     lodLevel = nextLod; curLevel = nextLevel;
   }
   for (const ci of curLevel) allClusters[ci].parentErr = 1e30;

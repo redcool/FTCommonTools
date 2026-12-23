@@ -162,7 +162,9 @@ struct VmCullFeedbackBuf {
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
+  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
+  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
+  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -175,14 +177,15 @@ struct VmCullFeedbackBuf {
 
 fn ckTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var minD : f32 = 1.0;
+  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var maxD : f32 = 0.0;
   for (var m : u32 = 0u; m < 8u; m = m + 1u) {
     let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
     let c = vp * vec4<f32>(wp, 1.0);
     if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5; let d = (c.z * 0.5 + c.w * 0.5) * iw;
-    if (d <= 0.0) { return false; }
-    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); minD = min(minD, min(d, 1.0));
+    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5;
+    let dRev = clamp((c.w - c.z) * 0.5 * iw, 0.0, 1.0);
+    if (dRev >= 1.0) { return false; }
+    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); maxD = max(maxD, dRev);
   }
   if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
@@ -190,9 +193,9 @@ fn ckTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32
   let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
   let x0 = min(mw - 1u, u32(minU * f32(mw))); let x1 = min(mw - 1u, u32(maxU * f32(mw)));
   let y0 = min(mh - 1u, u32(minV * f32(mh))); let y1 = min(mh - 1u, u32(maxV * f32(mh)));
-  let d0 = max(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
-  let d1 = max(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
-  return minD > max(d0, d1) + 0.0012;
+  let d0 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
+  let d1 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
+  return maxD < min(d0, d1) * 0.998;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -209,24 +212,27 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     let pl = uCull.frustumPlanes[p];
     if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
   }
-  if (ck.chunkInfo.w == 1u && length(wc - camPos) > wr * 2.2) {
-    if (ckTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.visibleChunks, 0x10000u); return; }
+  if (ck.chunkInfo.w == 1u && length(wc - camPos) > wr * 3.0) {
+    if (ckTestHiZ(wc, wr * 1.15, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.visibleChunks, 0x10000u); return; }
   }
   let cnt = ck.chunkInfo.y;
   atomicAdd(&cullFb.inFrustumInsts, cnt);
   atomicAdd(&cullFb.visibleChunks, 1u);
   let tiles = (cnt + 63u) >> 6u;
-  let maxT = min(65535u, arrayLength(&instTiles));
+  let maxT = arrayLength(&instTiles);
   let base = atomicAdd(&instTileDispatch.count, tiles);
   for (var t : u32 = 0u; t < tiles; t = t + 1u) {
     let slot = base + t;
     if (slot < maxT) {
       let off = t * 64u;
       instTiles[slot] = VmInstTile(cid, off, min(64u, cnt - off), ck.chunkInfo.w);
-    }
+    } else { atomicOr(&cullFb.overflowFlags, 1u); }
   }
-  let endWg = min(base + tiles, maxT);
-  if (endWg > 0u) { atomicMax(&instTileDispatch.workgroupsX, endWg); }
+  let endSlot = min(base + tiles, maxT);
+  if (endSlot > 0u) {
+    atomicMax(&cullFb.instTileCount, endSlot);
+    atomicMax(&instTileDispatch.workgroupsX, min(65535u, endSlot));
+  }
 }
 `;
 
@@ -256,7 +262,9 @@ struct VmCullFeedbackBuf {
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
+  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
+  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
+  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -279,14 +287,15 @@ fn ciHash(n : u32) -> f32 {
 fn ciRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> { return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
 fn ciTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var minD : f32 = 1.0;
+  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var maxD : f32 = 0.0;
   for (var m : u32 = 0u; m < 8u; m = m + 1u) {
     let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
     let c = vp * vec4<f32>(wp, 1.0);
     if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5; let d = (c.z * 0.5 + c.w * 0.5) * iw;
-    if (d <= 0.0) { return false; }
-    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); minD = min(minD, min(d, 1.0));
+    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5;
+    let dRev = clamp((c.w - c.z) * 0.5 * iw, 0.0, 1.0);
+    if (dRev >= 1.0) { return false; }
+    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); maxD = max(maxD, dRev);
   }
   if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
@@ -294,109 +303,121 @@ fn ciTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32
   let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
   let x0 = min(mw - 1u, u32(minU * f32(mw))); let x1 = min(mw - 1u, u32(maxU * f32(mw)));
   let y0 = min(mh - 1u, u32(minV * f32(mh))); let y1 = min(mh - 1u, u32(maxV * f32(mh)));
-  let d0 = max(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
-  let d1 = max(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
-  return minD > max(d0, d1) + 0.0008;
+  let d0 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
+  let d1 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
+  return maxD < min(d0, d1) * 0.9985;
 }
 
 @compute @workgroup_size(64, 1, 1)
-fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
-  if (wgId.x >= arrayLength(&instTiles)) { return; }
-  let itile = instTiles[wgId.x];
-  if (lid.x >= itile.localCount) { return; }
-  let ck = chunks[itile.chunkId];
-  let localIdx = itile.localStart + lid.x;
+fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
+  let totalInstTiles = min(atomicLoad(&cullFb.instTileCount), arrayLength(&instTiles));
   let meshLen = max(1u, arrayLength(&meshes));
   let explicitCount = u32(uCull.errorAndCounts.z);
+  let maxTiles = min(arrayLength(&taskTiles), u32(uCull.hiZParams.w));
+  let maxOccl = u32(uCull.errorAndCounts.w);
 
-  var inst : VmInstanceTrs;
-  var outInstId : u32 = 0u;
-  if (itile.flags == 0u) {
-    outInstId = ck.chunkInfo.x + localIdx;
-    if (outInstId >= arrayLength(&instances)) { return; }
-    inst = instances[outInstId];
-  } else {
-    let hBase = (ck.chunkInfo.x * 2654435761u) ^ (localIdx * 2246822519u);
-    let ckSz = f32(max(16u, ck.chunkInfo.z & 0xffffu));
-    let subN = max(1u, u32(ceil(sqrt(f32(max(1u, ck.chunkInfo.y))))));
-    let cellS = ckSz / f32(subN);
-    let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.24 + ciHash(hBase + 1u) * 0.52) * cellS;
-    let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.24 + ciHash(hBase + 2u) * 0.52) * cellS;
-    let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.72 + ciHash(hBase + 4u) * 0.68;
-    let midRaw = (hBase >> 4u) % meshLen;
-    let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
-    // 随机 7 种 PBR 质感（金属/木/石/塑料/陶瓷/古铜/锈铁，避开 5沙地）
-    let matPick = (hBase >> 8u) % 7u; let matId = select(matPick, matPick + 1u, matPick >= 5u);
-    inst = VmInstanceTrs(
-      vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc),
-      vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId))
-    );
-  }
+  for (var tileIdx : u32 = wgId.x; tileIdx < totalInstTiles; tileIdx = tileIdx + max(1u, numWg.x)) {
+    let itile = instTiles[tileIdx];
+    if (lid.x >= itile.localCount) { continue; }
+    let ck = chunks[itile.chunkId];
+    let localIdx = itile.localStart + lid.x;
 
-  let s = max(inst.posAndScale.w, 0.0001);
-  let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), meshLen - 1u);
-  let m = meshes[meshId];
-  let wc = inst.posAndScale.xyz + ciRotY(m.rootSphere.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * s;
-  let wr = m.rootSphere.w * s;
-  for (var p : u32 = 0u; p < 6u; p = p + 1u) {
-    let pl = uCull.frustumPlanes[p];
-    if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
-  }
-  let distToCam = length(wc - uCull.cameraPosAndProjScale.xyz);
-  let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
-  // 零重叠干净切换：<=540m 纯 3D VirtualMesh（<=460m 进 CSM 阴影槽），>540m 纯 2-Tri Impostor（0 屏门、0 溢出、0 闪烁！）
-  let isFarImp = (distToCam > 540.0 && m.rootSphere.w < 24.0);
-  if (itile.flags == 1u) {
-    if (distToCam - wr > maxDist) { return; }
-    if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { return; }
-    if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); return; }
-    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 131072u) { return; }
-    if (!isFarImp) {
-      if (distToCam <= 260.0) {
-        let nearIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (nearIdx >= 16384u) { return; }
+    var inst : VmInstanceTrs;
+    var outInstId : u32 = 0u;
+    if (itile.flags == 0u) {
+      outInstId = ck.chunkInfo.x + localIdx;
+      if (outInstId >= arrayLength(&instances)) { continue; }
+      inst = instances[outInstId];
+    } else {
+      let hBase = (ck.chunkInfo.x * 2654435761u) ^ (localIdx * 2246822519u);
+      let ckSz = f32(max(16u, ck.chunkInfo.z & 0xffffu));
+      let subN = max(1u, u32(ceil(sqrt(f32(max(1u, ck.chunkInfo.y))))));
+      let cellS = ckSz / f32(subN);
+      let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.28 + ciHash(hBase + 1u) * 0.44) * cellS;
+      let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.28 + ciHash(hBase + 2u) * 0.44) * cellS;
+      let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.72 + ciHash(hBase + 4u) * 0.65;
+      let midRaw = (hBase >> 4u) % meshLen;
+      let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
+      let matPick = (hBase >> 8u) % 7u; let matId = select(matPick, matPick + 1u, matPick >= 5u);
+      inst = VmInstanceTrs(vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc), vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId)));
+    }
+
+    let s = max(inst.posAndScale.w, 0.0001);
+    let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), meshLen - 1u);
+    let m = meshes[meshId];
+    let wc = inst.posAndScale.xyz + ciRotY(m.rootSphere.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * s;
+    let wr = m.rootSphere.w * s;
+    var frustumOut : bool = false;
+    for (var p : u32 = 0u; p < 6u; p = p + 1u) {
+      let pl = uCull.frustumPlanes[p];
+      if (dot(pl.xyz, wc) + pl.w < -wr) { frustumOut = true; break; }
+    }
+    if (frustumOut) { continue; }
+    let distToCam = length(wc - uCull.cameraPosAndProjScale.xyz);
+    let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
+    let isFarImp = (distToCam > 560.0 && m.rootSphere.w < 24.0);
+
+    if (itile.flags == 1u) {
+      if (distToCam - wr > maxDist) { continue; }
+      if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { continue; }
+      let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 196608u) { continue; }
+      if (isFarImp) {
+        if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); continue; }
+        let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
+        if (farSlot >= (dynCap - 196608u)) { atomicOr(&cullFb.overflowFlags, 8u); continue; }
+        outInstId = explicitCount + 196608u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
+        if ((maxOccl + farSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[maxOccl + farSlot] = VmPairItem(outInstId, meshId); }
+        continue;
+      }
+      // 独立专槽零碰撞：nearDynAlloc(<=480m CSM 65536槽) / midDynAlloc(480..560m 131072槽)，绝不与 instSurviving 共用！
+      if (distToCam <= 480.0) {
+        let nearIdx = atomicAdd(&cullFb.nearDynAlloc, 1u);
+        if (nearIdx >= 65536u) { atomicOr(&cullFb.overflowFlags, 2u); continue; }
         outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
       } else {
-        let midIdx = atomicAdd(&cullFb.instSurviving, 1u);
-        if (midIdx >= 114688u) { return; }
-        outInstId = explicitCount + 16384u + midIdx; instances[outInstId] = inst;
+        let midIdx = atomicAdd(&cullFb.midDynAlloc, 1u);
+        if (midIdx >= 131072u) { atomicOr(&cullFb.overflowFlags, 4u); continue; }
+        outInstId = explicitCount + 65536u + midIdx; instances[outInstId] = inst;
       }
-    } else {
-      let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u); if (farSlot >= (dynCap - 131072u)) { return; }
-      outInstId = explicitCount + 131072u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
-      let impBase = u32(uCull.errorAndCounts.w);
-      if ((impBase + farSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + farSlot] = VmPairItem(outInstId, meshId); }
-      return;
     }
-  } else if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
-    atomicAdd(&cullFb.instHiZCulled, 1u);
-    let oSlot = atomicAdd(&cullFb.occlCount, 1u);
-    if (oSlot < u32(uCull.errorAndCounts.w)) {
-      occludedCandidates[oSlot] = VmPairItem(outInstId, 0xffffffffu);
-      let wgNeed = (oSlot >> 6u) + 1u; if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); } return;
-    }
-  }
-  atomicAdd(&cullFb.instSurviving, 1u);
-  if (isFarImp) {
-    let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u); let impBase = u32(uCull.errorAndCounts.w);
-    if ((impBase + impSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId); }
-    return;
-  }
 
-  let cCount = m.clusterRange.y; let tilesNeeded = (cCount + 255u) >> 8u;
-  let maxTiles = min(65535u, u32(uCull.hiZParams.w)); let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
-  for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
-    let tSlot = baseTile + t;
-    if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + off, min(256u, cCount - off), 0u); }
+    // 显式与程序化 3D 实例统一接入 Two-Phase Hi-Z 恢复（被 prevHiZ 剔除仍入 Phase 2 候选池，0 单帧闪洞！）
+    if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
+      atomicAdd(&cullFb.instHiZCulled, 1u);
+      let oSlot = atomicAdd(&cullFb.occlCount, 1u);
+      if (oSlot < maxOccl) {
+        occludedCandidates[oSlot] = VmPairItem(outInstId, 0xffffffffu);
+        atomicMax(&cullFb.occlWgX, min(65535u, (oSlot >> 6u) + 1u));
+        continue;
+      } else { atomicOr(&cullFb.overflowFlags, 128u); }
+    }
+    atomicAdd(&cullFb.instSurviving, 1u);
+    if (isFarImp) {
+      let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
+      if ((maxOccl + impSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[maxOccl + impSlot] = VmPairItem(outInstId, meshId); }
+      continue;
+    }
+
+    let cCount = m.clusterRange.y; let tilesNeeded = (cCount + 255u) >> 8u;
+    let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
+    for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
+      let tSlot = baseTile + t;
+      if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + off, min(256u, cCount - off), 0u); }
+      else { atomicOr(&cullFb.overflowFlags, 16u); }
+    }
+    let clampedEnd = min(baseTile + tilesNeeded, maxTiles);
+    if (clampedEnd > 0u) {
+      atomicMax(&cullFb.taskTileCount, clampedEnd);
+      atomicMax(&tileDispatch.workgroupsX, min(65535u, clampedEnd));
+    }
   }
-  let clampedEnd = min(baseTile + tilesNeeded, maxTiles);
-  if (clampedEnd > 0u) { atomicMax(&tileDispatch.workgroupsX, clampedEnd); }
 }
 `;
 
 /** 封装 Pass -1（Chunk 剔除）+ Pass 0（仅展开可见 Chunk 实例）的完整 WebGPU 子管线，支撑 380 亿源面三级 GPU 调度！ */
 export function createWebGpuChunkCullSubsystem({
   device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, occludedCandGpu, cullFeedbackGpu,
-  maxInstTiles = 65535,
+  maxInstTiles = 262144,
 }) {
   const chunkPipe = device.createComputePipeline({
     layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE }), entryPoint: 'main' },

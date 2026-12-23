@@ -77,14 +77,14 @@ export function createWebGpuVirtualMeshCsm({
   indicesGpu,
   pageTableGpu,
   dummyHiZView,
-  maxTaskTiles = 65535,
-  maxShadowDraws = 262144,
+  maxTaskTiles = 262144,
+  maxShadowDraws = 1048576,
   shadowMapSize = 1024,
   splits = [52, 165, 440],
   enableTimeSlicing = true,
 }) {
   const safeSize = Math.max(256, Math.min(2048, Math.trunc(shadowMapSize)));
-  const safeTiles = Math.max(256, Math.min(65535, Math.trunc(maxTaskTiles)));
+  const safeTiles = Math.max(256, Math.trunc(maxTaskTiles));
   const safeDraws = Math.max(1024, Math.trunc(maxShadowDraws));
 
   const csmTex = device.createTexture({
@@ -112,7 +112,7 @@ export function createWebGpuVirtualMeshCsm({
   const shadowTaskTilesGpu = device.createBuffer({ size: safeTiles * 16, usage: GPUBufferUsage.STORAGE });
   const shadowDrawsGpu = device.createBuffer({ size: safeDraws * 8, usage: GPUBufferUsage.STORAGE });
   const dummyOcclCandGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
-  const dummyCullFbGpu = device.createBuffer({ size: 112, usage: GPUBufferUsage.STORAGE });
+  const dummyCullFbGpu = device.createBuffer({ size: 144, usage: GPUBufferUsage.STORAGE });
 
   const instUniforms = [], cullUniforms = [], camUniforms = [], tileDispatches = [], shadowIndirects = [];
   const instBindGroups = [], cullBindGroups = [], renderBindGroups = [];
@@ -138,7 +138,7 @@ export function createWebGpuVirtualMeshCsm({
         { binding: 0, resource: { buffer: cu } }, { binding: 1, resource: { buffer: clustersGpu } },
         { binding: 2, resource: { buffer: instancesGpu } }, { binding: 3, resource: { buffer: shadowTaskTilesGpu } },
         { binding: 4, resource: { buffer: shadowDrawsGpu } }, { binding: 5, resource: { buffer: si } },
-        { binding: 6, resource: { buffer: pageTableGpu } },
+        { binding: 6, resource: { buffer: pageTableGpu } }, { binding: 7, resource: { buffer: td } },
       ],
     }));
     renderBindGroups.push(device.createBindGroup({

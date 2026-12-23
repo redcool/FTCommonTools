@@ -160,6 +160,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
   if (inScreen && vis != 0xffffffffu) {
     let dIdx = min(vis >> 7u, arrayLength(&visibleDraws) - 1u);
     draw = visibleDraws[dIdx];
+    if (isSw && draw.clusterId > 0u) { draw.clusterId = draw.clusterId - 1u; }
     matIdx = min(u32(max(0.0, round(instances[draw.instanceId].rotAndMeta.w))), arrayLength(&materials) - 1u);
     atomicOr(&wgTileMatMask, 1u << (matIdx & 31u));
   }

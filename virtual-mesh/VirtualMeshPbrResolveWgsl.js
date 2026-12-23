@@ -19,6 +19,7 @@ struct VmTaskTile { instanceId : u32, clusterStart : u32, clusterCount : u32, _p
 struct VmPairItem { instanceId : u32, clusterId : u32, };
 struct VmIndirectDrawArgs { vertexCount : u32, instanceCount : atomic<u32>, firstVertex : u32, firstInstance : u32, };
 
+struct VmDispatchCountRead { wgX : u32, wgY : u32, wgZ : u32, count : u32, };
 @group(0) @binding(0) var<uniform> uSc : VmShadowCullUniforms;
 @group(0) @binding(1) var<storage, read> clusters : array<VmClusterMeta>;
 @group(0) @binding(2) var<storage, read> instances : array<VmInstanceTrs>;
@@ -26,6 +27,7 @@ struct VmIndirectDrawArgs { vertexCount : u32, instanceCount : atomic<u32>, firs
 @group(0) @binding(4) var<storage, read_write> shadowDraws : array<VmPairItem>;
 @group(0) @binding(5) var<storage, read_write> shadowIndirect : VmIndirectDrawArgs;
 @group(0) @binding(6) var<storage, read> pageTable : array<VmGpuPageEntry>;
+@group(0) @binding(7) var<storage, read> tileDispRead : VmDispatchCountRead;
 
 fn smRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
   return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
@@ -37,42 +39,40 @@ fn smEvalOrthoErr(wErr : f32, texelsPerMeter : f32) -> f32 {
 }
 
 @compute @workgroup_size(64, 1, 1)
-fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
-  if (wgId.x >= arrayLength(&taskTiles)) { return; }
-  let tile = taskTiles[wgId.x];
-  let inst = instances[tile.instanceId];
-  let s = max(inst.posAndScale.w, 0.0001);
-  let cr = inst.rotAndMeta.x;
-  let sr = inst.rotAndMeta.y;
+fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
+  let totalTiles = min(tileDispRead.count, arrayLength(&taskTiles));
   let tau = uSc.camPosAndShadowTau.w;
   let tpm = uSc.projAndCounts.x;
   let maxD = u32(uSc.projAndCounts.z);
   let pCnt = arrayLength(&pageTable);
 
-  for (var k : u32 = 0u; k < 4u; k = k + 1u) {
-    let localIdx = lid.x + k * 64u;
-    if (localIdx >= tile.clusterCount) { break; }
-    let cid = tile.clusterStart + localIdx;
-    let clu = clusters[cid];
-    let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), pCnt - 1u)];
-    let cluLod = clu.geomRange.w;
-    if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
-
-    let selfErr = smEvalOrthoErr(clu.lodErrors.x * s, tpm);
-    let parErr = smEvalOrthoErr(clu.lodErrors.y * s, tpm);
-    if (parErr <= tau) { continue; }
-    if (selfErr > tau && cluLod > pEntry.activeMinLod) { continue; }
-
-    let wc = inst.posAndScale.xyz + smRotY(clu.boundSphere.xyz, cr, sr) * s;
-    let wr = clu.boundSphere.w * s;
-    var culled : bool = false;
-    for (var p : u32 = 0u; p < 6u; p = p + 1u) {
-      let pl = uSc.frustumPlanes[p];
-      if (dot(pl.xyz, wc) + pl.w < -wr) { culled = true; break; }
+  for (var tileIdx : u32 = wgId.x; tileIdx < totalTiles; tileIdx = tileIdx + max(1u, numWg.x)) {
+    let tile = taskTiles[tileIdx];
+    let inst = instances[tile.instanceId];
+    let s = max(inst.posAndScale.w, 0.0001);
+    let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
+    for (var k : u32 = 0u; k < 4u; k = k + 1u) {
+      let localIdx = lid.x + k * 64u;
+      if (localIdx >= tile.clusterCount) { break; }
+      let cid = tile.clusterStart + localIdx;
+      let clu = clusters[cid];
+      let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), pCnt - 1u)];
+      let cluLod = clu.geomRange.w;
+      if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
+      let selfErr = smEvalOrthoErr(clu.lodErrors.x * s, tpm);
+      let parErr = smEvalOrthoErr(clu.lodErrors.y * s, tpm);
+      if (parErr <= tau || (selfErr > tau && cluLod > pEntry.activeMinLod)) { continue; }
+      let wc = inst.posAndScale.xyz + smRotY(clu.boundSphere.xyz, cr, sr) * s;
+      let wr = clu.boundSphere.w * s;
+      var culled : bool = false;
+      for (var p : u32 = 0u; p < 6u; p = p + 1u) {
+        let pl = uSc.frustumPlanes[p];
+        if (dot(pl.xyz, wc) + pl.w < -wr) { culled = true; break; }
+      }
+      if (culled) { continue; }
+      let slot = atomicAdd(&shadowIndirect.instanceCount, 1u);
+      if (slot < maxD) { shadowDraws[slot] = VmPairItem(tile.instanceId, cid); }
     }
-    if (culled) { continue; }
-    let slot = atomicAdd(&shadowIndirect.instanceCount, 1u);
-    if (slot < maxD) { shadowDraws[slot] = VmPairItem(tile.instanceId, cid); }
   }
 }
 `;

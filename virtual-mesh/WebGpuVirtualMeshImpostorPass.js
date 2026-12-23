@@ -17,10 +17,11 @@ struct ImpVsOut {
   @location(0) uv : vec2<f32>,
   @location(1) @interpolate(flat) layerIdx : u32,
   @location(2) viewDist : f32,
-  @location(3) worldPos : vec3<f32>,
+  @location(3) @interpolate(flat) matTint : vec3<f32>,
 };
 
 struct VmPairItem { instanceId : u32, clusterId : u32, };
+struct VmMatEntry { albedoAndRough : vec4<f32>, metalAndPattern : vec4<f32>, emissiveAndDetail : vec4<f32>, extra : vec4<f32>, };
 @group(0) @binding(0) var<uniform> uImp : ImpUniforms;
 @group(0) @binding(1) var<storage, read> meshes : array<VmMeshMeta>;
 @group(0) @binding(2) var<storage, read> instances : array<VmInstanceTrs>;
@@ -29,6 +30,7 @@ struct VmPairItem { instanceId : u32, clusterId : u32, };
 @group(0) @binding(5) var impNormalArr : texture_2d_array<f32>;
 @group(0) @binding(6) var impSampler : sampler;
 @group(0) @binding(7) var<storage, read> swVisBuf : array<u32>;
+@group(0) @binding(8) var<storage, read> materials : array<VmMatEntry>;
 
 const QUAD_POS : array<vec2<f32>, 6> = array<vec2<f32>, 6>(
   vec2<f32>(-0.5, 0.0), vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0),
@@ -39,48 +41,46 @@ const QUAD_POS : array<vec2<f32>, 6> = array<vec2<f32>, 6>(
 fn vsMain(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) -> ImpVsOut {
   var o : ImpVsOut;
   let pairIdx = uImp.modeAndPad.z + iid;
-  if (pairIdx >= arrayLength(&impPairs)) { o.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0); return o; }
+  if (pairIdx >= arrayLength(&impPairs)) { o.clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0); return o; }
   let instIdx = impPairs[pairIdx].instanceId;
-  if (instIdx >= arrayLength(&instances)) { o.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0); return o; }
+  if (instIdx >= arrayLength(&instances)) { o.clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0); return o; }
   let inst = instances[instIdx];
   let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), arrayLength(&meshes) - 1u);
+  let matId = min(u32(max(0.0, round(inst.rotAndMeta.w))), arrayLength(&materials) - 1u);
   let m = meshes[meshId];
   let s = max(inst.posAndScale.w, 0.01);
   let r = max(2.0, m.rootSphere.w * s);
   let q = QUAD_POS[vid % 6u];
   let baseWp = inst.posAndScale.xyz;
-  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 0.72) + vec3<f32>(0.0, q.y * r * 1.05, 0.0);
+  // 俯角自适应微倾广告牌 + Reversed-Z depth32float：60° 俯拍下远建筑轮廓扎实饱满且 0 穿插 Z-fighting！
+  let toCam = normalize(uImp.camPosAndFog.xyz - baseWp);
+  let upAxis = normalize(vec3<f32>(0.0, 1.0, 0.0) + cross(uImp.camRightAndFade.xyz, toCam) * 0.25);
+  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 0.68) + upAxis * (q.y * r * 1.02);
   var clip = uImp.viewProj * vec4<f32>(wp, 1.0);
-  clip.z = clip.z * 0.5 + clip.w * 0.5;
+  clip.z = (clip.w - clip.z) * 0.5;
   o.clipPos = clip;
   o.uv = vec2<f32>(q.x + 0.5, 1.0 - q.y);
   o.layerIdx = min(meshId, max(1u, textureNumLayers(impAlbedoArr)) - 1u);
   o.viewDist = length(uImp.camPosAndFog.xyz - wp);
-  o.worldPos = wp;
+  let mt = materials[matId];
+  let linAlb = mt.albedoAndRough.rgb * mt.albedoAndRough.rgb;
+  o.matTint = linAlb * 0.85 + mt.emissiveAndDetail.rgb * mt.metalAndPattern.z * 0.45;
   return o;
-}
-
-fn bayer4x4(p : vec2<i32>) -> f32 {
-  let x = p.x & 3; let y = p.y & 3;
-  let idx = y * 4 + x;
-  let lut = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-  return (lut[idx] + 0.5) / 16.0;
 }
 
 @fragment
 fn fsMain(in : ImpVsOut) -> @location(0) vec4<f32> {
-  // SW 软光栅深度守卫：所有 SW 软光栅 3D 建筑必比 >540m 广告牌更近，直接拒绝防止远牌穿透近处 3D 实体闪烁！
   let swIdx = u32(in.clipPos.y) * uImp.modeAndPad.y + u32(in.clipPos.x);
   if (swIdx < arrayLength(&swVisBuf) && swVisBuf[swIdx] != 0xffffffffu) { discard; }
   let alb = textureSample(impAlbedoArr, impSampler, in.uv, i32(in.layerIdx));
   if (alb.a < 0.45) { discard; }
-  if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); } // 热力图青色=远距 Impostor
+  if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); }
   let nTex = textureSample(impNormalArr, impSampler, in.uv, i32(in.layerIdx)).xyz * 2.0 - vec3<f32>(1.0);
   let n = normalize(nTex);
   let sunDir = normalize(uImp.sunDirAndInt.xyz);
   let ndl = max(dot(n, sunDir), 0.0);
-  let linAlb = alb.rgb * alb.rgb;
-  var col = linAlb * (uImp.sunColorAndDist.rgb * uImp.sunDirAndInt.w * ndl * 0.34 + vec3<f32>(0.30, 0.27, 0.24));
+  let shade = 0.65 + 0.35 * alb.r;
+  var col = in.matTint * shade * (uImp.sunColorAndDist.rgb * uImp.sunDirAndInt.w * ndl * 0.38 + vec3<f32>(0.28, 0.25, 0.22));
   let fogF = 1.0 - exp(-in.viewDist * uImp.camPosAndFog.w);
   col = mix(col, vec3<f32>(0.46, 0.36, 0.28), clamp(fogF, 0.0, 0.88));
   return vec4<f32>(col, 1.0);
@@ -133,14 +133,14 @@ function bakeProceduralImpostorTextures(device, archetypeCount, materials, size 
 }
 
 /** 创建极远距 Impostor 广告牌渲染子管线（2 三角/栋，与 Linear HDR & Depth 同靶合帧）。 */
-export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMetaGpu, instanceGpu, occludedCandGpu, impPairOffset = 0, archetypeCount, materials, maxImpostors = 65536 }) {
+export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMetaGpu, instanceGpu, occludedCandGpu, materialGpu, impPairOffset = 0, archetypeCount, materials, maxImpostors = 589824 }) {
   const mod = device.createShaderModule({ code: WGSL_VIRTUAL_MESH_IMPOSTOR_PASS });
   const pipe = device.createRenderPipeline({
     layout: 'auto',
     vertex: { module: mod, entryPoint: 'vsMain' },
     fragment: { module: mod, entryPoint: 'fsMain', targets: [{ format: hdrFormat }] },
     primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   });
   const impUniformGpu = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const { albTex, nrmTex } = bakeProceduralImpostorTextures(device, archetypeCount, materials, 64);
@@ -149,7 +149,7 @@ export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMet
   const uBuf = new ArrayBuffer(144), uF32 = new Float32Array(uBuf), uU32 = new Uint32Array(uBuf);
   let disposed = false;
 
-  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 540, viewMode = 0, swVisBuf = null, width = 1 }) {
+  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 560, viewMode = 0, swVisBuf = null, width = 1 }) {
     if (disposed || !hdrView || !depthView || !swVisBuf) return;
     if (boundSwBuf !== swVisBuf) {
       boundSwBuf = swVisBuf;
@@ -160,7 +160,7 @@ export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMet
           { binding: 2, resource: { buffer: instanceGpu } }, { binding: 3, resource: { buffer: occludedCandGpu } },
           { binding: 4, resource: albTex.createView({ dimension: '2d-array' }) },
           { binding: 5, resource: nrmTex.createView({ dimension: '2d-array' }) }, { binding: 6, resource: sampler },
-          { binding: 7, resource: { buffer: swVisBuf } },
+          { binding: 7, resource: { buffer: swVisBuf } }, { binding: 8, resource: { buffer: materialGpu } },
         ],
       });
     }

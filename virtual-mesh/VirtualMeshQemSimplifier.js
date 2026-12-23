@@ -56,14 +56,10 @@ class MinHeap {
     return top;
   }
 }
-
 function evalQuadric(q, off, x, y, z) {
-  const v = q[off] * x * x + 2 * q[off + 1] * x * y + 2 * q[off + 2] * x * z + 2 * q[off + 3] * x
-    + q[off + 4] * y * y + 2 * q[off + 5] * y * z + 2 * q[off + 6] * y
-    + q[off + 7] * z * z + 2 * q[off + 8] * z + q[off + 9];
+  const v = q[off] * x * x + 2 * q[off + 1] * x * y + 2 * q[off + 2] * x * z + 2 * q[off + 3] * x + q[off + 4] * y * y + 2 * q[off + 5] * y * z + 2 * q[off + 6] * y + q[off + 7] * z * z + 2 * q[off + 8] * z + q[off + 9];
   return v > 0 ? v : 0;
 }
-
 function solveEdgeCollapse(q, px1, py1, pz1, px2, py2, pz2, lockU, lockV) {
   if (lockU) return { x: px1, y: py1, z: pz1, cost: evalQuadric(q, 0, px1, py1, pz1) };
   if (lockV) return { x: px2, y: py2, z: pz2, cost: evalQuadric(q, 0, px2, py2, pz2) };
@@ -76,20 +72,16 @@ function solveEdgeCollapse(q, px1, py1, pz1, px2, py2, pz2, lockU, lockV) {
     const inv = 1 / det, r0 = -q[3], r1 = -q[6], r2 = -q[8];
     const c00 = q[4] * q[7] - q[5] * q[5], c01 = q[2] * q[5] - q[1] * q[7], c02 = q[1] * q[5] - q[2] * q[4];
     const c11 = q[0] * q[7] - q[2] * q[2], c12 = q[2] * q[1] - q[0] * q[5], c22 = q[0] * q[4] - q[1] * q[1];
-    const ox = (c00 * r0 + c01 * r1 + c02 * r2) * inv;
-    const oy = (c01 * r0 + c11 * r1 + c12 * r2) * inv;
-    const oz = (c02 * r0 + c12 * r1 + c22 * r2) * inv;
-    const el2 = (px1 - px2) ** 2 + (py1 - py2) ** 2 + (pz1 - pz2) ** 2;
-    if ((ox - mx) ** 2 + (oy - my) ** 2 + (oz - mz) ** 2 <= el2 * 4) {
-      const eo = evalQuadric(q, 0, ox, oy, oz);
-      if (eo < be) { bx = ox; by = oy; bz = oz; be = eo; }
+    const ox = (c00 * r0 + c01 * r1 + c02 * r2) * inv, oy = (c01 * r0 + c11 * r1 + c12 * r2) * inv, oz = (c02 * r0 + c12 * r1 + c22 * r2) * inv;
+    if ((ox - mx) ** 2 + (oy - my) ** 2 + (oz - mz) ** 2 <= ((px1 - px2) ** 2 + (py1 - py2) ** 2 + (pz1 - pz2) ** 2) * 4) {
+      const eo = evalQuadric(q, 0, ox, oy, oz); if (eo < be) { bx = ox; by = oy; bz = oz; be = eo; }
     }
   }
   return { x: bx, y: by, z: bz, cost: be };
 }
 
-/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差，支持可选 UV 保真插值）。 */
-export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false, inUvs = null) {
+/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差，支持可选 UV 保真与外部边界锁表）。 */
+export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false, inUvs = null, externalLocks = null) {
   const vCount = inPos.length / 3, tCount = inIdx.length / 3;
   const hasUv = Boolean(inUvs && inUvs.length >= vCount * 2);
   if (tCount <= targetTris || vCount < 4) {
@@ -107,7 +99,9 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     }
   }
   const locked = new Uint8Array(vCount);
-  if (!unlockBoundary) {
+  if (externalLocks) {
+    for (let i = 0; i < vCount; i += 1) if (externalLocks[i]) locked[i] = 1;
+  } else if (!unlockBoundary) {
     for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { locked[Math.floor(key / 65536)] = 1; locked[key % 65536] = 1; }
   }
   const quadrics = new Float64Array(vCount * 10);
@@ -137,7 +131,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   for (let vi = 0; vi < vCount; vi += 1) {
     if (isCrease[vi] || vertTris[vi].length < 2) continue;
     const vt = vertTris[vi], f0 = vt[0] * 3, n0x = faceNormals[f0], n0y = faceNormals[f0 + 1], n0z = faceNormals[f0 + 2];
-    for (let k = 1; k < vt.length; k += 1) { const fk = vt[k] * 3; if (n0x * faceNormals[fk] + n0y * faceNormals[fk + 1] + n0z * faceNormals[fk + 2] < 0.88) { isCrease[vi] = 1; break; } }
+    for (let k = 1; k < vt.length; k += 1) { const fk = vt[k] * 3; if (n0x * faceNormals[fk] + n0y * faceNormals[fk + 1] + n0z * faceNormals[fk + 2] < 0.5) { isCrease[vi] = 1; break; } }
   }
   const initQuadrics = new Float64Array(quadrics), initTriCnt = vertTris.map((vt) => Math.max(1, vt.length));
   const parent = new Int32Array(vCount), stamps = new Uint32Array(vCount);
@@ -154,27 +148,31 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   };
   for (const key of edgeCnt.keys()) pushEdge(Math.floor(key / 65536), key % 65536);
 
-  const wouldFlipOrFold = (u, v, nx, ny, nz) => {
-    for (const list of [vertTris[u], vertTris[v]]) {
-      for (let k = 0; k < list.length; k += 1) {
-        const ti = list[k]; if (!triAlive[ti]) continue;
-        const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
-        if ((a === u || b === u || d === u) && (a === v || b === v || d === v)) continue;
-        const ax = a === u || a === v ? nx : pos[a * 3], ay = a === u || a === v ? ny : pos[a * 3 + 1], az = a === u || a === v ? nz : pos[a * 3 + 2];
-        const bx = b === u || b === v ? nx : pos[b * 3], by = b === u || b === v ? ny : pos[b * 3 + 1], bz = b === u || b === v ? nz : pos[b * 3 + 2];
-        const dx = d === u || d === v ? nx : pos[d * 3], dy = d === u || d === v ? ny : pos[d * 3 + 1], dz = d === u || d === v ? nz : pos[d * 3 + 2];
-        const e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = dx - ax, e2y = dy - ay, e2z = dz - az;
-        const cnx = e1y * e2z - e1z * e2y, cny = e1z * e2x - e1x * e2z, cnz = e1x * e2y - e1y * e2x, nl = Math.hypot(cnx, cny, cnz);
-        if (nl < 1e-6 || (cnx * faceNormals[o] + cny * faceNormals[o + 1] + cnz * faceNormals[o + 2]) / nl < 0.35) return true;
+  const wouldFlipOrFold = (u, v, nx, ny, nz, nu, nv) => {
+    for (const list of [vertTris[u], vertTris[v]]) for (let k = 0; k < list.length; k += 1) {
+      const ti = list[k]; if (!triAlive[ti]) continue;
+      const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+      if ((a === u || b === u || d === u) && (a === v || b === v || d === v)) continue;
+      const ax = a === u || a === v ? nx : pos[a * 3], ay = a === u || a === v ? ny : pos[a * 3 + 1], az = a === u || a === v ? nz : pos[a * 3 + 2];
+      const bx = b === u || b === v ? nx : pos[b * 3], by = b === u || b === v ? ny : pos[b * 3 + 1], bz = b === u || b === v ? nz : pos[b * 3 + 2];
+      const dx = d === u || d === v ? nx : pos[d * 3], dy = d === u || d === v ? ny : pos[d * 3 + 1], dz = d === u || d === v ? nz : pos[d * 3 + 2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = dx - ax, e2y = dy - ay, e2z = dz - az;
+      const cnx = e1y * e2z - e1z * e2y, cny = e1z * e2x - e1x * e2z, cnz = e1x * e2y - e1y * e2x, nl = Math.hypot(cnx, cny, cnz);
+      if (nl < 1e-6 || (cnx * faceNormals[o] + cny * faceNormals[o + 1] + cnz * faceNormals[o + 2]) / nl < 0.45) return true;
+      if (uv) {
+        const ua = a === u || a === v ? nu : uv[a * 2], va = a === u || a === v ? nv : uv[a * 2 + 1];
+        const ub = b === u || b === v ? nu : uv[b * 2], vb = b === u || b === v ? nv : uv[b * 2 + 1];
+        const ud = d === u || d === v ? nu : uv[d * 2], vd = d === u || d === v ? nv : uv[d * 2 + 1];
+        const oldA = (uv[b * 2] - uv[a * 2]) * (uv[d * 2 + 1] - uv[a * 2 + 1]) - (uv[d * 2] - uv[a * 2]) * (uv[b * 2 + 1] - uv[a * 2 + 1]);
+        const newA = (ub - ua) * (vd - va) - (ud - ua) * (vb - va);
+        if (Math.abs(oldA) > 1e-6 && oldA * newA <= 0) return true;
       }
     }
     return false;
   };
-
   let aliveTris = tCount, maxErrSq = 0;
   while (aliveTris > targetTris) {
-    const c = heap.pop();
-    if (!c) break;
+    const c = heap.pop(); if (!c) break;
     const u = find(c.u), v = find(c.v);
     if (u === v || stamps[u] !== c.su || stamps[v] !== c.sv || (locked[u] && locked[v])) continue;
     const oldUx = pos[u * 3], oldUy = pos[u * 3 + 1], oldUz = pos[u * 3 + 2];
@@ -182,16 +180,19 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     const nx = locked[u] ? oldUx : (locked[v] ? oldVx : c.x);
     const ny = locked[u] ? oldUy : (locked[v] ? oldVy : c.y);
     const nz = locked[u] ? oldUz : (locked[v] ? oldVz : c.z);
-    if (wouldFlipOrFold(u, v, nx, ny, nz)) continue;
-    pos[u * 3] = nx; pos[u * 3 + 1] = ny; pos[u * 3 + 2] = nz;
+    let nu = 0, nv = 0;
     if (uv) {
-      if (locked[v] && !locked[u]) { uv[u * 2] = uv[v * 2]; uv[u * 2 + 1] = uv[v * 2 + 1]; }
-      else if (!locked[u]) {
+      if (locked[v] && !locked[u]) { nu = uv[v * 2]; nv = uv[v * 2 + 1]; }
+      else if (locked[u]) { nu = uv[u * 2]; nv = uv[u * 2 + 1]; }
+      else {
         const ex = oldVx - oldUx, ey = oldVy - oldUy, ez = oldVz - oldUz, el2 = ex * ex + ey * ey + ez * ez;
         const t = el2 > 1e-12 ? Math.max(0, Math.min(1, ((nx - oldUx) * ex + (ny - oldUy) * ey + (nz - oldUz) * ez) / el2)) : 0.5;
-        uv[u * 2] += (uv[v * 2] - uv[u * 2]) * t; uv[u * 2 + 1] += (uv[v * 2 + 1] - uv[u * 2 + 1]) * t;
+        nu = uv[u * 2] + (uv[v * 2] - uv[u * 2]) * t; nv = uv[u * 2 + 1] + (uv[v * 2 + 1] - uv[u * 2 + 1]) * t;
       }
     }
+    if (wouldFlipOrFold(u, v, nx, ny, nz, nu, nv)) continue;
+    pos[u * 3] = nx; pos[u * 3 + 1] = ny; pos[u * 3 + 2] = nz;
+    if (uv) { uv[u * 2] = nu; uv[u * 2 + 1] = nv; }
     locked[u] = locked[u] || locked[v];
     for (let k = 0; k < 10; k += 1) quadrics[u * 10 + k] += quadrics[v * 10 + k];
     parent[v] = u; stamps[u] += 1; stamps[v] += 1;
@@ -216,13 +217,13 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     for (const nv of nbs) pushEdge(u, nv);
   }
 
-  // 保守世界误差 = max(点到面 RMS, 剪影棱角 3D 位移 × 0.65)，彻底根治远中景建筑 LOD 肉眼突变！
+  // 物理点到面 RMS + 真锐棱(>=60°)轻微剪影加权，杜绝平滑岩石误差虚高 20 倍导致 LOD 距相机顺序错乱！
   let maxWorldErr = 0;
   for (let vi = 0; vi < vCount; vi += 1) {
     const sv = find(vi); if (sv === vi) continue;
     const sx = pos[sv * 3], sy = pos[sv * 3 + 1], sz = pos[sv * 3 + 2];
     let vErr = Math.sqrt(evalQuadric(initQuadrics, vi * 10, sx, sy, sz) / initTriCnt[vi]);
-    if (isCrease[vi]) vErr = Math.max(vErr, Math.hypot(sx - inPos[vi * 3], sy - inPos[vi * 3 + 1], sz - inPos[vi * 3 + 2]) * 0.65);
+    if (isCrease[vi]) vErr = Math.max(vErr, Math.hypot(sx - inPos[vi * 3], sy - inPos[vi * 3 + 1], sz - inPos[vi * 3 + 2]) * 0.15);
     if (vErr > maxWorldErr) maxWorldErr = vErr;
   }
   if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);

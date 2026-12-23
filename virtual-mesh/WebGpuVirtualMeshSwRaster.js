@@ -25,9 +25,12 @@ fn swRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 fn swEdge(a : vec2<f32>, b : vec2<f32>, p : vec2<f32>) -> f32 {
   return (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
 }
+fn swTopLeft(a : vec2<f32>, b : vec2<f32>) -> bool {
+  return (b.y > a.y) || (b.y == a.y && b.x < a.x);
+}
 `;
 
-/** 0. 清除 SW Depth(0xffffffffu) 与 SW Vis(0xffffffffu) 缓冲。 */
+/** 0. 清除 SW Depth(0u=Reversed-Z远面) 与 SW Vis(0xffffffffu) 缓冲。 */
 export const WGSL_SW_RASTER_CLEAR_COMPUTE = /* wgsl */ `
 struct ClearParams { totalPixels : u32, _p0 : u32, _p1 : u32, _p2 : u32, };
 @group(0) @binding(0) var<uniform> uClr : ClearParams;
@@ -37,12 +40,12 @@ struct ClearParams { totalPixels : u32, _p0 : u32, _p1 : u32, _p2 : u32, };
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (gid.x >= uClr.totalPixels) { return; }
-  swDepthBuf[gid.x] = 0x00ffffffu;
+  swDepthBuf[gid.x] = 0u;
   swVisBuf[gid.x] = 0xffffffffu;
 }
 `;
 
-/** 1. SW 软光栅 Pass A：簇内逐三角形裁剪 + 与硬件 depth24plus Early-Z 拒绝 + 32-bit atomicMin 写最近深度。 */
+/** 1. SW 软光栅 Pass A：Reversed-Z 32-bit float 深度 + Top-Left 严格填充规则 + Early-Z 拒绝 + atomicMax。 */
 export const WGSL_SW_RASTER_DEPTH_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 @group(0) @binding(0) var<uniform> uSw : SwCamUniforms;
 @group(0) @binding(1) var<storage, read> clusters : array<VmClusterMeta>;
@@ -56,55 +59,60 @@ export const WGSL_SW_RASTER_DEPTH_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
-  if (wgId.x >= uSw.screenAndParams.w) { return; }
-  let drawIdx = uSw.screenAndParams.z + wgId.x;
-  if (drawIdx >= arrayLength(&swDraws)) { return; }
-  let draw = swDraws[drawIdx];
-  let clu = clusters[draw.clusterId];
-  let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u)];
-  if (pEntry.slotBaseVertex == 0xffffffffu) { return; }
-  let inst = instances[draw.instanceId];
-  let s = inst.posAndScale.w; let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
-  let triCount = clu.geomRange.y / 3u;
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  let vBase = pEntry.slotBaseVertex + clu.geomRange.z;
-  let iBase = pEntry.slotFirstIndex + clu.geomRange.x;
+  for (var sub : u32 = 0u; sub < 4u; sub = sub + 1u) {
+    let swIdx = wgId.x * 4u + sub;
+    if (swIdx >= uSw.screenAndParams.w) { break; }
+    let drawIdx = uSw.screenAndParams.z + swIdx;
+    if (drawIdx >= arrayLength(&swDraws)) { break; }
+    let draw = swDraws[drawIdx];
+    if (draw.clusterId == 0u) { continue; }
+    let clu = clusters[draw.clusterId - 1u];
+    let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u)];
+    if (pEntry.slotBaseVertex == 0xffffffffu) { continue; }
+    let inst = instances[draw.instanceId];
+    let s = inst.posAndScale.w; let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
+    let triCount = clu.geomRange.y / 3u;
+    let vBase = pEntry.slotBaseVertex + clu.geomRange.z;
+    let iBase = pEntry.slotFirstIndex + clu.geomRange.x;
 
-  for (var passT : u32 = 0u; passT < 2u; passT = passT + 1u) {
-    let tid = lid.x + passT * 64u;
-    if (tid >= triCount) { break; }
-    let v0 = vertices[vBase + indices[iBase + tid * 3u]];
-    let v1 = vertices[vBase + indices[iBase + tid * 3u + 1u]];
-    let v2 = vertices[vBase + indices[iBase + tid * 3u + 2u]];
-    let wp0 = inst.posAndScale.xyz + swRotY(v0.posAndU.xyz, cr, sr) * s;
-    let wp1 = inst.posAndScale.xyz + swRotY(v1.posAndU.xyz, cr, sr) * s;
-    let wp2 = inst.posAndScale.xyz + swRotY(v2.posAndU.xyz, cr, sr) * s;
-    let c0 = uSw.viewProj * vec4<f32>(wp0, 1.0);
-    let c1 = uSw.viewProj * vec4<f32>(wp1, 1.0);
-    let c2 = uSw.viewProj * vec4<f32>(wp2, 1.0);
-    if (c0.w <= 0.05 || c1.w <= 0.05 || c2.w <= 0.05) { continue; }
-    let p0 = vec3<f32>((c0.x / c0.w * 0.5 + 0.5) * wF, (0.5 - c0.y / c0.w * 0.5) * hF, clamp((c0.z * 0.5 + c0.w * 0.5) / c0.w, 0.0, 1.0));
-    let p1 = vec3<f32>((c1.x / c1.w * 0.5 + 0.5) * wF, (0.5 - c1.y / c1.w * 0.5) * hF, clamp((c1.z * 0.5 + c1.w * 0.5) / c1.w, 0.0, 1.0));
-    let p2 = vec3<f32>((c2.x / c2.w * 0.5 + 0.5) * wF, (0.5 - c2.y / c2.w * 0.5) * hF, clamp((c2.z * 0.5 + c2.w * 0.5) / c2.w, 0.0, 1.0));
-    let area = swEdge(p0.xy, p1.xy, p2.xy);
-    if (area <= 0.0001) { continue; } // 簇内逐三角背面剔除！
-    let minX = max(0, i32(floor(min(p0.x, min(p1.x, p2.x)))));
-    let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
-    let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
-    let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-    if (minX > maxX || minY > maxY || (maxX - minX) > 64 || (maxY - minY) > 64) { continue; }
-    let invA = 1.0 / area;
-    for (var py : i32 = minY; py <= maxY; py = py + 1) {
-      for (var px : i32 = minX; px <= maxX; px = px + 1) {
-        let pt = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
-        let w0 = swEdge(p1.xy, p2.xy, pt); let w1 = swEdge(p2.xy, p0.xy, pt); let w2 = swEdge(p0.xy, p1.xy, pt);
-        if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) {
-          let z = (w0 * p0.z + w1 * p1.z + w2 * p2.z) * invA;
-          let hwD = textureLoad(hwDepthTex, vec2<i32>(px, py), 0);
-          if (z < hwD) {
-            let dU = u32(clamp(z, 0.0, 1.0) * 16777215.0);
-            atomicMin(&swDepthBuf[u32(py) * wU + u32(px)], dU);
+    for (var passT : u32 = 0u; passT < 2u; passT = passT + 1u) {
+      let tid = lid.x + passT * 64u;
+      if (tid >= triCount) { break; }
+      let v0 = vertices[vBase + indices[iBase + tid * 3u]];
+      let v1 = vertices[vBase + indices[iBase + tid * 3u + 1u]];
+      let v2 = vertices[vBase + indices[iBase + tid * 3u + 2u]];
+      let wp0 = inst.posAndScale.xyz + swRotY(v0.posAndU.xyz, cr, sr) * s;
+      let wp1 = inst.posAndScale.xyz + swRotY(v1.posAndU.xyz, cr, sr) * s;
+      let wp2 = inst.posAndScale.xyz + swRotY(v2.posAndU.xyz, cr, sr) * s;
+      let c0 = uSw.viewProj * vec4<f32>(wp0, 1.0);
+      let c1 = uSw.viewProj * vec4<f32>(wp1, 1.0);
+      let c2 = uSw.viewProj * vec4<f32>(wp2, 1.0);
+      if (c0.w <= 0.05 || c1.w <= 0.05 || c2.w <= 0.05) { continue; }
+      let p0 = vec3<f32>((c0.x / c0.w * 0.5 + 0.5) * wF, (0.5 - c0.y / c0.w * 0.5) * hF, clamp((c0.w - c0.z) * 0.5 / c0.w, 0.0, 1.0));
+      let p1 = vec3<f32>((c1.x / c1.w * 0.5 + 0.5) * wF, (0.5 - c1.y / c1.w * 0.5) * hF, clamp((c1.w - c1.z) * 0.5 / c1.w, 0.0, 1.0));
+      let p2 = vec3<f32>((c2.x / c2.w * 0.5 + 0.5) * wF, (0.5 - c2.y / c2.w * 0.5) * hF, clamp((c2.w - c2.z) * 0.5 / c2.w, 0.0, 1.0));
+      let area = swEdge(p0.xy, p1.xy, p2.xy);
+      if (area <= 0.0001) { continue; }
+      let minX = max(0, i32(floor(min(p0.x, min(p1.x, p2.x)))));
+      let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
+      let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
+      let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
+      if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+      let invA = 1.0 / area;
+      let tl0 = swTopLeft(p1.xy, p2.xy); let tl1 = swTopLeft(p2.xy, p0.xy); let tl2 = swTopLeft(p0.xy, p1.xy);
+      for (var py : i32 = minY; py <= maxY; py = py + 1) {
+        for (var px : i32 = minX; px <= maxX; px = px + 1) {
+          let pt = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+          let w0 = swEdge(p1.xy, p2.xy, pt); let w1 = swEdge(p2.xy, p0.xy, pt); let w2 = swEdge(p0.xy, p1.xy, pt);
+          if ((w0 > 0.0 || (w0 == 0.0 && tl0)) && (w1 > 0.0 || (w1 == 0.0 && tl1)) && (w2 > 0.0 || (w2 == 0.0 && tl2))) {
+            let z = (w0 * p0.z + w1 * p1.z + w2 * p2.z) * invA;
+            let hwD = textureLoad(hwDepthTex, vec2<i32>(px, py), 0);
+            if (z > hwD) {
+              let dU = bitcast<u32>(clamp(z, 0.0, 1.0));
+              atomicMax(&swDepthBuf[u32(py) * wU + u32(px)], dU);
+            }
           }
         }
       }
@@ -113,7 +121,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
 }
 `;
 
-/** 2. SW 软光栅 Pass B：无竞态写回胜出三角形的 32-bit packedVisId（含高位标识 0x80000000 供 X-Ray 热力显示）。 */
+/** 2. SW 软光栅 Pass B：严格原子确定性写回胜出三角形（atomicMin 消除同深并发竞态闪烁！）。 */
 export const WGSL_SW_RASTER_VIS_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 @group(0) @binding(0) var<uniform> uSw : SwCamUniforms;
 @group(0) @binding(1) var<storage, read> clusters : array<VmClusterMeta>;
@@ -123,59 +131,64 @@ export const WGSL_SW_RASTER_VIS_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 @group(0) @binding(5) var<storage, read> indices : array<u32>;
 @group(0) @binding(6) var<storage, read> pageTable : array<VmGpuPageEntry>;
 @group(0) @binding(7) var<storage, read> swDepthBuf : array<u32>;
-@group(0) @binding(8) var<storage, read_write> swVisBuf : array<u32>;
+@group(0) @binding(8) var<storage, read_write> swVisBuf : array<atomic<u32>>;
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
-  if (wgId.x >= uSw.screenAndParams.w) { return; }
-  let drawIdx = uSw.screenAndParams.z + wgId.x;
-  if (drawIdx >= arrayLength(&swDraws)) { return; }
-  let draw = swDraws[drawIdx];
-  let clu = clusters[draw.clusterId];
-  let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u)];
-  if (pEntry.slotBaseVertex == 0xffffffffu) { return; }
-  let inst = instances[draw.instanceId];
-  let s = inst.posAndScale.w; let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
-  let triCount = clu.geomRange.y / 3u;
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  let vBase = pEntry.slotBaseVertex + clu.geomRange.z;
-  let iBase = pEntry.slotFirstIndex + clu.geomRange.x;
+  for (var sub : u32 = 0u; sub < 4u; sub = sub + 1u) {
+    let swIdx = wgId.x * 4u + sub;
+    if (swIdx >= uSw.screenAndParams.w) { break; }
+    let drawIdx = uSw.screenAndParams.z + swIdx;
+    if (drawIdx >= arrayLength(&swDraws)) { break; }
+    let draw = swDraws[drawIdx];
+    if (draw.clusterId == 0u) { continue; }
+    let clu = clusters[draw.clusterId - 1u];
+    let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u)];
+    if (pEntry.slotBaseVertex == 0xffffffffu) { continue; }
+    let inst = instances[draw.instanceId];
+    let s = inst.posAndScale.w; let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
+    let triCount = clu.geomRange.y / 3u;
+    let vBase = pEntry.slotBaseVertex + clu.geomRange.z;
+    let iBase = pEntry.slotFirstIndex + clu.geomRange.x;
 
-  for (var passT : u32 = 0u; passT < 2u; passT = passT + 1u) {
-    let tid = lid.x + passT * 64u;
-    if (tid >= triCount) { break; }
-    let v0 = vertices[vBase + indices[iBase + tid * 3u]];
-    let v1 = vertices[vBase + indices[iBase + tid * 3u + 1u]];
-    let v2 = vertices[vBase + indices[iBase + tid * 3u + 2u]];
-    let wp0 = inst.posAndScale.xyz + swRotY(v0.posAndU.xyz, cr, sr) * s;
-    let wp1 = inst.posAndScale.xyz + swRotY(v1.posAndU.xyz, cr, sr) * s;
-    let wp2 = inst.posAndScale.xyz + swRotY(v2.posAndU.xyz, cr, sr) * s;
-    let c0 = uSw.viewProj * vec4<f32>(wp0, 1.0);
-    let c1 = uSw.viewProj * vec4<f32>(wp1, 1.0);
-    let c2 = uSw.viewProj * vec4<f32>(wp2, 1.0);
-    if (c0.w <= 0.05 || c1.w <= 0.05 || c2.w <= 0.05) { continue; }
-    let p0 = vec3<f32>((c0.x / c0.w * 0.5 + 0.5) * wF, (0.5 - c0.y / c0.w * 0.5) * hF, clamp((c0.z * 0.5 + c0.w * 0.5) / c0.w, 0.0, 1.0));
-    let p1 = vec3<f32>((c1.x / c1.w * 0.5 + 0.5) * wF, (0.5 - c1.y / c1.w * 0.5) * hF, clamp((c1.z * 0.5 + c1.w * 0.5) / c1.w, 0.0, 1.0));
-    let p2 = vec3<f32>((c2.x / c2.w * 0.5 + 0.5) * wF, (0.5 - c2.y / c2.w * 0.5) * hF, clamp((c2.z * 0.5 + c2.w * 0.5) / c2.w, 0.0, 1.0));
-    let area = swEdge(p0.xy, p1.xy, p2.xy);
-    if (area <= 0.0001) { continue; }
-    let minX = max(0, i32(floor(min(p0.x, min(p1.x, p2.x)))));
-    let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
-    let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
-    let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
-    if (minX > maxX || minY > maxY || (maxX - minX) > 64 || (maxY - minY) > 64) { continue; }
-    let invA = 1.0 / area;
-    let packedId = ((drawIdx & 0x00ffffffu) << 7u) | (tid & 127u) | 0x80000000u;
-    for (var py : i32 = minY; py <= maxY; py = py + 1) {
-      for (var px : i32 = minX; px <= maxX; px = px + 1) {
-        let pt = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
-        let w0 = swEdge(p1.xy, p2.xy, pt); let w1 = swEdge(p2.xy, p0.xy, pt); let w2 = swEdge(p0.xy, p1.xy, pt);
-        if (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) {
-          let z = (w0 * p0.z + w1 * p1.z + w2 * p2.z) * invA;
-          let dU = u32(clamp(z, 0.0, 1.0) * 16777215.0);
-          let idx = u32(py) * wU + u32(px);
-          if (dU == swDepthBuf[idx]) { swVisBuf[idx] = packedId; }
+    for (var passT : u32 = 0u; passT < 2u; passT = passT + 1u) {
+      let tid = lid.x + passT * 64u;
+      if (tid >= triCount) { break; }
+      let v0 = vertices[vBase + indices[iBase + tid * 3u]];
+      let v1 = vertices[vBase + indices[iBase + tid * 3u + 1u]];
+      let v2 = vertices[vBase + indices[iBase + tid * 3u + 2u]];
+      let wp0 = inst.posAndScale.xyz + swRotY(v0.posAndU.xyz, cr, sr) * s;
+      let wp1 = inst.posAndScale.xyz + swRotY(v1.posAndU.xyz, cr, sr) * s;
+      let wp2 = inst.posAndScale.xyz + swRotY(v2.posAndU.xyz, cr, sr) * s;
+      let c0 = uSw.viewProj * vec4<f32>(wp0, 1.0);
+      let c1 = uSw.viewProj * vec4<f32>(wp1, 1.0);
+      let c2 = uSw.viewProj * vec4<f32>(wp2, 1.0);
+      if (c0.w <= 0.05 || c1.w <= 0.05 || c2.w <= 0.05) { continue; }
+      let p0 = vec3<f32>((c0.x / c0.w * 0.5 + 0.5) * wF, (0.5 - c0.y / c0.w * 0.5) * hF, clamp((c0.w - c0.z) * 0.5 / c0.w, 0.0, 1.0));
+      let p1 = vec3<f32>((c1.x / c1.w * 0.5 + 0.5) * wF, (0.5 - c1.y / c1.w * 0.5) * hF, clamp((c1.w - c1.z) * 0.5 / c1.w, 0.0, 1.0));
+      let p2 = vec3<f32>((c2.x / c2.w * 0.5 + 0.5) * wF, (0.5 - c2.y / c2.w * 0.5) * hF, clamp((c2.w - c2.z) * 0.5 / c2.w, 0.0, 1.0));
+      let area = swEdge(p0.xy, p1.xy, p2.xy);
+      if (area <= 0.0001) { continue; }
+      let minX = max(0, i32(floor(min(p0.x, min(p1.x, p2.x)))));
+      let maxX = min(i32(wU) - 1, i32(ceil(max(p0.x, max(p1.x, p2.x)))));
+      let minY = max(0, i32(floor(min(p0.y, min(p1.y, p2.y)))));
+      let maxY = min(i32(hU) - 1, i32(ceil(max(p0.y, max(p1.y, p2.y)))));
+      if (minX > maxX || minY > maxY || (maxX - minX) > 48 || (maxY - minY) > 48) { continue; }
+      let invA = 1.0 / area;
+      let tl0 = swTopLeft(p1.xy, p2.xy); let tl1 = swTopLeft(p2.xy, p0.xy); let tl2 = swTopLeft(p0.xy, p1.xy);
+      let packedId = ((drawIdx & 0x00ffffffu) << 7u) | (tid & 127u) | 0x80000000u;
+      for (var py : i32 = minY; py <= maxY; py = py + 1) {
+        for (var px : i32 = minX; px <= maxX; px = px + 1) {
+          let pt = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
+          let w0 = swEdge(p1.xy, p2.xy, pt); let w1 = swEdge(p2.xy, p0.xy, pt); let w2 = swEdge(p0.xy, p1.xy, pt);
+          if ((w0 > 0.0 || (w0 == 0.0 && tl0)) && (w1 > 0.0 || (w1 == 0.0 && tl1)) && (w2 > 0.0 || (w2 == 0.0 && tl2))) {
+            let z = (w0 * p0.z + w1 * p1.z + w2 * p2.z) * invA;
+            let dU = bitcast<u32>(clamp(z, 0.0, 1.0));
+            let idx = u32(py) * wU + u32(px);
+            if (dU == swDepthBuf[idx]) { atomicMin(&swVisBuf[idx], packedId); }
+          }
         }
       }
     }

@@ -528,10 +528,11 @@ test('TC-VM-12: 380 亿面三级 Chunk 分桶 + HDR→Gamma→Blit + HW/SW 软�
     WGSL_VIRTUAL_MESH_IMPOSTOR_PASS, WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
   ];
   for (const w of waveWgsls) assert.ok(typeof w === 'string' && w.length > 150);
-  assert.ok(WGSL_SW_RASTER_DEPTH_COMPUTE.includes('atomicMin'), 'SW 软光栅深度 Pass 必须使用 atomicMin 解决并发竞争');
+  assert.ok(WGSL_SW_RASTER_DEPTH_COMPUTE.includes('atomicMax') && WGSL_SW_RASTER_VIS_COMPUTE.includes('atomicMin'), 'SW 软光栅必须使用 Reversed-Z 32-bit atomicMax 深度 + atomicMin 确定性写回');
+  assert.ok(WGSL_SW_RASTER_DEPTH_COMPUTE.includes('swTopLeft'), 'SW 软光栅必须遵循 Top-Left 严格填充规则消除共享边闪烁');
   assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('wgTileMatMask'), '8×8 Tile Compute Resolve 必须含 workgroup 材质掩码分拣');
   assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('textureStore'), '8×8 Tile Compute Resolve 必须直接写入离屏 Linear HDR Storage Texture');
-  assert.ok(WGSL_VIRTUAL_MESH_IMPOSTOR_PASS.includes('bayer4x4'), '远距 Impostor 必须支持 4×4 Bayer Dither 无缝交叉淡入');
+  assert.ok(WGSL_VIRTUAL_MESH_IMPOSTOR_PASS.includes('matTint'), '远距 Impostor 必须按实例材质色无缝匹配近景 3D PBR');
   assert.ok(WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Two-Phase Hi-Z 越界 UV 必须保守判可见');
   assert.ok(WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Pass -1 Chunk Hi-Z 越界 UV 必须保守判可见');
   assert.ok(WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Pass 0 实例 Hi-Z 越界 UV 必须保守判可见');

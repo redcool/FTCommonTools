@@ -167,9 +167,9 @@ export function createWebGpuVirtualMeshPagePool({
   const vertexPoolGpu = device.createBuffer({ size: slotCount * slotVertCap * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const indexPoolGpu = device.createBuffer({ size: slotCount * slotIdxCap * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const pageTableGpu = device.createBuffer({ size: totalPages * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  // 合并头部 96B (Phase1/Phase2/SW/Impostor 各 16B + 分层剔除与面数遥测 32B) + 流式缺页反馈数组 (totalPages * 4B)！
+  // 合并头部 128B (Phase1/Phase2/SW/Impostor 各 16B + 独立近/中景分配游标与分层遥测/溢出告警 64B) + 流式缺页反馈数组 (totalPages * 4B)！
   const cullFeedbackGpu = device.createBuffer({
-    size: 96 + totalPages * 4,
+    size: 128 + totalPages * 4,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   });
   const feedbackReadbackGpu = device.createBuffer({ size: totalPages * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -334,8 +334,8 @@ export function createWebGpuVirtualMeshPagePool({
 
   function recordFeedbackCopy(encoder, frameCounter) {
     if (disposed || feedbackInFlight || (frameCounter % feedbackIntervalFrames !== 1)) return false;
-    encoder.copyBufferToBuffer(cullFeedbackGpu, 96, feedbackReadbackGpu, 0, totalPages * 4);
-    encoder.clearBuffer(cullFeedbackGpu, 96, totalPages * 4);
+    encoder.copyBufferToBuffer(cullFeedbackGpu, 128, feedbackReadbackGpu, 0, totalPages * 4);
+    encoder.clearBuffer(cullFeedbackGpu, 128, totalPages * 4);
     return true;
   }
 

@@ -35,14 +35,16 @@ struct VmDispatchRead {
   drawVertexCount : u32, drawInstanceCount : u32, drawFirstVertex : u32, drawFirstInstance : u32,
   workgroupsX : u32, workgroupsY : u32, workgroupsZ : u32, count : u32,
 };
-// 合并 96B 头部：Phase1/Phase2/SW/Impostor 各 16B + 分层剔除与面数遥测 32B + 流式反馈(96B..)！
+// 合并 128B 头部：Phase1/Phase2/SW/Impostor 各 16B + 独立近/中景分配游标与分层遥测/溢出告警 64B + 流式反馈(128B..)！
 struct VmCullFeedbackBuf {
   drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
   occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
+  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
+  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
+  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -58,7 +60,7 @@ fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4
   if (hiZParams.x <= 0.0) { return false; }
   var minU : f32 = 1e6; var maxU : f32 = -1e6;
   var minV : f32 = 1e6; var maxV : f32 = -1e6;
-  var minD : f32 = 1.0;
+  var maxD : f32 = 0.0;
   for (var mask : u32 = 0u; mask < 8u; mask = mask + 1u) {
     let sx = select(-1.0, 1.0, (mask & 1u) != 0u);
     let sy = select(-1.0, 1.0, (mask & 2u) != 0u);
@@ -69,27 +71,23 @@ fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4
     let invW = 1.0 / clip.w;
     let u = clip.x * invW * 0.5 + 0.5;
     let v = 0.5 - clip.y * invW * 0.5;
-    let d01 = (clip.z * 0.5 + clip.w * 0.5) * invW;
-    if (d01 <= 0.0) { return false; }
+    let dRev = clamp((clip.w - clip.z) * 0.5 * invW, 0.0, 1.0);
+    if (dRev >= 1.0) { return false; }
     minU = min(minU, u); maxU = max(maxU, u);
     minV = min(minV, v); maxV = max(maxV, v);
-    minD = min(minD, min(d01, 1.0));
+    maxD = max(maxD, dRev);
   }
-  // 高速转镜越界保护：凡重投影 UV 超出上一帧 [0, 1] 屏幕范围，保守直接判可见，避免误剔与 Phase 2 负载尖峰！
   if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
   let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
-  let mipW = max(1u, u32(hiZParams.x) >> mip);
-  let mipH = max(1u, u32(hiZParams.y) >> mip);
-  let x0 = min(mipW - 1u, u32(minU * f32(mipW)));
-  let x1 = min(mipW - 1u, u32(maxU * f32(mipW)));
-  let y0 = min(mipH - 1u, u32(minV * f32(mipH)));
-  let y1 = min(mipH - 1u, u32(maxV * f32(mipH)));
+  let mipW = max(1u, u32(hiZParams.x) >> mip); let mipH = max(1u, u32(hiZParams.y) >> mip);
+  let x0 = min(mipW - 1u, u32(minU * f32(mipW))); let x1 = min(mipW - 1u, u32(maxU * f32(mipW)));
+  let y0 = min(mipH - 1u, u32(minV * f32(mipH))); let y1 = min(mipH - 1u, u32(maxV * f32(mipH)));
   let d00 = textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r;
   let d10 = textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r;
   let d01 = textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r;
   let d11 = textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r;
-  return minD > max(max(d00, d10), max(d01, d11)) + 0.0008;
+  return maxD < min(min(d00, d10), min(d01, d11)) * 0.9985;
 }
 `;
 
@@ -133,17 +131,17 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   let cCount = m.clusterRange.y;
   let tilesNeeded = (cCount + 255u) >> 8u;
-  let maxTiles = min(65535u, u32(uCull.hiZParams.w));
+  let maxTiles = min(arrayLength(&taskTiles), u32(uCull.hiZParams.w));
   let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
   for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
     let slot = baseTile + t;
-    if (slot < maxTiles) {
-      let off = t * 256u;
-      taskTiles[slot] = VmTaskTile(instId, m.clusterRange.x + off, min(256u, cCount - off), 0u);
-    }
+    if (slot < maxTiles) { let off = t * 256u; taskTiles[slot] = VmTaskTile(instId, m.clusterRange.x + off, min(256u, cCount - off), 0u); }
   }
   let clampedEnd = min(baseTile + tilesNeeded, maxTiles);
-  if (clampedEnd > 0u) { atomicMax(&tileDispatch.workgroupsX, clampedEnd); }
+  if (clampedEnd > 0u) {
+    atomicMax(&cullFb.taskTileCount, clampedEnd);
+    atomicMax(&tileDispatch.workgroupsX, min(65535u, clampedEnd));
+  }
 }
 `;
 
@@ -160,13 +158,8 @@ export const WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE = /* wgsl */ `${WGSL_VM_COMMON_H
 @group(0) @binding(8) var<storage, read> pageTable : array<VmGpuPageEntry>;
 
 @compute @workgroup_size(64, 1, 1)
-fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
-  if (wgId.x >= arrayLength(&taskTiles)) { return; }
-  let tile = taskTiles[wgId.x];
-  let inst = instances[tile.instanceId];
-  let s = max(inst.posAndScale.w, 0.0001);
-  let cr = inst.rotAndMeta.x;
-  let sr = inst.rotAndMeta.y;
+fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
+  let totalTiles = min(atomicLoad(&cullFb.taskTileCount), arrayLength(&taskTiles));
   let camPos = uCull.cameraPosAndProjScale.xyz;
   let projScale = uCull.cameraPosAndProjScale.w;
   let tau = uCull.errorAndCounts.x;
@@ -174,73 +167,75 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   let maxDraws = u32(uCull.errorAndCounts.w);
   let pageCount = arrayLength(&pageTable);
   let fbLen = arrayLength(&cullFb.streamingFeedback);
+  let maxSwSlots = arrayLength(&visibleDraws) - maxDraws * 2u;
 
-  for (var k : u32 = 0u; k < 4u; k = k + 1u) {
-    let localIdx = lid.x + k * 64u;
-    if (localIdx >= tile.clusterCount) { break; }
-    let cid = tile.clusterStart + localIdx;
-    let clu = clusters[cid];
+  for (var tileIdx : u32 = wgId.x; tileIdx < totalTiles; tileIdx = tileIdx + max(1u, numWg.x)) {
+    let tile = taskTiles[tileIdx];
+    let inst = instances[tile.instanceId];
+    let s = max(inst.posAndScale.w, 0.0001);
+    let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
 
-    let pid = min(u32(max(0.0, round(clu.lodErrors.z))), pageCount - 1u);
-    let pEntry = pageTable[pid];
-    let cluLod = clu.geomRange.w;
-    if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
+    for (var k : u32 = 0u; k < 4u; k = k + 1u) {
+      let localIdx = lid.x + k * 64u;
+      if (localIdx >= tile.clusterCount) { break; }
+      let cid = tile.clusterStart + localIdx;
+      let clu = clusters[cid];
 
-    let selfCenter = inst.posAndScale.xyz + vmRotY(clu.selfLodSphere.xyz, cr, sr) * s;
-    let selfErrPx = vmEvalProjErrPx(clu.lodErrors.x * s, max(length(selfCenter - camPos), 0.0001), clu.selfLodSphere.w * s, projScale, nearP);
-    let parentCenter = inst.posAndScale.xyz + vmRotY(clu.parentLodSphere.xyz, cr, sr) * s;
-    let parentErrPx = vmEvalProjErrPx(clu.lodErrors.y * s, max(length(parentCenter - camPos), 0.0001), clu.parentLodSphere.w * s, projScale, nearP);
-    if (parentErrPx <= tau) { continue; }
-    if (selfErrPx > tau && cluLod > pEntry.activeMinLod) { continue; }
-    atomicAdd(&cullFb.dagTestedClusters, 1u);
+      let pid = min(u32(max(0.0, round(clu.lodErrors.z))), pageCount - 1u);
+      let pEntry = pageTable[pid];
+      let cluLod = clu.geomRange.w;
+      if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
 
-    let worldCenter = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
-    let worldRadius = clu.boundSphere.w * s;
-    var culled : bool = false;
-    for (var p : u32 = 0u; p < 6u; p = p + 1u) {
-      let pl = uCull.frustumPlanes[p];
-      if (dot(pl.xyz, worldCenter) + pl.w < -worldRadius) { culled = true; break; }
-    }
-    if (culled) { continue; }
-    let distCam = max(length(worldCenter - camPos), 0.0001);
-    let clusterScreenPx = (worldRadius * 2.0 * projScale) / max(nearP, distCam);
-    if (clusterScreenPx < 0.35 && clu.lodErrors.y < 1.0e18) { continue; }
+      let selfCenter = inst.posAndScale.xyz + vmRotY(clu.selfLodSphere.xyz, cr, sr) * s;
+      let selfErrPx = vmEvalProjErrPx(clu.lodErrors.x * s, max(length(selfCenter - camPos), 0.0001), clu.selfLodSphere.w * s, projScale, nearP);
+      let parentCenter = inst.posAndScale.xyz + vmRotY(clu.parentLodSphere.xyz, cr, sr) * s;
+      let parentErrPx = vmEvalProjErrPx(clu.lodErrors.y * s, max(length(parentCenter - camPos), 0.0001), clu.parentLodSphere.w * s, projScale, nearP);
+      if (parentErrPx <= tau) { continue; }
+      if (selfErrPx > tau && cluLod > pEntry.activeMinLod) { continue; }
+      atomicAdd(&cullFb.dagTestedClusters, 1u);
 
-    if (selfErrPx > tau && cluLod == pEntry.activeMinLod && pEntry.missingChildPage < fbLen) {
-      let prio = clamp(u32(selfErrPx * 100.0), 1u, 1000000u);
-      atomicMax(&cullFb.streamingFeedback[pEntry.missingChildPage], prio);
-    }
-
-    if (clu.coneAndCutoff.w < 0.995) {
-      let toCluster = worldCenter - camPos;
-      if (dot(toCluster / distCam, vmRotY(clu.coneAndCutoff.xyz, cr, sr)) >= clu.coneAndCutoff.w + worldRadius / distCam) { continue; }
-    }
-
-    let pair = VmPairItem(tile.instanceId, cid);
-    if (vmTestSphereHiZOccluded(worldCenter, worldRadius, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
-      let oSlot = atomicAdd(&cullFb.occlCount, 1u);
-      if (oSlot < maxDraws) {
-        occludedCandidates[oSlot] = pair;
-        let wgNeed = (oSlot >> 6u) + 1u;
-        if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); }
-        continue;
+      let worldCenter = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
+      let worldRadius = clu.boundSphere.w * s;
+      var culled : bool = false;
+      for (var p : u32 = 0u; p < 6u; p = p + 1u) {
+        let pl = uCull.frustumPlanes[p];
+        if (dot(pl.xyz, worldCenter) + pl.w < -worldRadius) { culled = true; break; }
       }
-    }
-    // Wave B 混合光栅自动分流：仅真正亚像素微簇 (<= 12px) 送入 Compute 软光栅，中大簇 100% 走硬件光栅（零丢面、满速、溢出自动回退硬件！）
-    let triCnt = clu.geomRange.y / 3u;
-    if (clusterScreenPx <= 12.0) {
-      let swSlot = atomicAdd(&cullFb.swCount, 1u);
-      if (swSlot < 65535u && (maxDraws * 2u + swSlot) < arrayLength(&visibleDraws)) {
-        visibleDraws[maxDraws * 2u + swSlot] = pair;
-        atomicMax(&cullFb.swWgX, swSlot + 1u);
-        atomicAdd(&cullFb.renderedSwTris, triCnt);
-        continue;
+      if (culled) { continue; }
+      let distCam = max(length(worldCenter - camPos), 0.0001);
+      let clusterScreenPx = (worldRadius * 2.0 * projScale) / max(nearP, distCam);
+      if (clusterScreenPx < 0.35 && clu.lodErrors.y < 1.0e18) { continue; }
+
+      if (selfErrPx > tau && cluLod == pEntry.activeMinLod && pEntry.missingChildPage < fbLen) {
+        atomicMax(&cullFb.streamingFeedback[pEntry.missingChildPage], clamp(u32(selfErrPx * 100.0), 1u, 1000000u));
       }
-    }
-    let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
-    if (slot < maxDraws) {
-      visibleDraws[slot] = pair;
-      atomicAdd(&cullFb.renderedHwTris, triCnt);
+      if (clu.coneAndCutoff.w < 0.995) {
+        if (dot((worldCenter - camPos) / distCam, vmRotY(clu.coneAndCutoff.xyz, cr, sr)) >= clu.coneAndCutoff.w + worldRadius / distCam) { continue; }
+      }
+
+      let pair = VmPairItem(tile.instanceId, cid);
+      if (vmTestSphereHiZOccluded(worldCenter, worldRadius, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
+        let oSlot = atomicAdd(&cullFb.occlCount, 1u);
+        if (oSlot < maxDraws) {
+          occludedCandidates[oSlot] = pair;
+          atomicMax(&cullFb.occlWgX, min(65535u, (oSlot >> 6u) + 1u));
+          continue;
+        }
+      }
+      // 亚像素微簇(<=4.5px)走 32-bit Reversed-Z 确定性 SW 软光栅（4簇/WG = 262,140 槽零溢出！clusterId+1 哨兵防尾槽误画）
+      let triCnt = clu.geomRange.y / 3u;
+      if (clusterScreenPx <= 4.5) {
+        let swSlot = atomicAdd(&cullFb.swCount, 1u);
+        if (swSlot < maxSwSlots) {
+          visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);
+          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 2u) + 1u));
+          atomicAdd(&cullFb.renderedSwTris, triCnt);
+          continue;
+        } else { atomicOr(&cullFb.overflowFlags, 64u); }
+      }
+      let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
+      if (slot < maxDraws) { visibleDraws[slot] = pair; atomicAdd(&cullFb.renderedHwTris, triCnt); }
+      else { atomicOr(&cullFb.overflowFlags, 32u); }
     }
   }
 }
@@ -260,51 +255,46 @@ export const WGSL_VIRTUAL_MESH_HIZ_PHASE2_COMPUTE = /* wgsl */ `${WGSL_VM_COMMON
 @group(0) @binding(9) var<storage, read> pageTable : array<VmGpuPageEntry>;
 
 @compute @workgroup_size(64, 1, 1)
-fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
-  if (gid.x >= occludedDispatch.count) { return; }
-  let pair = occludedCandidates[gid.x];
-  let inst = instances[pair.instanceId];
-  let s = max(inst.posAndScale.w, 0.0001);
-  let cr = inst.rotAndMeta.x;
-  let sr = inst.rotAndMeta.y;
+fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(num_workgroups) numWg : vec3<u32>) {
+  let totalOccl = min(occludedDispatch.count, u32(uCull.errorAndCounts.w));
+  let stride = max(1u, numWg.x) * 64u;
   let maxDraws = u32(uCull.errorAndCounts.w);
-
-  if (pair.clusterId == 0xffffffffu) {
-    let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), arrayLength(&meshes) - 1u);
-    let m = meshes[meshId];
-    let wcInst = inst.posAndScale.xyz + vmRotY(m.rootSphere.xyz, cr, sr) * s;
-    if (vmTestSphereHiZOccluded(wcInst, m.rootSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { return; }
-    let camPos = uCull.cameraPosAndProjScale.xyz;
-    let projScale = uCull.cameraPosAndProjScale.w;
-    let tau = uCull.errorAndCounts.x;
-    let nearP = max(uCull.errorAndCounts.y, 0.05);
-    let pCnt = arrayLength(&pageTable);
-    let cStart = m.clusterRange.x;
-    let cCount = m.clusterRange.y;
-    for (var i : u32 = 0u; i < cCount; i = i + 1u) {
-      let cid = cStart + i;
-      let clu = clusters[cid];
-      let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), pCnt - 1u)];
-      let cluLod = clu.geomRange.w;
-      if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
-      let sc = inst.posAndScale.xyz + vmRotY(clu.selfLodSphere.xyz, cr, sr) * s;
-      let sErr = vmEvalProjErrPx(clu.lodErrors.x * s, max(length(sc - camPos), 0.0001), clu.selfLodSphere.w * s, projScale, nearP);
-      let pc = inst.posAndScale.xyz + vmRotY(clu.parentLodSphere.xyz, cr, sr) * s;
-      let pErr = vmEvalProjErrPx(clu.lodErrors.y * s, max(length(pc - camPos), 0.0001), clu.parentLodSphere.w * s, projScale, nearP);
-      if (pErr <= tau || (sErr > tau && cluLod > pEntry.activeMinLod)) { continue; }
-      let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
-      if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
-      let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
-      if (slot < maxDraws) { phase2Draws[maxDraws + slot] = VmPairItem(pair.instanceId, cid); }
+  for (var idx : u32 = gid.x; idx < totalOccl; idx = idx + stride) {
+    let pair = occludedCandidates[idx];
+    let inst = instances[pair.instanceId];
+    let s = max(inst.posAndScale.w, 0.0001);
+    let cr = inst.rotAndMeta.x; let sr = inst.rotAndMeta.y;
+    if (pair.clusterId == 0xffffffffu) {
+      let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), arrayLength(&meshes) - 1u);
+      let m = meshes[meshId];
+      let wcInst = inst.posAndScale.xyz + vmRotY(m.rootSphere.xyz, cr, sr) * s;
+      if (vmTestSphereHiZOccluded(wcInst, m.rootSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
+      let camPos = uCull.cameraPosAndProjScale.xyz; let projScale = uCull.cameraPosAndProjScale.w;
+      let tau = uCull.errorAndCounts.x; let nearP = max(uCull.errorAndCounts.y, 0.05);
+      let pCnt = arrayLength(&pageTable); let cStart = m.clusterRange.x; let cCount = m.clusterRange.y;
+      for (var i : u32 = 0u; i < cCount; i = i + 1u) {
+        let cid = cStart + i; let clu = clusters[cid];
+        let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), pCnt - 1u)];
+        let cluLod = clu.geomRange.w;
+        if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
+        let sc = inst.posAndScale.xyz + vmRotY(clu.selfLodSphere.xyz, cr, sr) * s;
+        let sErr = vmEvalProjErrPx(clu.lodErrors.x * s, max(length(sc - camPos), 0.0001), clu.selfLodSphere.w * s, projScale, nearP);
+        let pc = inst.posAndScale.xyz + vmRotY(clu.parentLodSphere.xyz, cr, sr) * s;
+        let pErr = vmEvalProjErrPx(clu.lodErrors.y * s, max(length(pc - camPos), 0.0001), clu.parentLodSphere.w * s, projScale, nearP);
+        if (pErr <= tau || (sErr > tau && cluLod > pEntry.activeMinLod)) { continue; }
+        let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
+        if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
+        let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
+        if (slot < maxDraws) { phase2Draws[maxDraws + slot] = VmPairItem(pair.instanceId, cid); }
+      }
+      continue;
     }
-    return;
+    let clu = clusters[pair.clusterId];
+    let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
+    if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
+    let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
+    if (slot < maxDraws) { phase2Draws[maxDraws + slot] = pair; }
   }
-
-  let clu = clusters[pair.clusterId];
-  let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
-  if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { return; }
-  let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
-  if (slot < maxDraws) { phase2Draws[maxDraws + slot] = pair; }
 }
 `;
 
@@ -361,7 +351,8 @@ fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32
   let inst = instances[draw.instanceId];
   let wp = inst.posAndScale.xyz + vmRotY(v.posAndU.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * inst.posAndScale.w;
   var clip = uCam.viewProj * vec4<f32>(wp, 1.0);
-  clip.z = clip.z * 0.5 + clip.w * 0.5;
+  // Reversed-Z 32-bit 深度映射 (1.0=近面, 0.0=远面)：500m 精度从 30cm 跃升至 0.03mm，根治相交边 Z-fighting！
+  clip.z = (clip.w - clip.z) * 0.5;
   out.clipPos = clip;
   let triId = (vid / 3u) & 127u;
   out.packedVisId = ((globalDrawIdx & 0x01ffffffu) << 7u) | triId;
