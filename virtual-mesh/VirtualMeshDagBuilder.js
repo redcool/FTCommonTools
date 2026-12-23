@@ -4,12 +4,7 @@
 //   - 严格保证 parentLodSphere ⊇ union(child.selfLodSphere) 且父子逐比特一致，输出标准 .ftvm v2！
 
 import { encodeDagClustersToFtvm } from './FtvmBinaryFormat.js';
-import {
-  mergeBoundingSpheres,
-  computeMeshBounds,
-  recomputeVertexNormals,
-  simplifyGroupBoundaryLocked,
-} from './VirtualMeshQemSimplifier.js';
+import { mergeBoundingSpheres, computeMeshBounds, recomputeVertexNormals, simplifyGroupBoundaryLocked } from './VirtualMeshQemSimplifier.js';
 
 export { mergeBoundingSpheres, simplifyGroupBoundaryLocked };
 const MAX_TRIS_PER_CLUSTER = 128, MAX_VERTS_PER_CLUSTER = 64;
@@ -149,9 +144,19 @@ function groupBySharedBoundary(allClusters, levelIdx) {
     grouped[seed] = 1;
     const g = [seed];
     while (g.length < 4) {
-      let best = -1, bestW = 0;
-      for (const cur of g) for (const [nb, w] of adj[cur].entries()) if (!grouped[nb] && w > bestW) { bestW = w; best = nb; }
-      if (best < 0) { const fb = order.find((c) => !grouped[c]); if (fb === undefined) break; best = fb; }
+      let cx = 0, cy = 0, cz = 0;
+      for (const cur of g) { const sp = allClusters[levelIdx[cur]].sphere; cx += sp[0]; cy += sp[1]; cz += sp[2]; }
+      cx /= g.length; cy /= g.length; cz /= g.length;
+      const candW = new Map();
+      for (const cur of g) for (const [nb, w] of adj[cur].entries()) if (!grouped[nb]) candW.set(nb, (candW.get(nb) || 0) + w);
+      let best = -1, bestSc = -1e30;
+      for (const [nb, w] of candW.entries()) { const sp = allClusters[levelIdx[nb]].sphere; const sc = w * 10 - ((sp[0] - cx) ** 2 + (sp[1] - cy) ** 2 + (sp[2] - cz) ** 2); if (sc > bestSc) { bestSc = sc; best = nb; } }
+      if (best < 0) {
+        if (g.length >= 2) break;
+        let bestD2 = Infinity;
+        for (const c of order) { if (grouped[c]) continue; const sp = allClusters[levelIdx[c]].sphere; const d2 = (sp[0] - cx) ** 2 + (sp[1] - cy) ** 2 + (sp[2] - cz) ** 2; if (d2 < bestD2) { bestD2 = d2; best = c; } }
+        if (best < 0) break;
+      }
       grouped[best] = 1; g.push(best);
     }
     groups.push(g.map((li) => levelIdx[li]));
@@ -176,24 +181,16 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
     const posUseCnt = new Map();
     for (const ci of curLevel) {
       const p = allClusters[ci].positions, seen = new Set();
-      for (let i = 0; i < p.length; i += 3) {
-        const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`;
-        if (!seen.has(k)) { seen.add(k); posUseCnt.set(k, (posUseCnt.get(k) || 0) + 1); }
-      }
+      for (let i = 0; i < p.length; i += 3) { const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`; if (!seen.has(k)) { seen.add(k); posUseCnt.set(k, (posUseCnt.get(k) || 0) + 1); } }
     }
     for (const slice of groups) {
       const slicePosCnt = new Map();
       for (const ci of slice) {
         const p = allClusters[ci].positions, seen = new Set();
-        for (let i = 0; i < p.length; i += 3) {
-          const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`;
-          if (!seen.has(k)) { seen.add(k); slicePosCnt.set(k, (slicePosCnt.get(k) || 0) + 1); }
-        }
+        for (let i = 0; i < p.length; i += 3) { const k = `${Math.round(p[i] * 10000)}_${Math.round(p[i + 1] * 10000)}_${Math.round(p[i + 2] * 10000)}`; if (!seen.has(k)) { seen.add(k); slicePosCnt.set(k, (slicePosCnt.get(k) || 0) + 1); } }
       }
       const extPosKeys = new Set();
-      if (!isFinal) {
-        for (const [k, sc] of slicePosCnt.entries()) if ((posUseCnt.get(k) || 0) > sc) extPosKeys.add(k);
-      }
+      if (!isFinal) for (const [k, sc] of slicePosCnt.entries()) if ((posUseCnt.get(k) || 0) > sc) extPosKeys.add(k);
       const wMap = new Map(), wPos = [], wUv = hasUv ? [] : null, wIdx = [], wLocked = [];
       for (const ci of slice) {
         const c = allClusters[ci];
@@ -201,16 +198,9 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
           const idxV = c.indices[k], vi = idxV * 3, x = c.positions[vi], y = c.positions[vi + 1], z = c.positions[vi + 2];
           const uV = c.uvs ? c.uvs[idxV * 2] : 0, vV = c.uvs ? c.uvs[idxV * 2 + 1] : 0;
           const posKey = `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
-          // LOD1/LOD2 严守 UV 接缝隔离 + 全边界锁死（100% 零破面零裂洞）；LOD3+(>250m) 按 3D 坐标焊接成封闭水密体继续无裂缝收敛至 1 根簇！
-          const key = (hasUv && nextLod <= 2 && !isFinal)
-            ? `${posKey}_${Math.round(uV * 16)}_${Math.round(vV * 16)}`
-            : posKey;
+          const key = (hasUv && nextLod <= 2 && !isFinal) ? `${posKey}_${Math.round(uV * 16)}_${Math.round(vV * 16)}` : posKey;
           let ni = wMap.get(key);
-          if (ni === undefined) {
-            ni = wPos.length / 3; wMap.set(key, ni); wPos.push(x, y, z);
-            if (wUv) wUv.push(uV, vV);
-            wLocked.push(extPosKeys.has(posKey) ? 1 : 0);
-          }
+          if (ni === undefined) { ni = wPos.length / 3; wMap.set(key, ni); wPos.push(x, y, z); if (wUv) wUv.push(uV, vV); wLocked.push(extPosKeys.has(posKey) ? 1 : 0); }
           wIdx.push(ni);
         }
       }
@@ -218,11 +208,13 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
       const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(20, mergedTris >> 1);
       // 强制锁边：任何 LOD 层级均无条件锁死开放边界边与外部组边界，绝不允许破面或撕裂！
       const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, wUv, isFinal ? null : wLocked);
-      let maxChildErr = 0, groupSphere = computeMeshBounds(simp.positions).sphere;
-      for (const ci of slice) {
-        if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
-        groupSphere = mergeBoundingSpheres(groupSphere, allClusters[ci].selfLodSphere);
-      }
+      let maxChildErr = 0; const spList = [computeMeshBounds(simp.positions).sphere];
+      let x0 = 1e30, y0 = 1e30, z0 = 1e30, x1 = -1e30, y1 = -1e30, z1 = -1e30;
+      for (const ci of slice) { if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr; spList.push(allClusters[ci].selfLodSphere); }
+      for (const s of spList) { x0 = Math.min(x0, s[0] - s[3]); y0 = Math.min(y0, s[1] - s[3]); z0 = Math.min(z0, s[2] - s[3]); x1 = Math.max(x1, s[0] + s[3]); y1 = Math.max(y1, s[1] + s[3]); z1 = Math.max(z1, s[2] + s[3]); }
+      const gcx = (x0 + x1) * 0.5, gcy = (y0 + y1) * 0.5, gcz = (z0 + z1) * 0.5; let gcr = 0;
+      for (const s of spList) gcr = Math.max(gcr, Math.hypot(s[0] - gcx, s[1] - gcy, s[2] - gcz) + s[3]);
+      const groupSphere = [gcx, gcy, gcz, gcr];
       const groupErr = hasUv ? Math.max(maxChildErr + 1e-4, [0, 0.045, 0.11, 0.24, 0.48, 0.88, 1.45, 2.00, 2.80, 3.80][Math.min(nextLod, 9)]) : Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError)));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);

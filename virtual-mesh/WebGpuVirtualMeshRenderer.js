@@ -2,19 +2,8 @@
 // 零 Three.js/DOM 静态依赖、零跨模块 import；同时兼容内存 .ftvm[] 与 HTTP/2 Range 206 流式资产清单！
 
 import { extractFrustumPlanes6Into } from './VirtualMeshDagSelector.js';
-import {
-  DEFAULT_FT_PBR_MATERIALS,
-  DEFAULT_DAYLIGHT_SH9,
-  packMaterialsToFloat32,
-  packFtvmAssetsToGpuMegabuffer,
-} from './VirtualMeshMegabufferPacker.js';
-import {
-  WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE,
-  WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE,
-  WGSL_VIRTUAL_MESH_HIZ_PHASE2_COMPUTE,
-  WGSL_VIRTUAL_MESH_VISBUFFER_VERT,
-  WGSL_VIRTUAL_MESH_VISBUFFER_FRAG,
-} from './VirtualMeshWgslShaders.js';
+import { DEFAULT_FT_PBR_MATERIALS, DEFAULT_DAYLIGHT_SH9, packMaterialsToFloat32, packFtvmAssetsToGpuMegabuffer } from './VirtualMeshMegabufferPacker.js';
+import { WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE, WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE, WGSL_VIRTUAL_MESH_HIZ_PHASE2_COMPUTE, WGSL_VIRTUAL_MESH_VISBUFFER_VERT, WGSL_VIRTUAL_MESH_VISBUFFER_FRAG } from './VirtualMeshWgslShaders.js';
 import { buildPagedAssetMetadata, createWebGpuVirtualMeshPagePool } from './WebGpuVirtualMeshPagePool.js';
 import { createWebGpuVirtualMeshCsm } from './WebGpuVirtualMeshCsm.js';
 import { createWebGpuVirtualMeshPbrTextureArrays } from './VirtualMeshPbrTextureArrayBuilder.js';
@@ -60,7 +49,8 @@ export async function createWebGpuVirtualMeshRenderer({
   pcfRadiusTexels = 1.15,
   pbrTextureSize = 256,
   customPbrTextures = null,
-  maxFramesInFlight = 2,
+  maxFramesInFlight = 3,
+  onGpuFrameDone = null,
   targetSourceTris = 0, // >0 时开启 380 亿面级混合大陆 GPU Chunk 扩展
   chunkSize = 128,
   fetchImpl = null,
@@ -359,7 +349,8 @@ export async function createWebGpuVirtualMeshRenderer({
     device.queue.onSubmittedWorkDone?.().then(() => {
       inFlightFrames = Math.max(0, inFlightFrames - 1); completedGpuFrames += 1;
       if (submitTs > 0) lastGpuLatencyMs = Math.max(0, performance.now() - submitTs);
-    }, () => { inFlightFrames = Math.max(0, inFlightFrames - 1); });
+      onGpuFrameDone?.();
+    }, () => { inFlightFrames = Math.max(0, inFlightFrames - 1); onGpuFrameDone?.(); });
     pagePool.pollFeedbackAfterSubmit(didFeedbackCopy);
     if (doReadback) {
       readbackInFlight = true;
