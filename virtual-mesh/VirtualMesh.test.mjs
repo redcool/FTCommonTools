@@ -42,6 +42,17 @@ import {
   WGSL_VIRTUAL_MESH_RESOLVE_FRAG,
   WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE,
   WGSL_VIRTUAL_MESH_SHADOW_VERT,
+  WGSL_HDR_TO_GAMMA_PASS,
+  WGSL_GAMMA_TO_BACKBUFFER_BLIT,
+  WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE,
+  WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE,
+  WGSL_SW_RASTER_CLEAR_COMPUTE,
+  WGSL_SW_RASTER_DEPTH_COMPUTE,
+  WGSL_SW_RASTER_VIS_COMPUTE,
+  WGSL_VIRTUAL_MESH_IMPOSTOR_PASS,
+  WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
+  buildSpatialChunksFromInstances,
+  buildHybridMegaContinentChunks,
 } from './index.js';
 import { runRustVirtualMeshBaker } from './bake-virtual-mesh.mjs';
 
@@ -495,4 +506,39 @@ test('TC-VM-11: 剪影棱角保守 Hausdorff 误差防远中景 LOD 突变 + 齐
   const simp = simplifyGroupBoundaryLocked(new Float32Array(pos), new Uint32Array(idx), 16, true);
   assert.ok(simp.geometricError >= 0.35, `锐角建筑大幅简化必须反映真实剪影位移误差（>=0.35m），实际 ${simp.geometricError}`);
   assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('validTri'), 'VisBuffer Resolve 必须含保留符号的除零保护防止微三角 NaN');
+});
+
+test('TC-VM-12: 380 亿面三级 Chunk 分桶 + HDR→Gamma→Blit + HW/SW 软光栅 + Far Impostor + 8×8 Tile Compute 材质分拣契约', () => {
+  // 1. 验证全部 9 套 Wave A/B/C 新增原生 WGSL 着色器契约
+  const waveWgsls = [
+    WGSL_HDR_TO_GAMMA_PASS, WGSL_GAMMA_TO_BACKBUFFER_BLIT,
+    WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE, WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE,
+    WGSL_SW_RASTER_CLEAR_COMPUTE, WGSL_SW_RASTER_DEPTH_COMPUTE, WGSL_SW_RASTER_VIS_COMPUTE,
+    WGSL_VIRTUAL_MESH_IMPOSTOR_PASS, WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
+  ];
+  for (const w of waveWgsls) assert.ok(typeof w === 'string' && w.length > 150);
+  assert.ok(WGSL_SW_RASTER_DEPTH_COMPUTE.includes('atomicMin'), 'SW 软光栅深度 Pass 必须使用 atomicMin 解决并发竞争');
+  assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('wgTileMatMask'), '8×8 Tile Compute Resolve 必须含 workgroup 材质掩码分拣');
+  assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('textureStore'), '8×8 Tile Compute Resolve 必须直接写入离屏 Linear HDR Storage Texture');
+  assert.ok(WGSL_VIRTUAL_MESH_IMPOSTOR_PASS.includes('bayer4x4'), '远距 Impostor 必须支持 4×4 Bayer Dither 无缝交叉淡入');
+
+  // 2. 验证三级空间格子显式分桶与 380 亿源面混合大陆生成
+  const mesh = makeSphereLodMesh(20, 14, 3.0);
+  const ftvm = buildVirtualMeshDagToFtvm({ positions: mesh.positions, indices: mesh.indices });
+  const mega = packFtvmAssetsToGpuMegabuffer([ftvm]);
+  const explicitInsts = [
+    { assetIndex: 0, x: 0, y: 0, z: 0, scale: 1 },
+    { assetIndex: 0, x: 200, y: 0, z: -200, scale: 1.5 },
+  ];
+  const sp = buildSpatialChunksFromInstances(explicitInsts, mega.meshRanges, { chunkSize: 128 });
+  assert.equal(sp.mode, 'explicit');
+  assert.equal(sp.chunkCount, 2);
+  assert.equal(sp.instanceCount, 2);
+
+  const mega38b = buildHybridMegaContinentChunks({
+    explicitInstances: explicitInsts, meshRanges: mega.meshRanges, targetSourceTris: 38_000_000_000, chunkSize: 160,
+  });
+  assert.equal(mega38b.mode, 'hybrid_continent');
+  assert.ok(mega38b.sourceSceneLod0Tris >= 38_000_000_000, `应达 >=380 亿源面，实际 ${mega38b.sourceSceneLod0Tris}`);
+  assert.ok(mega38b.chunkCount > 10000, `380 亿面大陆应含 >10000 空间格子，实际 ${mega38b.chunkCount}`);
 });

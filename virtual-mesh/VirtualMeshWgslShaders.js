@@ -35,7 +35,7 @@ struct VmDispatchRead {
   drawVertexCount : u32, drawInstanceCount : u32, drawFirstVertex : u32, drawFirstInstance : u32,
   workgroupsX : u32, workgroupsY : u32, workgroupsZ : u32, count : u32,
 };
-// 合并 Phase1 Indirect(0..15B) + Phase2 OccludedDispatch(16..31B) + GPU 流式缺页反馈(32B..)，确保 Pass 1 仅用 7 个 Storage Buffer（严格 <= WebGPU 核心底线 8！）
+// 合并 64B 头部：Phase1 Indirect(0..15B) + Phase2 OccludedDispatch(16..31B) + SW Raster Dispatch(32..47B) + Far Impostor Indirect(48..63B) + 流式缺页反馈(64B..)！
 struct VmCullFeedbackBuf {
   drawVertexCount : u32,
   drawInstanceCount : atomic<u32>,
@@ -45,6 +45,14 @@ struct VmCullFeedbackBuf {
   occlWgY : u32,
   occlWgZ : u32,
   occlCount : atomic<u32>,
+  swWgX : atomic<u32>,
+  swWgY : u32,
+  swWgZ : u32,
+  swCount : atomic<u32>,
+  impVertexCount : u32,
+  impInstanceCount : atomic<u32>,
+  impFirstVertex : u32,
+  impFirstInstance : u32,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -200,7 +208,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     }
     if (culled) { continue; }
     let distCam = max(length(worldCenter - camPos), 0.0001);
-    if ((worldRadius * 2.0 * projScale) / max(nearP, distCam) < 0.35 && clu.lodErrors.y < 1.0e18) { continue; }
+    let clusterScreenPx = (worldRadius * 2.0 * projScale) / max(nearP, distCam);
+    if (clusterScreenPx < 0.35 && clu.lodErrors.y < 1.0e18) { continue; }
 
     if (selfErrPx > tau && cluLod == pEntry.activeMinLod && pEntry.missingChildPage < fbLen) {
       let prio = clamp(u32(selfErrPx * 100.0), 1u, 1000000u);
@@ -219,6 +228,15 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
         occludedCandidates[oSlot] = pair;
         let wgNeed = (oSlot >> 6u) + 1u;
         if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); }
+        continue;
+      }
+    }
+    // Wave B 混合光栅自动分流：屏幕直径 <= 28px 的亚像素微簇送入 Compute 软光栅，大簇走硬件光栅！
+    if (clusterScreenPx <= 28.0) {
+      let swSlot = atomicAdd(&cullFb.swCount, 1u);
+      if (swSlot < 65535u && (maxDraws * 2u + swSlot) < arrayLength(&visibleDraws)) {
+        visibleDraws[maxDraws * 2u + swSlot] = pair;
+        atomicMax(&cullFb.swWgX, swSlot + 1u);
         continue;
       }
     }

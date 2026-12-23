@@ -92,3 +92,37 @@ export {
   packFtvmAssetsToGpuMegabuffer,
   createWebGpuVirtualMeshRenderer,
 } from './WebGpuVirtualMeshRenderer.js';
+
+export {
+  WGSL_HDR_TO_GAMMA_PASS,
+  WGSL_GAMMA_TO_BACKBUFFER_BLIT,
+  createWebGpuHdrGammaBlitPass,
+} from './WebGpuHdrGammaBlitPass.js';
+
+export {
+  CHUNK_META_STRIDE_BYTES,
+  buildSpatialChunksFromInstances,
+  buildHybridMegaContinentChunks,
+  WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE,
+  WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE,
+  createWebGpuChunkCullSubsystem,
+} from './WebGpuVirtualMeshChunkCull.js';
+
+export { createWebGpuTimestampProfiler } from './WebGpuTimestampProfiler.js';
+
+export {
+  WGSL_SW_RASTER_CLEAR_COMPUTE,
+  WGSL_SW_RASTER_DEPTH_COMPUTE,
+  WGSL_SW_RASTER_VIS_COMPUTE,
+  createWebGpuVirtualMeshSwRaster,
+} from './WebGpuVirtualMeshSwRaster.js';
+
+export {
+  WGSL_VIRTUAL_MESH_IMPOSTOR_PASS,
+  createWebGpuVirtualMeshImpostorPass,
+} from './WebGpuVirtualMeshImpostorPass.js';
+
+export {
+  WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
+  createWebGpuTileMaterialResolve,
+} from './WebGpuTileMaterialResolve.js';

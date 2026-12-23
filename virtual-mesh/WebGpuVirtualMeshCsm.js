@@ -112,7 +112,7 @@ export function createWebGpuVirtualMeshCsm({
   const shadowTaskTilesGpu = device.createBuffer({ size: safeTiles * 16, usage: GPUBufferUsage.STORAGE });
   const shadowDrawsGpu = device.createBuffer({ size: safeDraws * 8, usage: GPUBufferUsage.STORAGE });
   const dummyOcclCandGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
-  const dummyCullFbGpu = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE });
+  const dummyCullFbGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.STORAGE });
 
   const instUniforms = [], cullUniforms = [], camUniforms = [], tileDispatches = [], shadowIndirects = [];
   const instBindGroups = [], cullBindGroups = [], renderBindGroups = [];

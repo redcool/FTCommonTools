@@ -272,7 +272,7 @@ fn main(@builtin(position) fragCoord : vec4<f32>) -> @location(0) vec4<f32> {
   let sunDir = normalize(uRes.sunDirAndIntensity.xyz);
   if (vis == 0xffffffffu) {
     let sky = mix(vec3<f32>(0.58, 0.44, 0.34), vec3<f32>(0.14, 0.28, 0.48), pow(clamp(1.0 - screenUv.y, 0.0, 1.0), 0.75));
-    return vec4<f32>(pow(acesFilm(sky * 1.1), vec3<f32>(1.0 / 2.2)), 1.0);
+    return vec4<f32>(sky * 1.1, 1.0);
   }
 
   // 1. 从 4B/px r32uint 反解 (globalDrawIdx, triId) 并直读 3 顶点（彻底告别 12B/px G-Buffer）
@@ -404,6 +404,6 @@ fn main(@builtin(position) fragCoord : vec4<f32>) -> @location(0) vec4<f32> {
   let fogF = 1.0 - exp(-viewDist * uRes.camPosAndFog.w);
   let fogCol = vec3<f32>(0.46, 0.36, 0.28);
   color = mix(color, fogCol, clamp(fogF, 0.0, 0.88));
-  return vec4<f32>(pow(acesFilm(color), vec3<f32>(1.0 / 2.2)), 1.0);
+  return vec4<f32>(color, 1.0);
 }
 `;
