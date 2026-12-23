@@ -12,7 +12,7 @@ import {
 export const DEFAULT_FT_PBR_MATERIALS = [
   { albedo: [0.58, 0.55, 0.50], roughness: 0.82, metallic: 0.04, ao: 0.85, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.35, dust: 0.28 }, // 0 废土混凝土
   { albedo: [0.46, 0.30, 0.22], roughness: 0.48, metallic: 0.78, ao: 0.90, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.55, dust: 0.22 }, // 1 锈蚀装甲钢
-  { albedo: [0.64, 0.38, 0.24], roughness: 0.88, metallic: 0.02, ao: 0.82, emissive: [0, 0, 0], emissiveStr: 0, pattern: 2, detailScale: 0.28, dust: 0.32 }, // 2 峡谷层状红岩
+  { albedo: [0.64, 0.38, 0.24], roughness: 0.88, metallic: 0.02, ao: 0.82, emissive: [0, 0, 0], emissiveStr: 0, pattern: 2, detailScale: 0.62, dust: 0.28 }, // 2 峡谷层状红岩
   { albedo: [0.28, 0.32, 0.36], roughness: 0.34, metallic: 0.88, ao: 0.85, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.72, dust: 0.14 }, // 3 战术暗钢
   { albedo: [0.22, 0.28, 0.34], roughness: 0.28, metallic: 0.65, ao: 0.70, emissive: [0.18, 0.88, 1.0], emissiveStr: 2.6, pattern: 4, detailScale: 0.65, dust: 0.05 }, // 4 发光能量信标
   { albedo: [0.66, 0.53, 0.38], roughness: 0.93, metallic: 0.00, ao: 0.68, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.18, dust: 0.40 }, // 5 荒漠沙砾地形
@@ -87,7 +87,7 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
       const pEntry = pageTable[clusterMetaU32[o + 12]];
       const dec = decodeClusterFromPageBytes(
         raw.subarray(pEntry.byteOffset, pEntry.byteOffset + pEntry.byteLength),
-        clusterMetaU32[o + 13], clusterMetaU32[o + 14], clusterMetaU32[o + 15]
+        clusterMetaU32[o + 13], clusterMetaU32[o + 14], clusterMetaU32[o + 15], header.hasUv
       );
       allClusters.push({
         sphere: [cx, cy, cz, cr],
@@ -137,8 +137,8 @@ export function packFtvmAssetsToGpuMegabuffer(ftvmBuffers) {
     const vCnt = clu.dec.positions.length / 3;
     for (let i = 0; i < vCnt; i += 1) {
       const vo = (clu.baseVertex + i) * 8;
-      vertexData[vo] = clu.dec.positions[i * 3]; vertexData[vo + 1] = clu.dec.positions[i * 3 + 1]; vertexData[vo + 2] = clu.dec.positions[i * 3 + 2]; vertexData[vo + 3] = c;
-      vertexData[vo + 4] = clu.dec.normals[i * 3]; vertexData[vo + 5] = clu.dec.normals[i * 3 + 1]; vertexData[vo + 6] = clu.dec.normals[i * 3 + 2]; vertexData[vo + 7] = clu.lod;
+      vertexData[vo] = clu.dec.positions[i * 3]; vertexData[vo + 1] = clu.dec.positions[i * 3 + 1]; vertexData[vo + 2] = clu.dec.positions[i * 3 + 2]; vertexData[vo + 3] = clu.dec.uvs[i * 2];
+      vertexData[vo + 4] = clu.dec.normals[i * 3]; vertexData[vo + 5] = clu.dec.normals[i * 3 + 1]; vertexData[vo + 6] = clu.dec.normals[i * 3 + 2]; vertexData[vo + 7] = clu.dec.uvs[i * 2 + 1];
     }
     for (let k = 0; k < clu.dec.indices.length; k += 1) indexData[clu.firstIndex + k] = clu.dec.indices[k];
   }

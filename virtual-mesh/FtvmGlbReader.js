@@ -52,23 +52,30 @@ export function extractMergedMeshFromGlb(glbBytes) {
   }
   if (!json || !bin) throw new Error('GLB 缺少 JSON 或 BIN 块');
 
-  const posOut = [], idxOut = [];
+  const posOut = [], uvOut = [], idxOut = [];
+  let hasUv = false;
   for (const mesh of json.meshes || []) {
     for (const prim of mesh.primitives || []) {
       if (prim.mode != null && prim.mode !== 4) continue; // 仅三角形列表
       const pos = readAccessorTyped(json, bin, prim.attributes?.POSITION);
       if (!pos || pos.length < 9) continue;
+      const vCnt = pos.length / 3;
+      const uv = prim.attributes?.TEXCOORD_0 != null ? readAccessorTyped(json, bin, prim.attributes.TEXCOORD_0) : null;
+      if (uv && uv.length >= vCnt * 2) hasUv = true;
       const baseVert = posOut.length / 3;
       for (let i = 0; i < pos.length; i += 1) posOut.push(pos[i]);
+      for (let i = 0; i < vCnt; i += 1) {
+        if (uv && i * 2 + 1 < uv.length) uvOut.push(uv[i * 2], uv[i * 2 + 1]);
+        else uvOut.push(pos[i * 3] * 0.25, pos[i * 3 + 2] * 0.25);
+      }
       if (prim.indices != null) {
         const idx = readAccessorTyped(json, bin, prim.indices);
         for (let k = 0; k < idx.length; k += 1) idxOut.push(baseVert + idx[k]);
       } else {
-        const vCnt = pos.length / 3;
         for (let k = 0; k < vCnt; k += 1) idxOut.push(baseVert + k);
       }
     }
   }
   if (idxOut.length < 3) throw new Error('GLB 中未发现有效三角面几何');
-  return { positions: new Float32Array(posOut), indices: new Uint32Array(idxOut) };
+  return { positions: new Float32Array(posOut), indices: new Uint32Array(idxOut), uvs: hasUv ? new Float32Array(uvOut) : null };
 }

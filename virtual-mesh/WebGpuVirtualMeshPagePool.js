@@ -47,6 +47,7 @@ export function buildPagedAssetMetadata(ftvmAssets) {
         lodMin: pe.lodMin,
         lodMax: pe.lodMax,
         isRoot,
+        hasUv: Boolean(header.hasUv),
         vertCount: 0,
         indexCount: 0,
         clusters: [], // { globalCid, offsetInPage, vertCount, triCount, localBaseVertex, localFirstIndex, lod }
@@ -271,11 +272,11 @@ export function createWebGpuVirtualMeshPagePool({
     if (slot < 0) return false;
     for (let i = 0; i < pRec.clusters.length; i += 1) {
       const c = pRec.clusters[i];
-      const dec = decodeClusterFromPageBytes(rawPageBytes, c.offsetInPage, c.vertCount, c.triCount);
+      const dec = decodeClusterFromPageBytes(rawPageBytes, c.offsetInPage, c.vertCount, c.triCount, pRec.hasUv);
       for (let vi = 0; vi < c.vertCount; vi += 1) {
         const vo = (c.localBaseVertex + vi) * 8;
-        vertScratch[vo] = dec.positions[vi * 3]; vertScratch[vo + 1] = dec.positions[vi * 3 + 1]; vertScratch[vo + 2] = dec.positions[vi * 3 + 2]; vertScratch[vo + 3] = c.globalCid;
-        vertScratch[vo + 4] = dec.normals[vi * 3]; vertScratch[vo + 5] = dec.normals[vi * 3 + 1]; vertScratch[vo + 6] = dec.normals[vi * 3 + 2]; vertScratch[vo + 7] = c.lod;
+        vertScratch[vo] = dec.positions[vi * 3]; vertScratch[vo + 1] = dec.positions[vi * 3 + 1]; vertScratch[vo + 2] = dec.positions[vi * 3 + 2]; vertScratch[vo + 3] = dec.uvs[vi * 2];
+        vertScratch[vo + 4] = dec.normals[vi * 3]; vertScratch[vo + 5] = dec.normals[vi * 3 + 1]; vertScratch[vo + 6] = dec.normals[vi * 3 + 2]; vertScratch[vo + 7] = dec.uvs[vi * 2 + 1];
       }
       for (let ki = 0; ki < dec.indices.length; ki += 1) idxScratch[c.localFirstIndex + ki] = dec.indices[ki];
     }

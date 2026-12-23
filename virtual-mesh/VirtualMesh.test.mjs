@@ -15,11 +15,13 @@ import {
   FTVM_MAGIC,
   FTVM_VERSION,
   FTVM_CLUSTER_META_STRIDE,
+  FTVM_FLAG_HAS_UV,
   parseFtvmHeaderAndTables,
   decodeClusterFromPageBytes,
   encodeMultiLodMeshesToFtvm,
   extractLodMeshFromFtvm,
   buildVirtualMeshDagToFtvm,
+  generateDefaultWastelandPbrTextureArrayData,
   evaluateProjectedErrorPx,
   createVirtualMeshDagSelector,
   createVirtualMeshPageArena,
@@ -412,4 +414,46 @@ test('TC-VM-09: loadVirtualMeshSceneFromManifest 真实 HTTP Range 206 仅拉 He
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('TC-VM-10: .ftvm 端到端 UV 保真编解码 + 旧版盒式 UV 兜底 + 8层256² PBR Texture2DArray 全 Mip 链 + 4B/px VisBuffer WGSL', () => {
+  // 1. 生成带显式 UV 的球体并走真 QEM Cluster DAG 烘焙
+  const s = makeSphereLodMesh(20, 14, 2.0);
+  const vCnt = s.positions.length / 3;
+  const uvs = new Float32Array(vCnt * 2);
+  for (let i = 0; i < vCnt; i += 1) {
+    uvs[i * 2] = (i % 21) / 20 * 2.5;
+    uvs[i * 2 + 1] = Math.floor(i / 21) / 14 * 2.5;
+  }
+  const ftvmWithUv = buildVirtualMeshDagToFtvm({ positions: s.positions, indices: s.indices, uvs });
+  const parsed = parseFtvmHeaderAndTables(ftvmWithUv);
+  assert.equal(parsed.header.hasUv, true);
+  assert.equal((parsed.header.flags & FTVM_FLAG_HAS_UV), FTVM_FLAG_HAS_UV);
+
+  const lod0 = extractLodMeshFromFtvm(ftvmWithUv, 0);
+  assert.equal(lod0.uvs.length, (lod0.positions.length / 3) * 2);
+  let maxU = 0;
+  for (let i = 0; i < lod0.uvs.length; i += 2) if (lod0.uvs[i] > maxU) maxU = lod0.uvs[i];
+  assert.ok(maxU > 2.0, `LOD0 UV 应保留 [0..2.5] 范围，实际 maxU=${maxU}`);
+
+  // 2. 验证无 UV 的旧版 .ftvm 自动合成无缝盒式 UV（100% 向下兼容）
+  const ftvmLegacy = buildVirtualMeshDagToFtvm({ positions: s.positions, indices: s.indices });
+  const parsedLegacy = parseFtvmHeaderAndTables(ftvmLegacy);
+  assert.equal(parsedLegacy.header.hasUv, false);
+  const lod0Legacy = extractLodMeshFromFtvm(ftvmLegacy, 0);
+  assert.equal(lod0Legacy.uvs.length, (lod0Legacy.positions.length / 3) * 2);
+
+  // 3. 验证 8 层 PBR Texture2DArray CPU 全 Mip 链（Albedo + ORM + 归一化 Tangent Normal）
+  const texData = generateDefaultWastelandPbrTextureArrayData({ size: 64, layerCount: 8 });
+  assert.equal(texData.size, 64);
+  assert.equal(texData.layerCount, 8);
+  assert.equal(texData.mipLevels, 7); // 64 -> 32 -> 16 -> 8 -> 4 -> 2 -> 1
+  assert.equal(texData.layers[1].albedoMips[6].byteLength, 4);
+  assert.equal(texData.layers[4].ormMips[0].byteLength, 64 * 64 * 4);
+
+  // 4. 验证纯 4B/px VisBuffer WGSL 与解析 ddx/ddy textureSampleGrad 契约
+  assert.ok(!WGSL_VIRTUAL_MESH_VISBUFFER_FRAG.includes('normMatAo'), '纯 4B/px VisBuffer 片元严禁写第二附件');
+  assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('textureSampleGrad'));
+  assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('dBaryDx'));
+  assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('albedoArrayTex'));
 });

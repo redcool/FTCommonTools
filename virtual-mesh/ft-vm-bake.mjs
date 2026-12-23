@@ -25,7 +25,11 @@ function validateRawMesh(mesh, label) {
 
 function loadMeshInput(inputPath, stdinMesh = null) {
   if (stdinMesh) {
-    return validateRawMesh({ positions: new Float32Array(stdinMesh.positions), indices: new Uint32Array(stdinMesh.indices) }, 'stdin_json');
+    return validateRawMesh({
+      positions: new Float32Array(stdinMesh.positions),
+      indices: new Uint32Array(stdinMesh.indices),
+      uvs: Array.isArray(stdinMesh.uvs) ? new Float32Array(stdinMesh.uvs) : null,
+    }, 'stdin_json');
   }
   const abs = path.resolve(inputPath);
   const ext = path.extname(abs).toLowerCase();
@@ -33,27 +37,36 @@ function loadMeshInput(inputPath, stdinMesh = null) {
   if (ext === '.json') {
     const obj = JSON.parse(fs.readFileSync(abs, 'utf8'));
     if (!Array.isArray(obj.positions) || !Array.isArray(obj.indices)) throw new Error(`JSON 网格缺少 positions/indices: ${abs}`);
-    return validateRawMesh({ positions: new Float32Array(obj.positions), indices: new Uint32Array(obj.indices) }, abs);
+    return validateRawMesh({
+      positions: new Float32Array(obj.positions),
+      indices: new Uint32Array(obj.indices),
+      uvs: Array.isArray(obj.uvs) ? new Float32Array(obj.uvs) : null,
+    }, abs);
   }
   throw new Error(`不支持的输入格式（仅支持 .glb / .json / procedural / --stdin-json）: ${abs}`);
 }
 
 function transformAndMergeMeshes(items) {
-  const posOut = [], idxOut = [];
+  const posOut = [], uvOut = [], idxOut = [];
+  let hasUv = false;
   for (const it of items) {
     const base = posOut.length / 3;
     const px = it.position?.[0] || 0, py = it.position?.[1] || 0, pz = it.position?.[2] || 0;
     const sc = it.scale != null ? Number(it.scale) : 1.0;
     const ry = Number(it.rotationY || 0), c = Math.cos(ry), s = Math.sin(ry);
     const p = it.mesh.positions;
-    for (let i = 0; i < p.length; i += 3) {
-      const lx = p[i] * sc, ly = p[i + 1] * sc, lz = p[i + 2] * sc;
+    const vCnt = p.length / 3;
+    if (it.mesh.uvs && it.mesh.uvs.length >= vCnt * 2) hasUv = true;
+    for (let i = 0; i < vCnt; i += 1) {
+      const lx = p[i * 3] * sc, ly = p[i * 3 + 1] * sc, lz = p[i * 3 + 2] * sc;
       posOut.push(px + lx * c + lz * s, py + ly, pz - lx * s + lz * c);
+      if (it.mesh.uvs && i * 2 + 1 < it.mesh.uvs.length) uvOut.push(it.mesh.uvs[i * 2], it.mesh.uvs[i * 2 + 1]);
+      else uvOut.push(lx * 0.25, lz * 0.25);
     }
     const idx = it.mesh.indices;
     for (let k = 0; k < idx.length; k += 1) idxOut.push(base + idx[k]);
   }
-  return { positions: new Float32Array(posOut), indices: new Uint32Array(idxOut) };
+  return { positions: new Float32Array(posOut), indices: new Uint32Array(idxOut), uvs: hasUv ? new Float32Array(uvOut) : null };
 }
 
 /** 体检 .ftvm v2 二进制或 chunk-manifest.json 并返回结构化 JSON 摘要。 */
@@ -69,6 +82,7 @@ export function inspectFtvmPath(inputPath) {
   return {
     ok: true, mode: 'inspect', kind: 'ftvm_asset', path: abs,
     version: parsed.header.version,
+    hasUv: parsed.header.hasUv,
     clusterCount: parsed.header.clusterCount,
     maxLodLevel: parsed.header.maxLodLevel,
     totalLod0Tris: parsed.header.totalLod0Tris,
@@ -108,6 +122,7 @@ export function runVirtualMeshBakeTool(options = {}) {
     const ftvmBytes = buildVirtualMeshDagToFtvm({
       positions: mesh.positions,
       indices: mesh.indices,
+      uvs: mesh.uvs || null,
       pageBudgetBytes: Number(options.pageBytes || 32768),
     });
     fs.writeFileSync(outAbs, ftvmBytes);
@@ -188,7 +203,7 @@ export function runVirtualMeshBakeTool(options = {}) {
         continue;
       }
       const merged = transformAndMergeMeshes(bucket.items);
-      const ftvmBytes = buildVirtualMeshDagToFtvm({ positions: merged.positions, indices: merged.indices, pageBudgetBytes: pageBytes });
+      const ftvmBytes = buildVirtualMeshDagToFtvm({ positions: merged.positions, indices: merged.indices, uvs: merged.uvs || null, pageBudgetBytes: pageBytes });
       fs.writeFileSync(filePath, ftvmBytes);
       const parsed = parseFtvgHeaderAndTables(ftvmBytes);
       chunks.push({

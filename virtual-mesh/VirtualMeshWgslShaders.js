@@ -1,4 +1,4 @@
-// VirtualMeshWgslShaders.js — VirtualMesh 两级 GPU-Driven 调度 WGSL（Pass 0 实例视锥+整栋 Hi-Z → 256 簇 TaskTile → Pass 1 GPU Demand-Paged 流式页表+亚像素剔除+簇 DAG+Two-Phase Hi-Z → Pass 2 整栋/单簇统一零闪帧补画 → VisBuffer 八面体法线，FTCommonTools v0.2.3.0 · <=345L）。
+// VirtualMeshWgslShaders.js — VirtualMesh 两级 GPU-Driven 调度 + 纯 4B/px r32uint Visibility Buffer WGSL（Pass 0 整栋 Hi-Z → 256 簇 TaskTile → Pass 1 Demand-Paged 流式页表+亚像素剔除+Two-Phase Hi-Z → 纯 4B/px VisBuffer，FTCommonTools v0.2.5.0 · <=345L）。
 
 const WGSL_VM_COMMON_HIZ_AND_MATH = /* wgsl */ `
 struct VmCullUniforms {
@@ -276,7 +276,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
       let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
       if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
       let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
-      if (slot < maxDraws) { phase2Draws[slot] = VmPairItem(pair.instanceId, cid); }
+      if (slot < maxDraws) { phase2Draws[maxDraws + slot] = VmPairItem(pair.instanceId, cid); }
     }
     return;
   }
@@ -285,27 +285,27 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
   if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { return; }
   let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
-  if (slot < maxDraws) { phase2Draws[slot] = pair; }
+  if (slot < maxDraws) { phase2Draws[maxDraws + slot] = pair; }
 }
 `;
 
-/** 3. 硬件 Visibility Buffer 顶点着色器（按 pageTable 槽位基址零拷贝直读固定显存 GPU Page Pool！）。 */
+/** 3. 纯 4B/px 硬件 Visibility Buffer 顶点着色器：零法线/属性插值，仅打包 (globalDrawIdx<<7 | triId) 至 r32uint！ */
 export const WGSL_VIRTUAL_MESH_VISBUFFER_VERT = /* wgsl */ `
-struct VmCamUniforms { viewProj : mat4x4<f32>, };
+struct VmCamUniforms {
+  viewProj : mat4x4<f32>,
+  drawParams : vec4<u32>,              // x = drawBaseOffset (Phase1=0, Phase2=maxVisDraws)
+};
 struct VmClusterMeta {
   boundSphere : vec4<f32>, coneAndCutoff : vec4<f32>, lodErrors : vec4<f32>,
   geomRange : vec4<u32>, selfLodSphere : vec4<f32>, parentLodSphere : vec4<f32>,
 };
-struct VmGpuPageEntry { slotBaseVertex : u32, slotFirstIndex : u32, childrenReady : u32, missingChildPage : u32, };
+struct VmGpuPageEntry { slotBaseVertex : u32, slotFirstIndex : u32, activeMinLod : u32, missingChildPage : u32, };
 struct VmInstanceTrs { posAndScale : vec4<f32>, rotAndMeta : vec4<f32>, };
 struct VmPairItem { instanceId : u32, clusterId : u32, };
 struct VmPackedVertex { posAndU : vec4<f32>, normAndV : vec4<f32>, };
 struct VmVisVertOut {
   @builtin(position) clipPos : vec4<f32>,
-  @location(0) worldNormal : vec3<f32>,
-  @location(1) @interpolate(flat) packedVisId : u32,
-  @location(2) @interpolate(flat) materialId : f32,
-  @location(3) vertAo : f32,
+  @location(0) @interpolate(flat) packedVisId : u32,
 };
 
 @group(0) @binding(0) var<uniform> uCam : VmCamUniforms;
@@ -323,20 +323,19 @@ fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 @vertex
 fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32) -> VmVisVertOut {
   var out : VmVisVertOut;
-  if (drawIdx >= arrayLength(&visibleDraws)) {
+  let globalDrawIdx = uCam.drawParams.x + drawIdx;
+  if (globalDrawIdx >= arrayLength(&visibleDraws)) {
     out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    out.worldNormal = vec3<f32>(0.0, 1.0, 0.0);
-    out.packedVisId = 0xffffffffu; out.materialId = 0.0; out.vertAo = 1.0;
+    out.packedVisId = 0xffffffffu;
     return out;
   }
-  let draw = visibleDraws[drawIdx];
+  let draw = visibleDraws[globalDrawIdx];
   let clu = clusters[draw.clusterId];
   let pid = min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u);
   let pEntry = pageTable[pid];
   if (vid >= clu.geomRange.y || pEntry.slotBaseVertex == 0xffffffffu) {
     out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    out.worldNormal = vec3<f32>(0.0, 1.0, 0.0);
-    out.packedVisId = 0xffffffffu; out.materialId = 0.0; out.vertAo = 1.0;
+    out.packedVisId = 0xffffffffu;
     return out;
   }
   let v = vertices[pEntry.slotBaseVertex + clu.geomRange.z + indices[pEntry.slotFirstIndex + clu.geomRange.x + vid]];
@@ -345,35 +344,17 @@ fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32
   var clip = uCam.viewProj * vec4<f32>(wp, 1.0);
   clip.z = clip.z * 0.5 + clip.w * 0.5;
   out.clipPos = clip;
-  out.worldNormal = normalize(vmRotY(v.normAndV.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y));
-  out.packedVisId = ((clu.geomRange.w & 15u) << 28u) | ((draw.clusterId & 4095u) << 16u) | (draw.instanceId & 65535u);
-  out.materialId = inst.rotAndMeta.w;
-  out.vertAo = clamp(0.55 + 0.45 * clamp(v.posAndU.y * 0.25 + 0.5, 0.0, 1.0), 0.45, 1.0);
+  let triId = (vid / 3u) & 127u;
+  out.packedVisId = ((globalDrawIdx & 0x01ffffffu) << 7u) | triId;
   return out;
 }
 `;
 
-/** 4. 硬件 Visibility Buffer 片元着色器：零光照直写 r32uint VisBuffer + rgba16float(octN.xy, materialId, vertAo)。 */
+/** 4. 纯 4B/px 硬件 Visibility Buffer 片元着色器：单 r32uint 输出（彻底砍掉 rgba16float 法线贴图，写入带宽直降 67%！）。 */
 export const WGSL_VIRTUAL_MESH_VISBUFFER_FRAG = /* wgsl */ `
-struct VmVisFragIn {
-  @location(0) worldNormal : vec3<f32>,
-  @location(1) @interpolate(flat) packedVisId : u32,
-  @location(2) @interpolate(flat) materialId : f32,
-  @location(3) vertAo : f32,
-};
-struct VmVisFragOut { @location(0) visId : u32, @location(1) normMatAo : vec4<f32>, };
-fn octEncodeNormal(nIn : vec3<f32>) -> vec2<f32> {
-  let n = nIn / max(abs(nIn.x) + abs(nIn.y) + abs(nIn.z), 0.0001);
-  if (n.z >= 0.0) { return n.xy; }
-  return vec2<f32>((1.0 - abs(n.y)) * select(-1.0, 1.0, n.x >= 0.0), (1.0 - abs(n.x)) * select(-1.0, 1.0, n.y >= 0.0));
-}
 @fragment
-fn main(inp : VmVisFragIn) -> VmVisFragOut {
-  var out : VmVisFragOut;
-  let oct = octEncodeNormal(normalize(inp.worldNormal));
-  out.visId = inp.packedVisId;
-  out.normMatAo = vec4<f32>(oct.x, oct.y, inp.materialId, inp.vertAo);
-  return out;
+fn main(@location(0) @interpolate(flat) packedVisId : u32) -> @location(0) u32 {
+  return packedVisId;
 }
 `;
 

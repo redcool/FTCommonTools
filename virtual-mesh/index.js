@@ -12,6 +12,8 @@ export {
   FTVM_CLUSTER_META_BYTES,
   FTVG_CLUSTER_META_BYTES,
   FTVM_CLUSTER_META_STRIDE,
+  FTVM_FLAG_HAS_UV,
+  synthesizeBoxUvs,
   decodeOctNormalI8,
   encodeOctNormalI8,
   parseFtvgHeaderAndTables,
@@ -79,6 +81,11 @@ export {
   createThreeFtNaniteRenderer,
   createThreeFtNaniteRenderer as createThreeVirtualMeshRenderer,
 } from './ThreeVirtualMeshAdapter.js';
+
+export {
+  generateDefaultWastelandPbrTextureArrayData,
+  createWebGpuVirtualMeshPbrTextureArrays,
+} from './VirtualMeshPbrTextureArrayBuilder.js';
 
 export {
   DEFAULT_FT_PBR_MATERIALS,

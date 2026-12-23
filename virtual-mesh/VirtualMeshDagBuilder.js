@@ -53,7 +53,7 @@ function computeNormalCone(positions, indices) {
   return [ux, uy, uz, minDot <= 0.1 ? 1.0 : Math.min(0.99, Math.sqrt(Math.max(0, 1 - minDot * minDot)))];
 }
 
-function partitionClustersAdjacency(positions, normals, indices, lod, groupId, selfErr, rmn, rinv) {
+function partitionClustersAdjacency(positions, normals, indices, lod, groupId, selfErr, rmn, rinv, uvs = null) {
   const tCount = Math.floor(indices.length / 3);
   if (!tCount) return [];
   const cen = new Float32Array(tCount * 3), order = new Array(tCount), edgeTris = new Map();
@@ -78,7 +78,7 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
     while (seedCur < tCount && used[order[seedCur].t]) seedCur += 1;
     if (seedCur >= tCount) break;
     const seed = order[seedCur].t;
-    const curMap = new Map(), curPos = [], curNrm = [], curIdx = [], frontier = [seed];
+    const curMap = new Map(), curPos = [], curNrm = [], curUv = uvs ? [] : null, curIdx = [], frontier = [seed];
     inFr[seed] = 1;
     let sx = 0, sy = 0, sz = 0, tIn = 0;
     while (frontier.length && tIn < MAX_TRIS_PER_CLUSTER) {
@@ -102,6 +102,7 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
           li = curPos.length / 3; curMap.set(vi, li);
           curPos.push(positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]);
           curNrm.push(normals[vi * 3], normals[vi * 3 + 1], normals[vi * 3 + 2]);
+          if (curUv) curUv.push(uvs[vi * 2], uvs[vi * 2 + 1]);
         }
         curIdx.push(li);
       }
@@ -113,7 +114,8 @@ function partitionClustersAdjacency(positions, normals, indices, lod, groupId, s
       out.push({
         lod, groupId, selfErr, parentErr: 1e30, aabbMin: b.aabbMin, aabbMax: b.aabbMax, sphere: b.sphere,
         selfLodSphere: b.sphere, parentLodSphere: b.sphere, cone: computeNormalCone(fPos, curIdx),
-        positions: fPos, normals: fNrm, indices: curIdx, mortonCode: morton3d(b.sphere[0], b.sphere[1], b.sphere[2], rmn, rinv),
+        positions: fPos, normals: fNrm, uvs: curUv ? new Float32Array(curUv) : null, indices: curIdx,
+        mortonCode: morton3d(b.sphere[0], b.sphere[1], b.sphere[2], rmn, rinv),
       });
     }
   }
@@ -157,35 +159,43 @@ function groupBySharedBoundary(allClusters, levelIdx) {
   return groups;
 }
 
-/** 唯一权威纯 JS 烘焙入口：输入单份高模 (positions, indices) → 产出真实无跳变/零裂缝 Cluster DAG `.ftvm v2`！ */
-export function buildVirtualMeshDagToFtvm({ positions, indices, pageBudgetBytes = 65536, maxLodLevels = 9 } = {}) {
+/** 唯一权威纯 JS 烘焙入口：输入单份高模 (positions, indices[, uvs]) → 产出真实无跳变/零裂缝 Cluster DAG `.ftvm v2`！ */
+export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, pageBudgetBytes = 65536, maxLodLevels = 9 } = {}) {
   if (!positions?.length || !indices?.length) throw new Error('buildVirtualMeshDagToFtvm requires positions and indices');
+  const hasUv = Boolean(uvs && uvs.length >= (positions.length / 3) * 2);
   const normals = recomputeVertexNormals(positions, indices);
   const rootB = computeMeshBounds(positions), rmn = rootB.aabbMin, rmx = rootB.aabbMax;
   const rinv = [1 / Math.max(1e-5, rmx[0] - rmn[0]), 1 / Math.max(1e-5, rmx[1] - rmn[1]), 1 / Math.max(1e-5, rmx[2] - rmn[2])];
 
-  const allClusters = partitionClustersAdjacency(positions, normals, indices, 0, 0, 0, rmn, rinv);
+  const allClusters = partitionClustersAdjacency(positions, normals, indices, 0, 0, 0, rmn, rinv, hasUv ? uvs : null);
   let curLevel = allClusters.map((_, i) => i), groupId = 1, lodLevel = 0;
 
   while (curLevel.length > 1 && lodLevel < maxLodLevels) {
     const groups = groupBySharedBoundary(allClusters, curLevel);
     const nextLevel = [], nextLod = lodLevel + 1, isFinal = curLevel.length <= 4, prevLen = allClusters.length;
     for (const slice of groups) {
-      const wMap = new Map(), wPos = [], wIdx = [];
+      const wMap = new Map(), wPos = [], wUv = hasUv ? [] : null, wIdx = [];
       for (const ci of slice) {
         const c = allClusters[ci];
         for (let k = 0; k < c.indices.length; k += 1) {
-          const vi = c.indices[k] * 3, x = c.positions[vi], y = c.positions[vi + 1], z = c.positions[vi + 2];
-          const key = `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
+          const idxV = c.indices[k], vi = idxV * 3, x = c.positions[vi], y = c.positions[vi + 1], z = c.positions[vi + 2];
+          const uV = c.uvs ? c.uvs[idxV * 2] : 0, vV = c.uvs ? c.uvs[idxV * 2 + 1] : 0;
+          // LOD1 保留硬 UV 接缝防建筑转角斜向拉伸；更远 LOD2+ 允许跨接缝充分塌陷收口至单根簇
+          const key = (hasUv && nextLod <= 1)
+            ? `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}_${Math.round(uV * 32)}_${Math.round(vV * 32)}`
+            : `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
           let ni = wMap.get(key);
-          if (ni === undefined) { ni = wPos.length / 3; wMap.set(key, ni); wPos.push(x, y, z); }
+          if (ni === undefined) {
+            ni = wPos.length / 3; wMap.set(key, ni); wPos.push(x, y, z);
+            if (wUv) wUv.push(uV, vV);
+          }
           wIdx.push(ni);
         }
       }
       const mergedTris = wIdx.length / 3;
       const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(24, mergedTris >> 1);
-      let simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal);
-      if (simp.indices.length / 3 >= mergedTris * 0.85 && nextLod >= 2) simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, true);
+      let simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv);
+      if (simp.indices.length / 3 >= mergedTris * 0.85 && nextLod >= 2) simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, true, wUv);
       let maxChildErr = 0, groupSphere = computeMeshBounds(simp.positions).sphere;
       for (const ci of slice) {
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
@@ -193,7 +203,7 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, pageBudgetBytes 
       }
       const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(simp.geometricError, rootB.sphere[3] * 0.002));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
-      const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv);
+      const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
       for (const p of parents) { p.selfLodSphere = groupSphere; p.parentLodSphere = groupSphere; }
       groupId += 1;
       const base = allClusters.length;

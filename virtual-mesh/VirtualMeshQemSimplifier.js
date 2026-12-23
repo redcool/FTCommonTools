@@ -103,13 +103,21 @@ function solveEdgeCollapse(q, px1, py1, pz1, px2, py2, pz2, lockU, lockV) {
   return { x: bx, y: by, z: bz, cost: be };
 }
 
-/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差）。 */
-export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false) {
+/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差，支持可选 UV 保真插值）。 */
+export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false, inUvs = null) {
   const vCount = inPos.length / 3, tCount = inIdx.length / 3;
+  const hasUv = Boolean(inUvs && inUvs.length >= vCount * 2);
   if (tCount <= targetTris || vCount < 4) {
-    return { positions: new Float32Array(inPos), normals: recomputeVertexNormals(inPos, inIdx), indices: new Uint32Array(inIdx), geometricError: 0 };
+    return {
+      positions: new Float32Array(inPos),
+      normals: recomputeVertexNormals(inPos, inIdx),
+      uvs: hasUv ? new Float32Array(inUvs) : null,
+      indices: new Uint32Array(inIdx),
+      geometricError: 0,
+    };
   }
   const pos = new Float64Array(inPos), tris = new Int32Array(inIdx), triAlive = new Uint8Array(tCount).fill(1);
+  const uv = hasUv ? new Float64Array(inUvs) : null;
   const edgeCnt = new Map();
   for (let t = 0; t < tCount; t += 1) {
     const o = t * 3;
@@ -164,9 +172,23 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     if (!c) break;
     const u = find(c.u), v = find(c.v);
     if (u === v || stamps[u] !== c.su || stamps[v] !== c.sv || (locked[u] && locked[v])) continue;
-    pos[u * 3] = locked[u] ? pos[u * 3] : (locked[v] ? pos[v * 3] : c.x);
-    pos[u * 3 + 1] = locked[u] ? pos[u * 3 + 1] : (locked[v] ? pos[v * 3 + 1] : c.y);
-    pos[u * 3 + 2] = locked[u] ? pos[u * 3 + 2] : (locked[v] ? pos[v * 3 + 2] : c.z);
+    const oldUx = pos[u * 3], oldUy = pos[u * 3 + 1], oldUz = pos[u * 3 + 2];
+    const oldVx = pos[v * 3], oldVy = pos[v * 3 + 1], oldVz = pos[v * 3 + 2];
+    const nx = locked[u] ? oldUx : (locked[v] ? oldVx : c.x);
+    const ny = locked[u] ? oldUy : (locked[v] ? oldVy : c.y);
+    const nz = locked[u] ? oldUz : (locked[v] ? oldVz : c.z);
+    pos[u * 3] = nx; pos[u * 3 + 1] = ny; pos[u * 3 + 2] = nz;
+    if (uv) {
+      if (locked[v] && !locked[u]) {
+        uv[u * 2] = uv[v * 2]; uv[u * 2 + 1] = uv[v * 2 + 1];
+      } else if (!locked[u]) {
+        const ex = oldVx - oldUx, ey = oldVy - oldUy, ez = oldVz - oldUz;
+        const el2 = ex * ex + ey * ey + ez * ez;
+        const t = el2 > 1e-12 ? Math.max(0, Math.min(1, ((nx - oldUx) * ex + (ny - oldUy) * ey + (nz - oldUz) * ez) / el2)) : 0.5;
+        uv[u * 2] += (uv[v * 2] - uv[u * 2]) * t;
+        uv[u * 2 + 1] += (uv[v * 2 + 1] - uv[u * 2 + 1]) * t;
+      }
+    }
     locked[u] = locked[u] || locked[v];
     for (let k = 0; k < 10; k += 1) quadrics[u * 10 + k] += quadrics[v * 10 + k];
     parent[v] = u; stamps[u] += 1; stamps[v] += 1;
@@ -201,17 +223,24 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   }
   if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);
 
-  const remap = new Map(), outPos = [], outIdx = [];
+  const remap = new Map(), outPos = [], outUv = uv ? [] : null, outIdx = [];
   for (let t = 0; t < tCount; t += 1) {
     if (!triAlive[t]) continue;
     const a = find(tris[t * 3]), b = find(tris[t * 3 + 1]), d = find(tris[t * 3 + 2]);
     if (a === b || b === d || d === a) continue;
     for (const vi of [a, b, d]) {
       let ni = remap.get(vi);
-      if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); }
+      if (ni === undefined) {
+        ni = outPos.length / 3; remap.set(vi, ni);
+        outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]);
+        if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]);
+      }
       outIdx.push(ni);
     }
   }
   const fPos = new Float32Array(outPos), uIdx = new Uint32Array(outIdx);
-  return { positions: fPos, normals: recomputeVertexNormals(fPos, uIdx), indices: uIdx, geometricError: maxWorldErr };
+  return {
+    positions: fPos, normals: recomputeVertexNormals(fPos, uIdx),
+    uvs: outUv ? new Float32Array(outUv) : null, indices: uIdx, geometricError: maxWorldErr,
+  };
 }
