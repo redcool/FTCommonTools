@@ -303,11 +303,12 @@ fn main(@builtin(position) fragCoord : vec4<f32>) -> @location(0) vec4<f32> {
   let e2 = cross(vec3<f32>(c0.x, c0.y, c0.w), vec3<f32>(c1.x, c1.y, c1.w));
   let ndcP = vec3<f32>(screenUv.x * 2.0 - 1.0, 1.0 - screenUv.y * 2.0, 1.0);
   let wVec = vec3<f32>(dot(e0, ndcP), dot(e1, ndcP), dot(e2, ndcP));
-  let wSum = wVec.x + wVec.y + wVec.z; let invSum = select(0.0, 1.0 / wSum, abs(wSum) > 1e-12);
-  let bary = select(vec3<f32>(0.333333), wVec * invSum, abs(wSum) > 1e-12);
+  let wSum = wVec.x + wVec.y + wVec.z; let validTri = abs(wSum) > 1e-12;
+  let invSum = 1.0 / select(select(-1e-12, 1e-12, wSum >= 0.0), wSum, validTri);
+  let bary = select(vec3<f32>(0.333333), wVec * invSum, validTri);
   let dwDx = vec3<f32>(e0.x, e1.x, e2.x) * (2.0 / resF.x); let dwDy = vec3<f32>(e0.y, e1.y, e2.y) * (-2.0 / resF.y);
-  let dBaryDx = (dwDx - bary * (dwDx.x + dwDx.y + dwDx.z)) * invSum;
-  let dBaryDy = (dwDy - bary * (dwDy.x + dwDy.y + dwDy.z)) * invSum;
+  let dBaryDx = select(vec3<f32>(0.0), (dwDx - bary * (dwDx.x + dwDx.y + dwDx.z)) * invSum, validTri);
+  let dBaryDy = select(vec3<f32>(0.0), (dwDy - bary * (dwDy.x + dwDy.y + dwDy.z)) * invSum, validTri);
 
   let wp = wp0 * bary.x + wp1 * bary.y + wp2 * bary.z;
   let nGeom = normalize(wn0 * bary.x + wn1 * bary.y + wn2 * bary.z);
