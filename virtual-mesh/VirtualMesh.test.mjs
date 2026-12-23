@@ -521,6 +521,9 @@ test('TC-VM-12: 380 亿面三级 Chunk 分桶 + HDR→Gamma→Blit + HW/SW 软�
   assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('wgTileMatMask'), '8×8 Tile Compute Resolve 必须含 workgroup 材质掩码分拣');
   assert.ok(WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE.includes('textureStore'), '8×8 Tile Compute Resolve 必须直接写入离屏 Linear HDR Storage Texture');
   assert.ok(WGSL_VIRTUAL_MESH_IMPOSTOR_PASS.includes('bayer4x4'), '远距 Impostor 必须支持 4×4 Bayer Dither 无缝交叉淡入');
+  assert.ok(WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Two-Phase Hi-Z 越界 UV 必须保守判可见');
+  assert.ok(WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Pass -1 Chunk Hi-Z 越界 UV 必须保守判可见');
+  assert.ok(WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE.includes('minU < 0.0 || maxU > 1.0'), 'Pass 0 实例 Hi-Z 越界 UV 必须保守判可见');
 
   // 2. 验证三级空间格子显式分桶与 380 亿源面混合大陆生成
   const mesh = makeSphereLodMesh(20, 14, 3.0);

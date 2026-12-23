@@ -66,8 +66,8 @@ fn vmEvalProjErrPx(worldErr : f32, dist : f32, radius : f32, projScale : f32, ne
 }
 fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1.0; var maxU : f32 = 0.0;
-  var minV : f32 = 1.0; var maxV : f32 = 0.0;
+  var minU : f32 = 1e6; var maxU : f32 = -1e6;
+  var minV : f32 = 1e6; var maxV : f32 = -1e6;
   var minD : f32 = 1.0;
   for (var mask : u32 = 0u; mask < 8u; mask = mask + 1u) {
     let sx = select(-1.0, 1.0, (mask & 1u) != 0u);
@@ -77,13 +77,16 @@ fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4
     let clip = vp * vec4<f32>(wp, 1.0);
     if (clip.w <= 0.05) { return false; }
     let invW = 1.0 / clip.w;
-    let u = clamp(clip.x * invW * 0.5 + 0.5, 0.0, 1.0);
-    let v = clamp(0.5 - clip.y * invW * 0.5, 0.0, 1.0);
-    let d01 = clamp((clip.z * 0.5 + clip.w * 0.5) * invW, 0.0, 1.0);
+    let u = clip.x * invW * 0.5 + 0.5;
+    let v = 0.5 - clip.y * invW * 0.5;
+    let d01 = (clip.z * 0.5 + clip.w * 0.5) * invW;
+    if (d01 <= 0.0) { return false; }
     minU = min(minU, u); maxU = max(maxU, u);
     minV = min(minV, v); maxV = max(maxV, v);
-    minD = min(minD, d01);
+    minD = min(minD, min(d01, 1.0));
   }
+  // 高速转镜越界保护：凡重投影 UV 超出上一帧 [0, 1] 屏幕范围，保守直接判可见，避免误剔与 Phase 2 负载尖峰！
+  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
   let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
   let mipW = max(1u, u32(hiZParams.x) >> mip);

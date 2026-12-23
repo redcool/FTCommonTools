@@ -173,16 +173,16 @@ struct VmDispatchCounter { workgroupsX : atomic<u32>, workgroupsY : u32, workgro
 
 fn ckTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1.0; var maxU : f32 = 0.0; var minV : f32 = 1.0; var maxV : f32 = 0.0; var minD : f32 = 1.0;
+  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var minD : f32 = 1.0;
   for (var m : u32 = 0u; m < 8u; m = m + 1u) {
     let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
     let c = vp * vec4<f32>(wp, 1.0);
     if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w;
-    minU = min(minU, clamp(c.x * iw * 0.5 + 0.5, 0.0, 1.0)); maxU = max(maxU, clamp(c.x * iw * 0.5 + 0.5, 0.0, 1.0));
-    minV = min(minV, clamp(0.5 - c.y * iw * 0.5, 0.0, 1.0)); maxV = max(maxV, clamp(0.5 - c.y * iw * 0.5, 0.0, 1.0));
-    minD = min(minD, clamp((c.z * 0.5 + c.w * 0.5) * iw, 0.0, 1.0));
+    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5; let d = (c.z * 0.5 + c.w * 0.5) * iw;
+    if (d <= 0.0) { return false; }
+    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); minD = min(minD, min(d, 1.0));
   }
+  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
   let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
   let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
@@ -275,16 +275,16 @@ fn ciHash(n : u32) -> f32 {
 fn ciRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> { return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
 fn ciTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1.0; var maxU : f32 = 0.0; var minV : f32 = 1.0; var maxV : f32 = 0.0; var minD : f32 = 1.0;
+  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var minD : f32 = 1.0;
   for (var m : u32 = 0u; m < 8u; m = m + 1u) {
     let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
     let c = vp * vec4<f32>(wp, 1.0);
     if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w;
-    minU = min(minU, clamp(c.x * iw * 0.5 + 0.5, 0.0, 1.0)); maxU = max(maxU, clamp(c.x * iw * 0.5 + 0.5, 0.0, 1.0));
-    minV = min(minV, clamp(0.5 - c.y * iw * 0.5, 0.0, 1.0)); maxV = max(maxV, clamp(0.5 - c.y * iw * 0.5, 0.0, 1.0));
-    minD = min(minD, clamp((c.z * 0.5 + c.w * 0.5) * iw, 0.0, 1.0));
+    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5; let d = (c.z * 0.5 + c.w * 0.5) * iw;
+    if (d <= 0.0) { return false; }
+    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); minD = min(minD, min(d, 1.0));
   }
+  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
   let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
   let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
   let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
