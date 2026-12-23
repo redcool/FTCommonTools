@@ -100,7 +100,7 @@ export function buildHybridMegaContinentChunks({
   const remainTris = Math.max(0, targetSourceTris - base.sourceSceneLod0Tris);
   if (remainTris <= 0) return { ...base, avgLod0Tris };
 
-  const dynDensity = targetSourceTris >= 80e9 ? 768 : (targetSourceTris >= 45e9 ? 512 : (targetSourceTris >= 20e9 ? 384 : (targetSourceTris >= 5e9 ? 256 : Math.max(128, instancesPerChunk))));
+  const dynDensity = targetSourceTris >= 80e9 ? 512 : (targetSourceTris >= 45e9 ? 448 : (targetSourceTris >= 20e9 ? 384 : (targetSourceTris >= 5e9 ? 256 : Math.max(128, instancesPerChunk))));
   const maxViewDist = targetSourceTris >= 80e9 ? 6800 : (targetSourceTris >= 45e9 ? 5200 : (targetSourceTris >= 20e9 ? 4200 : (targetSourceTris >= 5e9 ? 2800 : 1950)));
   const needInsts = Math.ceil(remainTris / avgLod0Tris);
   const procChunkCount = Math.min(65536, Math.max(1, Math.ceil(needInsts / dynDensity)));
@@ -122,7 +122,7 @@ export function buildHybridMegaContinentChunks({
       const cz = (gz - halfGrid + 0.5) * chunkSize;
       if (Math.abs(cx) < innerHalf && Math.abs(cz) < innerHalf) continue; // 方形精确无缝对接内圈！
       const o = (base.chunkCount + built) * 8;
-      cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.85;
+      cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.98;
       cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = packedSizeAndDist; cU32[o + 7] = 1;
       built += 1;
     }
@@ -362,7 +362,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
 
     if (itile.flags == 1u) {
       if (distToCam - wr > maxDist) { continue; }
-      if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { continue; }
+      let thinD1 = max(impDist + 600.0, 3600.0); let thinD2 = max(impDist + 1800.0, 4800.0);
+      if ((distToCam > thinD1 && (localIdx & 1u) != 0u) || (distToCam > thinD2 && (localIdx & 3u) != 0u)) { continue; }
       let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 458752u) { continue; }
       if (isFarImp) {
         if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); continue; }
@@ -401,9 +402,9 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       continue;
     }
 
-    // 远距粗簇快路径：.ftvm 按 LOD 降序排列，>1100m 仅需前 16 个顶层粗簇、>450m 仅需前 32 个粗簇，3km 实模 Pass 1 算力直降 5~10 倍！
+    // 远距粗簇保守快路径：900m 必全切 >=LOD4(<=23簇，保底48簇零截断)，1650m 必全切 >=LOD5(<=13簇，保底24簇零截断)，彻底杜绝 450m 高空俯视建筑突现！
     let rawCount = m.clusterRange.y;
-    let cCount = select(rawCount, select(min(32u, rawCount), min(16u, rawCount), distToCam > 1100.0), distToCam > 450.0 && m.rootSphere.w < 24.0);
+    let cCount = select(rawCount, select(min(48u, rawCount), min(24u, rawCount), distToCam > 1650.0), distToCam > 900.0 && m.rootSphere.w < 24.0);
     let tilesNeeded = (cCount + 255u) >> 8u;
     let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
     for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {

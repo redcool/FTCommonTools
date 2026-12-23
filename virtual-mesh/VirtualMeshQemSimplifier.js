@@ -1,10 +1,4 @@
-// VirtualMeshQemSimplifier.js — 纯 Garland-Heckbert 边界锁定 QEM 简化器与包围球几何工具（FTCommonTools v0.2.0.0 · <=230L）。
-// 零 Three.js/DOM 依赖、与 Rust baker-rs/src/qem.rs 100% 同构算法：
-//   1. 锁定外部边界边端点，保证相邻 Cluster Group 接缝 100% 严丝合缝；
-//   2. 同步实测真实世界空间 RMS 点到面误差 + 剪影位移误差（米），杜绝假误差提前跳档；
-//   3. 提供精确最小球合并 mergeBoundingSpheres，数学保证 parentLodSphere ⊇ union(child.selfLodSphere)。
-
-/** 精确最小包围球合并：数学保证 out ⊇ a 且 out ⊇ b。 */
+// VirtualMeshQemSimplifier.js — 边界锁定 + 拓扑 Link Condition 护栏 QEM 简化器（FTCommonTools v0.2.0.0 · <=250L）。
 export function mergeBoundingSpheres(a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
   const dist = Math.hypot(dx, dy, dz);
@@ -147,6 +141,19 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, inUvs = nu
   for (const key of edgeCnt.keys()) pushEdge(Math.floor(key / 65536), key % 65536);
 
   const wouldFlipOrFold = (u, v, nx, ny, nz, nu, nv) => {
+    const nbU = new Set(), common = new Set(); let sharedTris = 0;
+    for (let k = 0; k < vertTris[u].length; k += 1) {
+      const ti = vertTris[u][k]; if (!triAlive[ti]) continue;
+      const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+      if (a === v || b === v || d === v) sharedTris += 1;
+      if (a !== u && a !== v) nbU.add(a); if (b !== u && b !== v) nbU.add(b); if (d !== u && d !== v) nbU.add(d);
+    }
+    for (let k = 0; k < vertTris[v].length; k += 1) {
+      const ti = vertTris[v][k]; if (!triAlive[ti]) continue;
+      const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+      if (a !== u && a !== v && nbU.has(a)) common.add(a); if (b !== u && b !== v && nbU.has(b)) common.add(b); if (d !== u && d !== v && nbU.has(d)) common.add(d);
+    }
+    if (sharedTris === 0 || common.size !== sharedTris) return true;
     for (const list of [vertTris[u], vertTris[v]]) for (let k = 0; k < list.length; k += 1) {
       const ti = list[k]; if (!triAlive[ti]) continue;
       const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
@@ -208,14 +215,10 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, inUvs = nu
       if (!triAlive[ti]) continue;
       const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
       tris[o] = a; tris[o + 1] = b; tris[o + 2] = d;
-      if (a === b || b === d || d === a) { triAlive[ti] = 0; aliveTris -= 1; }
-      else { keep.push(ti); if (a !== u) nbs.add(a); if (b !== u) nbs.add(b); if (d !== u) nbs.add(d); }
+      if (a === b || b === d || d === a) { triAlive[ti] = 0; aliveTris -= 1; } else { keep.push(ti); if (a !== u) nbs.add(a); if (b !== u) nbs.add(b); if (d !== u) nbs.add(d); }
     }
-    vertTris[u] = keep;
-    for (const nv of nbs) pushEdge(u, nv);
+    vertTris[u] = keep; for (const nv of nbs) pushEdge(u, nv);
   }
-
-  // 物理点到面 RMS + 真锐棱(>=60°)轻微剪影加权，杜绝平滑岩石误差虚高 20 倍导致 LOD 距相机顺序错乱！
   let maxWorldErr = 0;
   for (let vi = 0; vi < vCount; vi += 1) {
     const sv = find(vi); if (sv === vi) continue;
@@ -227,7 +230,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, inUvs = nu
   if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);
 
   const remap = new Map(), seenTri = new Set(), outPos = [], outUv = uv ? [] : null, outIdx = [];
-  for (let t = 0; t < tCount; t += 1) {
+      for (let t = 0; t < tCount; t += 1) {
     if (!triAlive[t]) continue;
     const a = find(tris[t * 3]), b = find(tris[t * 3 + 1]), d = find(tris[t * 3 + 2]);
     if (a === b || b === d || d === a) continue;
@@ -237,11 +240,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, inUvs = nu
     const e2x = pos[d * 3] - pos[a * 3], e2y = pos[d * 3 + 1] - pos[a * 3 + 1], e2z = pos[d * 3 + 2] - pos[a * 3 + 2];
     if (Math.hypot(e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x) < 1e-6) continue;
     seenTri.add(tKey);
-    for (const vi of [a, b, d]) {
-      let ni = remap.get(vi);
-      if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]); }
-      outIdx.push(ni);
-    }
+    for (const vi of [a, b, d]) { let ni = remap.get(vi); if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]); } outIdx.push(ni); }
   }
   const fPos = new Float32Array(outPos), uIdx = new Uint32Array(outIdx);
   return { positions: fPos, normals: recomputeVertexNormals(fPos, uIdx), uvs: outUv ? new Float32Array(outUv) : null, indices: uIdx, geometricError: maxWorldErr };
