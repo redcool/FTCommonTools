@@ -269,10 +269,11 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
     textureStore(hdrOutTex, coord, vec4<f32>(mix(vec3<f32>(fract(uvCoord), 0.22), vec3<f32>(0.95, 0.92, 0.85), f32(chk) * 0.35) * (0.4 + 0.6 * ndl), 1.0)); return;
   }
   if (mode == 6u) {
-    // 混合光栅 + 8×8 Tile 材质纯度热力图：绿=HW硬件光栅 / 洋红=SW Compute软光栅 / 亮金边=多材质Tile
+    // 混合光栅 + 8×8 Tile 材质纯度热力图：绿=HW硬件光栅 / 亮洋红=SW Compute软光栅 / 淡金边=HW多材质Tile
     let isPureTile = (tileMask & (tileMask - 1u)) == 0u;
-    let baseH = select(vec3<f32>(0.18, 0.86, 0.44), vec3<f32>(0.94, 0.22, 0.78), isSw);
-    textureStore(hdrOutTex, coord, vec4<f32>(mix(baseH, vec3<f32>(1.0, 0.86, 0.2), select(0.22, 0.0, isPureTile)) * (0.35 + 0.65 * ndl), 1.0)); return;
+    let baseH = select(vec3<f32>(0.18, 0.86, 0.44), vec3<f32>(0.98, 0.16, 0.82), isSw);
+    let colH = select(mix(baseH, vec3<f32>(1.0, 0.86, 0.2), select(0.20, 0.0, isPureTile)), baseH, isSw);
+    textureStore(hdrOutTex, coord, vec4<f32>(colH * (0.42 + 0.58 * ndl), 1.0)); return;
   }
 
   // 3. FT_PBR pbr1 全能着色（Standard GGX / CharlieD / ThinFilm / 3层 4S）+ SH9 GI + 天地 IBL + Power 3-Tap CSM

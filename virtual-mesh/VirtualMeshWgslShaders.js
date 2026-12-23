@@ -8,6 +8,7 @@ struct VmCullUniforms {
   errorAndCounts : vec4<f32>,          // x = tau, y = nearPlane, z = instanceCount, w = maxVisDraws
   frustumPlanes : array<vec4<f32>, 6>,
   hiZParams : vec4<f32>,               // x = hiZBaseW (<=0禁用), y = hiZBaseH, z = hiZMaxMip, w = maxTaskTiles
+  extraParams : vec4<f32>,             // x = impostorDist, y = swThresholdPx, z = pad, w = pad
 };
 struct VmMeshMeta {
   rootSphere : vec4<f32>,              // cx, cy, cz, radius
@@ -222,9 +223,10 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
           continue;
         }
       }
-      // 亚像素微簇(<=4.5px)走 32-bit Reversed-Z 确定性 SW 软光栅（4簇/WG = 262,140 槽零溢出！clusterId+1 哨兵防尾槽误画）
+      // 亚像素/微簇(<=swThresholdPx 默认18px)走 32-bit Reversed-Z 确定性 SW 软光栅（262,140 槽零溢出！clusterId+1 哨兵）
       let triCnt = clu.geomRange.y / 3u;
-      if (clusterScreenPx <= 4.5) {
+      let swPx = max(4.0, uCull.extraParams.y);
+      if (clusterScreenPx <= swPx) {
         let swSlot = atomicAdd(&cullFb.swCount, 1u);
         if (swSlot < maxSwSlots) {
           visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);

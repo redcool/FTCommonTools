@@ -144,8 +144,8 @@ export function createWebGpuVirtualMeshPagePool({
   meta,
   vramBudgetBytes = 64 * 1024 * 1024,
   streamingMode = 'auto', // 'auto' | 'demand' | 'eager'
-  maxPagesPerTick = 6,
-  feedbackIntervalFrames = 4,
+  maxPagesPerTick = 24,
+  feedbackIntervalFrames = 2,
   fetchImpl = null,
 } = {}) {
   const { meshRanges, pageRecords, maxVertsPerPage, maxIndicesPerPage } = meta;

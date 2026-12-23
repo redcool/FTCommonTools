@@ -223,7 +223,7 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
         groupSphere = mergeBoundingSpheres(groupSphere, allClusters[ci].selfLodSphere);
       }
-      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError)));
+      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + (hasUv ? Math.max(0.044 * Math.pow(2.15, nextLod - 1), Math.min(0.056 * Math.pow(2.2, nextLod - 1), simp.geometricError)) : Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError))));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
       for (const p of parents) { p.selfLodSphere = groupSphere; p.parentLodSphere = groupSphere; }

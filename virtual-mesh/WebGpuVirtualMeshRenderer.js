@@ -55,6 +55,8 @@ export async function createWebGpuVirtualMeshRenderer({
   sunIntensity = 3.1,
   sunColor = [1.0, 0.93, 0.80],
   fogDensity = 0.0022,
+  impostorDist = 3000,
+  swThresholdPx = 18.0,
   pcfRadiusTexels = 1.15,
   pbrTextureSize = 256,
   customPbrTextures = null,
@@ -109,7 +111,7 @@ export async function createWebGpuVirtualMeshRenderer({
     ? buildHybridMegaContinentChunks({ explicitInstances: instances, meshRanges: pagedMeta.meshRanges, targetSourceTris: Number(targetSourceTris), chunkSize: Math.max(128, chunkSize), defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length })
     : buildSpatialChunksFromInstances(instances, pagedMeta.meshRanges, { chunkSize, defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length });
   const explicitInstCount = chunkData.explicitInstanceCount ?? chunkData.instanceCount;
-  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 786432 : 0; // 65k近CSM + 131k中3D + 589k远牌
+  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 917504 : 0; // 65k近CSM + 262k中3D(3km实模) + 589k远牌
   const totalInstSlots = Math.max(1, explicitInstCount + dynSlotCount);
   const instData = new ArrayBuffer(totalInstSlots * 32);
   new Uint8Array(instData).set(chunkData.instanceBytes, 0);
@@ -117,7 +119,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const totalPairs = chunkData.totalPairs, sourceSceneLod0Tris = chunkData.sourceSceneLod0Tris;
   const avgInstLod0Tris = chunkData.avgLod0Tris || (sourceSceneLod0Tris / Math.max(1, chunkData.instanceCount));
 
-  const maxTaskTiles = 262144;
+  const maxTaskTiles = 524288;
   const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
   const maxSwDraws = 262140, maxImpostors = 589824;
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
@@ -127,7 +129,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const occludedCandGpu = device.createBuffer({ size: (maxVisDraws + maxImpostors) * 8, usage: GPUBufferUsage.STORAGE });
   const indirectArgsBGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const readbackGpu = device.createBuffer({ size: 160, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const cullUniformGpu = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const cullUniformGpu = device.createBuffer({ size: 288, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformAGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformBGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const resolveUniformGpu = device.createBuffer({ size: 480, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -233,7 +235,7 @@ export async function createWebGpuVirtualMeshRenderer({
     rebuildHiZBindGroups(hiZ?.getTextureView() || dummyHiZView);
   }
 
-  const cullUniformCpu = new Float32Array(68), prevVpCpu = new Float32Array(16), frustumScratch = new Float32Array(24), camFwdScratch = new Float32Array(3), camRightScratch = new Float32Array(3);
+  const cullUniformCpu = new Float32Array(72), prevVpCpu = new Float32Array(16), frustumScratch = new Float32Array(24), camFwdScratch = new Float32Array(3), camRightScratch = new Float32Array(3);
   let hasPrevVp = false;
   const camUniformABuf = new ArrayBuffer(80), camUniformAF32 = new Float32Array(camUniformABuf), camUniformAU32 = new Uint32Array(camUniformABuf);
   const camUniformBBuf = new ArrayBuffer(80), camUniformBF32 = new Float32Array(camUniformBBuf), camUniformBU32 = new Uint32Array(camUniformBBuf);
@@ -250,6 +252,7 @@ export async function createWebGpuVirtualMeshRenderer({
   let curShadowFilter = SHADOW_FILTER_MAP[shadowFilterMode] ?? 2; // 默认 Power 3-Tap
   let curSunDir = [sunDirection[0], sunDirection[1], sunDirection[2]];
   let curSunInt = Number(sunIntensity) || 3.1, curFog = Math.max(0, Number(fogDensity ?? 0.0022)), curPcfRad = Number(pcfRadiusTexels) || 1.15;
+  let curImpDist = Math.max(200, Number(impostorDist) || 3000), curSwPx = Math.max(4, Number(swThresholdPx) || 18.0);
   let lastPhase1Visible = 0, lastPhase1Occluded = 0, lastPhase2Recovered = 0, lastTaskTiles = 0, lastSwClusters = 0, lastImpostors = 0;
   let lastInFrustumInsts = 0, lastRenderedHwTris = 0, lastRenderedSwTris = 0, lastVisibleChunks = 0, lastChunkHiZCulled = 0;
   let lastInstSurviving = 0, lastInstHiZCulled = 0, lastDagTestedClusters = 0, lastNearDynInsts = 0, lastOverflowFlags = 0;
@@ -276,10 +279,9 @@ export async function createWebGpuVirtualMeshRenderer({
     cullUniformCpu[36] = curErrorPx; cullUniformCpu[37] = nearPlane; cullUniformCpu[38] = explicitInstCount; cullUniformCpu[39] = maxVisDraws;
     extractFrustumPlanes6Into(vp16, frustumScratch);
     cullUniformCpu.set(frustumScratch, 40);
-    cullUniformCpu[64] = useHiZThisFrame ? hiZDims.width : 0;
-    cullUniformCpu[65] = useHiZThisFrame ? hiZDims.height : 0;
-    cullUniformCpu[66] = useHiZThisFrame ? Math.max(0, hiZDims.mipCount - 1) : 0;
-    cullUniformCpu[67] = maxTaskTiles;
+    cullUniformCpu[64] = useHiZThisFrame ? hiZDims.width : 0; cullUniformCpu[65] = useHiZThisFrame ? hiZDims.height : 0;
+    cullUniformCpu[66] = useHiZThisFrame ? Math.max(0, hiZDims.mipCount - 1) : 0; cullUniformCpu[67] = maxTaskTiles;
+    cullUniformCpu[68] = curImpDist; cullUniformCpu[69] = curSwPx; cullUniformCpu[70] = 0; cullUniformCpu[71] = 0;
     prevVpCpu.set(vp16, 0); hasPrevVp = true;
 
     device.queue.writeBuffer(cullUniformGpu, 0, cullUniformCpu);
@@ -345,7 +347,7 @@ export async function createWebGpuVirtualMeshRenderer({
     // Wave C：8×8 Tile Compute 材质分拣延迟着色（合流 HW+SW VisBuffer → Linear HDR）+ 极远距 Impostor → Gamma/UI → Backbuffer Blit！
     tileResolve.encode(enc, rtW, rtH, { hwVisView: visView, swVisBuf: swRaster.getSwVisBuffer(), hdrStorageView: hdrGammaBlit.getHdrView() }, tsFrame);
     impostorPass.encode(enc, hdrGammaBlit.getHdrView(), depthView, pagePool.cullFeedbackGpu, 48, {
-      vp16, camPos3, camRight3: camRightScratch, sunDir3: curSunDir, sunColor3: sunColor, sunIntensity: curSunInt, fogDensity: curFog, viewMode: curViewMode, swVisBuf: swRaster.getSwVisBuffer(), width: rtW,
+      vp16, camPos3, camRight3: camRightScratch, sunDir3: curSunDir, sunColor3: sunColor, sunIntensity: curSunInt, fogDensity: curFog, impostorDist: curImpDist, viewMode: curViewMode, swVisBuf: swRaster.getSwVisBuffer(), width: rtW,
     });
     hdrGammaBlit.encodeHdrToGamma(enc, onGammaOverlay);
     if (presentToBackbuffer) hdrGammaBlit.encodeBlitToBackbuffer(enc, ctx.getCurrentTexture().createView());
@@ -399,6 +401,8 @@ export async function createWebGpuVirtualMeshRenderer({
   function setShadowFilterMode(name) { curShadowFilter = typeof name === 'number' ? name : (SHADOW_FILTER_MAP[name] ?? 2); }
   function setSunDirection(x, y, z) { const l = Math.hypot(x, y, z) || 1; curSunDir = [x / l, y / l, z / l]; }
   function setFogDensity(d) { curFog = Math.max(0, Math.min(0.05, Number(d) || 0)); }
+  function setImpostorDistance(m) { curImpDist = Math.max(200, Math.min(10000, Number(m) || 3000)); }
+  function setSwThresholdPx(px) { curSwPx = Math.max(4, Math.min(40, Number(px) || 18)); }
   function setPcfRadius(px) { curPcfRad = Math.max(0.5, Math.min(6, Number(px) || 1.15)); }
   function setShCoeffs9(f32) { if (f32 && f32.length >= 36) resolveF32.set(f32.subarray(0, 36), 84); }
   function resetHiZ() { if (!hiZ || disposed || deviceLost) return; const enc = device.createCommandEncoder(); hiZ.clearToFar(enc); device.queue.submit([enc.finish()]); }
@@ -439,7 +443,7 @@ export async function createWebGpuVirtualMeshRenderer({
   }
   return {
     supported: true, renderFrame, presentLastFrameToBackbuffer, applyOriginShift, setErrorThresholdPx, setHiZEnabled, setCsmEnabled, setCsmTimeSlicing,
-    setShadowFilterMode, setSunDirection, setFogDensity, setPcfRadius, setShCoeffs9, resetHiZ, setViewMode,
+    setShadowFilterMode, setSunDirection, setFogDensity, setImpostorDistance, setSwThresholdPx, setPcfRadius, setShCoeffs9, resetHiZ, setViewMode,
     getStreamingStats: () => pagePool.getStats(), getStats, dispose,
     get isDisposed() { return disposed; }, get isDeviceLost() { return deviceLost; },
   };
