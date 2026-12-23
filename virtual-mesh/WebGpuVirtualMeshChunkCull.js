@@ -105,10 +105,10 @@ export function buildHybridMegaContinentChunks({
   const needInsts = Math.ceil(remainTris / avgLod0Tris);
   const procChunkCount = Math.min(65536, Math.max(1, Math.ceil(needInsts / dynDensity)));
   const instsPerRealChunk = Math.ceil(needInsts / procChunkCount);
-  let maxExpR = chunkSize * 0.72;
-  for (let i = 0; i < explicitInstances.length; i += 1) { const r = Math.hypot(Number(explicitInstances[i].x) || 0, (Number(explicitInstances[i].z) || 0) + 24); if (r > maxExpR) maxExpR = r; }
-  const innerSkipR = maxExpR + chunkSize * 0.35;
-  const gridSide = Math.ceil(Math.sqrt(procChunkCount + Math.ceil((Math.PI * innerSkipR * innerSkipR) / (chunkSize * chunkSize)))) + 2;
+  let maxExpHalf = chunkSize;
+  for (let i = 0; i < explicitInstances.length; i += 1) { const m = Math.max(Math.abs(Number(explicitInstances[i].x) || 0), Math.abs(Number(explicitInstances[i].z) || 0)); if (m > maxExpHalf) maxExpHalf = m; }
+  const innerHalf = Math.ceil(maxExpHalf / chunkSize) * chunkSize, innerCells = Math.round((innerHalf * 2) / chunkSize);
+  const gridSide = Math.ceil(Math.sqrt(procChunkCount + innerCells * innerCells)) + 2;
   const halfGrid = gridSide * 0.5, totalChunks = base.chunkCount + procChunkCount;
   const combined = new ArrayBuffer(totalChunks * CHUNK_META_STRIDE_BYTES);
   new Uint8Array(combined).set(base.chunkBytes, 0);
@@ -119,8 +119,8 @@ export function buildHybridMegaContinentChunks({
   for (let gz = 0; gz < gridSide && built < procChunkCount; gz += 1) {
     for (let gx = 0; gx < gridSide && built < procChunkCount; gx += 1) {
       const cx = (gx - halfGrid + 0.5) * chunkSize;
-      const cz = (gz - halfGrid + 0.5) * chunkSize - 60;
-      if (Math.hypot(cx, cz + 24) < innerSkipR) continue; // 严禁与前景显式城重叠！
+      const cz = (gz - halfGrid + 0.5) * chunkSize;
+      if (Math.abs(cx) < innerHalf && Math.abs(cz) < innerHalf) continue; // 方形精确无缝对接内圈！
       const o = (base.chunkCount + built) * 8;
       cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.85;
       cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = packedSizeAndDist; cU32[o + 7] = 1;
@@ -162,6 +162,7 @@ struct VmCullFeedbackBuf {
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
+  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -255,6 +256,7 @@ struct VmCullFeedbackBuf {
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
+  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -342,19 +344,21 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
   if (itile.flags == 1u) {
     if (distToCam - wr > maxDist) { return; }
-    if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { return; }
-    let dynCap = arrayLength(&instances) - explicitCount;
-    if (dynCap == 0u) { return; }
-    let slot = explicitCount + ((wgId.x * 64u + lid.x) % dynCap);
-    instances[slot] = inst;
-    outInstId = slot;
+    // 超远距确定性宏建筑分层（零随机竞态，确保 38B/50B/100B 无雾直看 6.8km 地平线 100% 零闪烁且绝不爆 524k 槽！）
+    if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { return; }
+    if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); return; }
+    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap == 0u) { return; }
+    let dynIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (dynIdx >= dynCap) { return; }
+    outInstId = explicitCount + dynIdx; instances[outInstId] = inst;
   } else if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
+    atomicAdd(&cullFb.instHiZCulled, 1u);
     let oSlot = atomicAdd(&cullFb.occlCount, 1u);
     if (oSlot < u32(uCull.errorAndCounts.w)) {
       occludedCandidates[oSlot] = VmPairItem(outInstId, 0xffffffffu);
       let wgNeed = (oSlot >> 6u) + 1u; if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); } return;
     }
   }
+  atomicAdd(&cullFb.instSurviving, 1u);
   // 极远距（>620m 起淡入、>740m 纯代理）走 2 三角八面体 Impostor，排除超宽扁平地形块 (rootSphere.w>=24m) 防拉远变竖墙！
   if (distToCam > 620.0 && m.rootSphere.w < 24.0) {
     let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
@@ -434,11 +438,7 @@ export function createWebGpuChunkCullSubsystem({
     pIn.setPipeline(chunkInstPipe); pIn.setBindGroup(0, chunkInstBg); pIn.dispatchWorkgroupsIndirect(instTileDispatchGpu, 0); pIn.end();
   }
 
-  function dispose() {
-    if (disposed) return;
-    disposed = true;
-    chunkGpu.destroy(); instTilesGpu.destroy(); instTileDispatchGpu.destroy();
-  }
+  function dispose() { if (disposed) return; disposed = true; chunkGpu.destroy(); instTilesGpu.destroy(); instTileDispatchGpu.destroy(); }
   return { chunkCount: chunkData.chunkCount, instTileDispatchGpu, encodePasses, dispose };
 }
 

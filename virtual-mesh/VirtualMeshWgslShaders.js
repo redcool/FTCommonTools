@@ -35,13 +35,14 @@ struct VmDispatchRead {
   drawVertexCount : u32, drawInstanceCount : u32, drawFirstVertex : u32, drawFirstInstance : u32,
   workgroupsX : u32, workgroupsY : u32, workgroupsZ : u32, count : u32,
 };
-// 合并 80B 头部：Phase1 Indirect(0..15B) + Phase2(16..31B) + SW(32..47B) + Impostor(48..63B) + 面数遥测(64..79B) + 流式反馈(80B..)！
+// 合并 96B 头部：Phase1/Phase2/SW/Impostor 各 16B + 分层剔除与面数遥测 32B + 流式反馈(96B..)！
 struct VmCullFeedbackBuf {
   drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
   occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
   inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
+  dynInstAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>, dagTestedClusters : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -190,6 +191,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let parentErrPx = vmEvalProjErrPx(clu.lodErrors.y * s, max(length(parentCenter - camPos), 0.0001), clu.parentLodSphere.w * s, projScale, nearP);
     if (parentErrPx <= tau) { continue; }
     if (selfErrPx > tau && cluLod > pEntry.activeMinLod) { continue; }
+    atomicAdd(&cullFb.dagTestedClusters, 1u);
 
     let worldCenter = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
     let worldRadius = clu.boundSphere.w * s;
