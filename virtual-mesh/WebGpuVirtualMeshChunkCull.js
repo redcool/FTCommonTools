@@ -352,12 +352,13 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); return; }
     let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 131072u) { return; }
     if (!isFarImp) {
-      if (distToCam <= 460.0) {
+      if (distToCam <= 260.0) {
         let nearIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (nearIdx >= 16384u) { return; }
         outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
       } else {
         let midIdx = atomicAdd(&cullFb.instSurviving, 1u);
-        outInstId = explicitCount + 16384u + (midIdx % 114688u); instances[outInstId] = inst;
+        if (midIdx >= 114688u) { return; }
+        outInstId = explicitCount + 16384u + midIdx; instances[outInstId] = inst;
       }
     } else {
       let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u); if (farSlot >= (dynCap - 131072u)) { return; }

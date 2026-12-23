@@ -163,7 +163,7 @@ export async function createWebGpuVirtualMeshRenderer({
     device, instanceCullPipeline, meshesGpu: meshMetaGpu, instancesGpu: instanceGpu,
     clustersGpu: clusterMetaGpu, verticesGpu: pagePool.vertexPoolGpu, indicesGpu: pagePool.indexPoolGpu,
     pageTableGpu: pagePool.pageTableGpu, dummyHiZView,
-    maxTaskTiles, maxShadowDraws: Math.min(maxVisDraws, 262144),
+    maxTaskTiles, maxShadowDraws: Math.min(maxVisDraws, 524288),
     shadowMapSize: csmShadowMapSize, splits: csmSplits, enableTimeSlicing: csmTimeSlicing,
   });
   const swRaster = createWebGpuVirtualMeshSwRaster({

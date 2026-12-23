@@ -49,7 +49,7 @@ fn vsMain(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) 
   let r = max(2.0, m.rootSphere.w * s);
   let q = QUAD_POS[vid % 6u];
   let baseWp = inst.posAndScale.xyz;
-  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 0.96) + vec3<f32>(0.0, q.y * r * 1.15, 0.0);
+  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 0.72) + vec3<f32>(0.0, q.y * r * 1.05, 0.0);
   var clip = uImp.viewProj * vec4<f32>(wp, 1.0);
   clip.z = clip.z * 0.5 + clip.w * 0.5;
   o.clipPos = clip;

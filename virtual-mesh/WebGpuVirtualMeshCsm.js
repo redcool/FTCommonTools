@@ -196,8 +196,8 @@ export function createWebGpuVirtualMeshCsm({
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      // 阴影专用粗剪影 LOD（软阴影无需细三角，锐利且关闭分帧仍快 2×+）
-      cullCpu[43] = shadowErrorTexels * (1 + c * 1.15);
+      // 阴影专用粗剪影 LOD（软阴影无需细三角，锐利且 38B/100B 漫游绝不溢出 shadowDraws）
+      cullCpu[43] = shadowErrorTexels * (1 + c * 1.55);
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);
