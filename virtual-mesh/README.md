@@ -41,7 +41,9 @@ Post     极远距 Impostor（万向锁安全 camRight + LOD/Hybrid 热力着色
 | `WebGpuTileMaterialResolve.js` | 8×8 Tile Compute 材质分拣延迟 FT_PBR 着色器（含 7 种 X-Ray 透视模式：`lit/meshlet/lod/normals/csm/uv/hybrid`） |
 | `WebGpuVirtualMeshCsm.js` | 3 级联 Texel-Snapped GPU-Driven CSM 阴影管线（支持 C0/C1/C2 分帧 + 快速转向全刷新） |
 | `WebGpuVirtualMeshImpostorPass.js` | 极远距 2-Tri 广告牌合帧通道（万向锁安全 `camRight` + 深度/SW Vis 融合） |
-| `WebGpuHdrGammaBlitPass.js` | Linear HDR 离屏目标 → ACES/Gamma 转换 → Backbuffer Blit 三段管线 |
+| `WebGpuHdrGammaBlitPass.js` | Linear HDR 离屏目标 → RCAS 锐化 + ACES/Gamma 转换 → Backbuffer Blit 三段管线（支持分离内渲/输出分辨率） |
+| `WebGpuFtTsrPass.js` | 纯 WebGPU 原生时域超分 FT-TSR（Halton 16 相亚像素抖动 + Reversed-Z 精确解析重投影 + 5-Tap Catmull-Rom + YCoCg 方差裁剪抗鬼影；支持 `native 100% / quality 67% / balanced 58% / performance 50%`） |
+| `WebGpuFtFrameGenPass.js` | 纯 WebGPU 双向运动矢量 ×2 帧生成插帧 FT-FrameGen（严格运行于 Linear 3D HDR 空间，Gamma/UI 独立后叠绝不重影） |
 | `WebGpuTimestampProfiler.js` | `timestamp-query` 硬件硅片纳秒级计时器（剔除 / 光栅 / 解析分桶耗时） |
 | `WebGpuVirtualMeshRenderer.js` | 主调度器（`<=450L`）：串联全链路、事件驱动 `onGpuFrameDone` 三/四缓冲无空转泵帧、`applyOriginShift`、`device.lost` 保护与零泄漏 `dispose()` |
 | `VirtualMeshDagSelector.js` / `ThreeVirtualMeshAdapter.js` | WebGL2 / CPU 同源 DAG 逐簇切割与 Three.js 适配层（与 WebGPU 共享同一 `.ftvm v2` 烘焙真源） |

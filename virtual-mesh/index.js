@@ -100,6 +100,21 @@ export {
 } from './WebGpuHdrGammaBlitPass.js';
 
 export {
+  FT_TSR_PRESETS,
+  getHaltonJitterPx,
+  applyClipJitterToVp,
+  invertMat4,
+  mulMat4,
+  WGSL_FT_TSR_RECONSTRUCT_COMPUTE,
+  createWebGpuFtTsrPass,
+} from './WebGpuFtTsrPass.js';
+
+export {
+  WGSL_FT_FRAMEGEN_COMPUTE,
+  createWebGpuFtFrameGenPass,
+} from './WebGpuFtFrameGenPass.js';
+
+export {
   CHUNK_META_STRIDE_BYTES,
   buildSpatialChunksFromInstances,
   buildHybridMegaContinentChunks,

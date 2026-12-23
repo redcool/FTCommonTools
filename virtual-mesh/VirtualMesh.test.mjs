@@ -53,6 +53,13 @@ import {
   WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
   buildSpatialChunksFromInstances,
   buildHybridMegaContinentChunks,
+  FT_TSR_PRESETS,
+  getHaltonJitterPx,
+  applyClipJitterToVp,
+  invertMat4,
+  mulMat4,
+  WGSL_FT_TSR_RECONSTRUCT_COMPUTE,
+  WGSL_FT_FRAMEGEN_COMPUTE,
 } from './index.js';
 import { runRustVirtualMeshBaker } from './bake-virtual-mesh.mjs';
 
@@ -556,4 +563,22 @@ test('TC-VM-12: 380 亿面三级 Chunk 分桶 + HDR→Gamma→Blit + HW/SW 软�
   assert.equal(mega38b.mode, 'hybrid_continent');
   assert.ok(mega38b.sourceSceneLod0Tris >= 38_000_000_000, `应达 >=380 亿源面，实际 ${mega38b.sourceSceneLod0Tris}`);
   assert.ok(mega38b.chunkCount > 10000, `380 亿面大陆应含 >10000 空间格子，实际 ${mega38b.chunkCount}`);
+});
+
+test('TC-VM-13: 纯 WebGPU FT-TSR 时域超分与 FT-FrameGen ×2 帧生成数学契约及 WGSL 完备性校验', () => {
+  assert.equal(FT_TSR_PRESETS.native, 1.0);
+  assert.equal(FT_TSR_PRESETS.quality, 0.67);
+  assert.equal(FT_TSR_PRESETS.performance, 0.5);
+  const j0 = getHaltonJitterPx(0), j1 = getHaltonJitterPx(1);
+  assert.ok(Math.abs(j0[0]) <= 0.5 && Math.abs(j0[1]) <= 0.5 && (j0[0] !== j1[0] || j0[1] !== j1[1]));
+  const m = new Float32Array([1.2, 0.1, 0, 0, -0.1, 1.4, 0.2, 0, 0.05, -0.2, 1.1, -0.5, 3, -2, 5, 1]);
+  const inv = invertMat4(m);
+  const id = mulMat4(m, inv);
+  for (let r = 0; r < 4; r += 1) for (let c = 0; c < 4; c += 1) {
+    assert.ok(Math.abs(id[c * 4 + r] - (r === c ? 1 : 0)) < 1e-4, `M*inv(M) 应为单位阵 (${r},${c})=${id[c * 4 + r]}`);
+  }
+  const jVp = applyClipJitterToVp(m, 0.002, -0.003, new Float32Array(16));
+  assert.ok(Math.abs(jVp[12] - (m[12] + 0.002 * m[15])) < 1e-6);
+  assert.ok(WGSL_FT_TSR_RECONSTRUCT_COMPUTE.includes('sampleHistoryCatmullRom') && WGSL_FT_TSR_RECONSTRUCT_COMPUTE.includes('rgbToYCoCg'));
+  assert.ok(WGSL_FT_FRAMEGEN_COMPUTE.includes('outInterpTex') && WGSL_FT_FRAMEGEN_COMPUTE.includes('currToPrev'));
 });

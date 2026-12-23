@@ -22,8 +22,16 @@ fn acesToneMap(x : vec3<f32>) -> vec3<f32> {
 }
 @fragment
 fn fsMain(in : VsOut) -> @location(0) vec4<f32> {
-  let hdr = textureSampleLevel(hdrTex, linSamp, in.uv, 0.0);
-  let gammaRgb = pow(acesToneMap(max(hdr.rgb, vec3<f32>(0.0))), vec3<f32>(1.0 / 2.2));
+  let c = max(textureSampleLevel(hdrTex, linSamp, in.uv, 0.0).rgb, vec3<f32>(0.0));
+  let dim = vec2<f32>(textureDimensions(hdrTex));
+  let px = 1.0 / max(dim, vec2<f32>(1.0));
+  let n = max(textureSampleLevel(hdrTex, linSamp, in.uv + vec2<f32>(0.0, -px.y), 0.0).rgb, vec3<f32>(0.0));
+  let s = max(textureSampleLevel(hdrTex, linSamp, in.uv + vec2<f32>(0.0, px.y), 0.0).rgb, vec3<f32>(0.0));
+  let w = max(textureSampleLevel(hdrTex, linSamp, in.uv + vec2<f32>(-px.x, 0.0), 0.0).rgb, vec3<f32>(0.0));
+  let e = max(textureSampleLevel(hdrTex, linSamp, in.uv + vec2<f32>(px.x, 0.0), 0.0).rgb, vec3<f32>(0.0));
+  let hi = c - (n + s + w + e) * 0.25;
+  let sharp = max(c + hi * 0.22, vec3<f32>(0.0));
+  let gammaRgb = pow(acesToneMap(sharp), vec3<f32>(1.0 / 2.2));
   return vec4<f32>(gammaRgb, 1.0);
 }
 `;
@@ -69,39 +77,49 @@ export function createWebGpuHdrGammaBlitPass(device, backbufferFormat) {
     primitive: { topology: 'triangle-list' },
   });
 
-  let w = 0, h = 0;
+  let rw = 0, rh = 0, ow = 0, oh = 0;
   let hdrTex = null, hdrView = null, gammaTex = null, gammaView = null;
-  let hdrToGammaBg = null, blitBg = null;
+  let hdrToGammaBg = null, blitBg = null, boundSrcHdrView = null;
   let disposed = false;
 
-  function ensureSize(nw, nh) {
-    const tw = Math.max(1, Math.trunc(nw)), th = Math.max(1, Math.trunc(nh));
-    if (tw === w && th === h && hdrTex) return false;
-    hdrTex?.destroy(); gammaTex?.destroy();
-    w = tw; h = th;
-    hdrTex = device.createTexture({
-      size: [w, h], format: hdrFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    });
-    hdrView = hdrTex.createView();
-    gammaTex = device.createTexture({
-      size: [w, h], format: gammaFormat,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    gammaView = gammaTex.createView();
-    hdrToGammaBg = device.createBindGroup({
-      layout: hdrToGammaPipe.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: hdrView }, { binding: 1, resource: linSampler }],
-    });
-    blitBg = device.createBindGroup({
-      layout: blitPipe.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: gammaView }, { binding: 1, resource: linSampler }],
-    });
-    return true;
+  function ensureSize(renderW, renderH, outW = renderW, outH = renderH) {
+    const trw = Math.max(1, Math.trunc(renderW)), trh = Math.max(1, Math.trunc(renderH));
+    const tow = Math.max(1, Math.trunc(outW)), toh = Math.max(1, Math.trunc(outH));
+    let changed = false;
+    if (trw !== rw || trh !== rh || !hdrTex) {
+      hdrTex?.destroy(); rw = trw; rh = trh; changed = true;
+      hdrTex = device.createTexture({
+        size: [rw, rh], format: hdrFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+      });
+      hdrView = hdrTex.createView(); boundSrcHdrView = null;
+    }
+    if (tow !== ow || toh !== oh || !gammaTex) {
+      gammaTex?.destroy(); ow = tow; oh = toh; changed = true;
+      gammaTex = device.createTexture({
+        size: [ow, oh], format: gammaFormat,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      gammaView = gammaTex.createView();
+      blitBg = device.createBindGroup({
+        layout: blitPipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: gammaView }, { binding: 1, resource: linSampler }],
+      });
+    }
+    return changed;
   }
 
-  function encodeHdrToGamma(encoder, onGammaOverlay = null, timestampWrites = undefined) {
+  function encodeHdrToGamma(encoder, onGammaOverlay = null, timestampWrites = undefined, srcHdrView = null) {
     if (disposed || !gammaView) return;
+    const useView = srcHdrView || hdrView;
+    if (!useView) return;
+    if (boundSrcHdrView !== useView) {
+      boundSrcHdrView = useView;
+      hdrToGammaBg = device.createBindGroup({
+        layout: hdrToGammaPipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: useView }, { binding: 1, resource: linSampler }],
+      });
+    }
     const pass = encoder.beginRenderPass({
       ...(timestampWrites ? { timestampWrites } : {}),
       colorAttachments: [{ view: gammaView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -110,8 +128,7 @@ export function createWebGpuHdrGammaBlitPass(device, backbufferFormat) {
     pass.setBindGroup(0, hdrToGammaBg);
     pass.draw(3, 1, 0, 0);
     pass.end();
-    // 预留 Gamma 颜色空间 UI / 部分特效叠加槽位（严格在 Gamma 空间绘制后再 Blit 至 Backbuffer！）
-    if (typeof onGammaOverlay === 'function') onGammaOverlay(encoder, gammaView, w, h);
+    if (typeof onGammaOverlay === 'function') onGammaOverlay(encoder, gammaView, ow, oh);
   }
 
   function encodeBlitToBackbuffer(encoder, backbufferView) {
