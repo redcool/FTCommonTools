@@ -36,12 +36,13 @@ export function computeTexelSnappedCsmMatrices(camPos3, camForward3, sunDir3, sp
 
     const halfExt = Math.max(18, curr * 0.62);
     halfExtents[c] = halfExt;
-    const halfDepth = Math.max(220, halfExt * 2.2);
+    const halfDepth = Math.max(300, halfExt * 2.4);
     const texelWorld = (halfExt * 2) / Math.max(64, shadowMapSize);
+    const zStep = Math.max(2.0, texelWorld * 4.0);
 
     const lx = Math.floor((fx * xAxis[0] + fy * xAxis[1] + fz * xAxis[2]) / texelWorld) * texelWorld;
     const ly = Math.floor((fx * yAxis[0] + fy * yAxis[1] + fz * yAxis[2]) / texelWorld) * texelWorld;
-    const lz = fx * zAxis[0] + fy * zAxis[1] + fz * zAxis[2];
+    const lz = Math.floor((fx * zAxis[0] + fy * zAxis[1] + fz * zAxis[2]) / zStep) * zStep;
     const ex = xAxis[0] * lx + yAxis[0] * ly + zAxis[0] * (lz + halfDepth);
     const ey = xAxis[1] * lx + yAxis[1] * ly + zAxis[1] * (lz + halfDepth);
     const ez = xAxis[2] * lx + yAxis[2] * ly + zAxis[2] * (lz + halfDepth);
@@ -105,7 +106,7 @@ export function createWebGpuVirtualMeshCsm({
     layout: 'auto',
     vertex: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_SHADOW_VERT }), entryPoint: 'main' },
     primitive: { topology: 'triangle-list', cullMode: 'back' },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.8 },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 3, depthBiasSlopeScale: 2.6 },
   });
 
   const shadowTaskTilesGpu = device.createBuffer({ size: safeTiles * 16, usage: GPUBufferUsage.STORAGE });
@@ -195,7 +196,8 @@ export function createWebGpuVirtualMeshCsm({
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      cullCpu[43] = shadowErrorTexels * (1 + c * 0.45);
+      // 远级联 (C1/C2) 采用更稳健的阴影粗剪影误差，彻底防止低太阳角 16° 大视锥溢出 shadowDraws 导致远处阴影闪灭！
+      cullCpu[43] = shadowErrorTexels * (1 + c * 1.15);
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);

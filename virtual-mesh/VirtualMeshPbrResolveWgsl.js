@@ -190,18 +190,17 @@ fn evalSh9Irradiance(n : vec3<f32>) -> vec3<f32> {
 
 // Power 包 4 档统一零变体阴影过滤：1=Hard 1-Tap | 2=Power 左上角 3-Tap(0.2/0.4/0.4 默认) | 3=Power 十字 5-Tap | 4=9-Tap 旋转 Poisson
 fn sampleCsmShadow(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>, fragXy : vec2<f32>, filterMode : u32) -> f32 {
-  let biasScale = select(select(0.08, 0.22, cascade == 1), 0.55, cascade >= 2);
-  let wpBiased = wp + n * biasScale;
+  let slope = clamp(1.0 - max(dot(n, normalize(uRes.sunDirAndIntensity.xyz)), 0.0), 0.0, 1.0);
+  let baseBias = select(select(0.08, 0.28, cascade == 1), 0.72, cascade >= 2);
+  let wpBiased = wp + n * (baseBias * (1.0 + slope * 2.2));
   let clip = lvp * vec4<f32>(wpBiased, 1.0);
   let invW = 1.0 / max(clip.w, 0.0001);
-  let u = clip.x * invW * 0.5 + 0.5;
-  let v = 0.5 - clip.y * invW * 0.5;
-  let z = (clip.z * 0.5 + clip.w * 0.5) * invW;
+  let u = clip.x * invW * 0.5 + 0.5; let v = 0.5 - clip.y * invW * 0.5; let z = (clip.z * 0.5 + clip.w * 0.5) * invW;
   let inBounds = u >= 0.01 && u <= 0.99 && v >= 0.01 && v <= 0.99 && z >= 0.0 && z <= 1.0;
   let uvSafe = clamp(vec2<f32>(u, v), vec2<f32>(0.002), vec2<f32>(0.998));
-  let zSafe = clamp(z - 0.0012, 0.0, 1.0);
-  let texel = 1.0 / max(uRes.cascadeSplits.w, 256.0);
-  let psize = texel * max(0.5, uRes.sunColorAndBias.w);
+  let zBias = select(select(0.0008, 0.0014, cascade == 1), 0.0024, cascade >= 2) * (1.0 + slope * 1.8);
+  let zSafe = clamp(z - zBias, 0.0, 1.0);
+  let texel = 1.0 / max(uRes.cascadeSplits.w, 256.0); let psize = texel * max(0.5, uRes.sunColorAndBias.w);
 
   if (filterMode == 1u) { return select(1.0, textureSampleCompareLevel(csmTex, shadowCmpSampler, uvSafe, cascade, zSafe), inBounds); }
   if (filterMode == 2u) {
