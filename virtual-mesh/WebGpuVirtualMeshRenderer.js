@@ -252,7 +252,7 @@ export async function createWebGpuVirtualMeshRenderer({
   let curSunInt = Number(sunIntensity) || 3.1, curFog = Math.max(0, Number(fogDensity ?? 0.0022)), curPcfRad = Number(pcfRadiusTexels) || 1.15;
   let lastPhase1Visible = 0, lastPhase1Occluded = 0, lastPhase2Recovered = 0, lastTaskTiles = 0, lastSwClusters = 0, lastImpostors = 0;
   let lastInFrustumInsts = 0, lastRenderedHwTris = 0, lastRenderedSwTris = 0, lastVisibleChunks = 0, lastChunkHiZCulled = 0;
-  let lastInstSurviving = 0, lastInstHiZCulled = 0, lastDagTestedClusters = 0;
+  let lastInstSurviving = 0, lastInstHiZCulled = 0, lastDagTestedClusters = 0, lastNearDynInsts = 0;
   let readbackInFlight = false, frameCounter = 0, disposed = false;
   const maxInFlight = Math.max(1, Math.min(4, Math.trunc(Number(maxFramesInFlight) || 2)));
   let inFlightFrames = 0, completedGpuFrames = 0, backpressureSkips = 0, lastGpuLatencyMs = 0;
@@ -293,7 +293,8 @@ export async function createWebGpuVirtualMeshRenderer({
     const enc = device.createCommandEncoder();
     const tsFrame = tsProf.beginFrame(frameCounter);
 
-    // 三级 GPU 空间格子剔除：Pass -1 (Chunk 视锥+Hi-Z) → Pass 0 (仅展开可见 Chunk 实例)
+    // 清零 1MB 近中景程序化实例槽（0.5µs）杜绝旧帧幽灵阴影，再执行三级 GPU 剔除！
+    if (dynSlotCount > 0) enc.clearBuffer(instanceGpu, explicitInstCount * 32, 32768 * 32);
     chunkCull.encodePasses(enc, boundHiZView || dummyHiZView, tsFrame);
     const cPass1 = enc.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('cull') } : undefined);
     cPass1.setPipeline(cullPipeline); cPass1.setBindGroup(0, cullBindGroup); cPass1.dispatchWorkgroupsIndirect(tileDispatchGpu, 0); cPass1.end();
@@ -325,7 +326,8 @@ export async function createWebGpuVirtualMeshRenderer({
 
     let csmMats = null;
     if (csmEnabled) {
-      csmMats = csm.renderCascades(enc, { camPos3, camForward3: camFwdScratch, sunDir3: curSunDir, projScale, nearPlane, instanceCount: explicitInstCount });
+      const csmInstCount = explicitInstCount + (dynSlotCount > 0 ? 32768 : 0);
+      csmMats = csm.renderCascades(enc, { camPos3, camForward3: camFwdScratch, sunDir3: curSunDir, projScale, nearPlane, instanceCount: csmInstCount });
     }
 
     resolveF32.set(vp16, 0);
@@ -369,7 +371,7 @@ export async function createWebGpuVirtualMeshRenderer({
           lastPhase1Visible = u[1]; lastPhase1Occluded = u[7]; lastSwClusters = Math.min(u[11], maxSwDraws); lastImpostors = Math.min(u[13], maxImpostors);
           lastInFrustumInsts = u[16]; lastRenderedHwTris = u[17]; lastRenderedSwTris = u[18];
           lastVisibleChunks = u[19] & 0xffff; lastChunkHiZCulled = u[19] >>> 16;
-          lastInstSurviving = u[21]; lastInstHiZCulled = u[22]; lastDagTestedClusters = u[23];
+          lastNearDynInsts = Math.min(32768, u[20]); lastInstSurviving = u[21]; lastInstHiZCulled = u[22]; lastDagTestedClusters = u[23];
           lastPhase2Recovered = u[25]; lastTaskTiles = u[28];
           readbackGpu.unmap();
         }

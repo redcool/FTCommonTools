@@ -163,7 +163,7 @@ export function createWebGpuVirtualMeshCsm({
   let lastRenderedCascades = 3;
   let csmFrame = 0, disposed = false;
 
-  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 3.2, forceAll = false }) {
+  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 2.2, forceAll = false }) {
     if (disposed || instanceCount <= 0) return cachedMatrices;
     csmFrame += 1;
     const sunChanged = Math.hypot(sunDir3[0] - lastSun[0], sunDir3[1] - lastSun[1], sunDir3[2] - lastSun[2]) > 0.0015;
@@ -196,8 +196,8 @@ export function createWebGpuVirtualMeshCsm({
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      // 阴影专用粗剪影 LOD（软阴影无需细三角，关闭 CSM 分帧时仍提速 2×+ 且零远处阴影溢出闪烁！）
-      cullCpu[43] = shadowErrorTexels * (1 + c * 1.45);
+      // 阴影专用粗剪影 LOD（软阴影无需细三角，锐利且关闭分帧仍快 2×+）
+      cullCpu[43] = shadowErrorTexels * (1 + c * 1.15);
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);

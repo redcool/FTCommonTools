@@ -109,7 +109,8 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let instId = gid.x;
   if (instId >= u32(uCull.errorAndCounts.z)) { return; }
   let inst = instances[instId];
-  let s = max(inst.posAndScale.w, 0.0001);
+  if (inst.posAndScale.w <= 0.0) { return; }
+  let s = inst.posAndScale.w;
   let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), arrayLength(&meshes) - 1u);
   let m = meshes[meshId];
 

@@ -48,7 +48,7 @@ fn vsMain(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) 
   let r = max(2.0, m.rootSphere.w * s);
   let q = QUAD_POS[vid % 6u];
   let baseWp = inst.posAndScale.xyz;
-  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 1.05) + vec3<f32>(0.0, q.y * r * 1.22, 0.0);
+  let wp = baseWp + uImp.camRightAndFade.xyz * (q.x * r * 0.96) + vec3<f32>(0.0, q.y * r * 1.15, 0.0);
   var clip = uImp.viewProj * vec4<f32>(wp, 1.0);
   clip.z = clip.z * 0.5 + clip.w * 0.5;
   o.clipPos = clip;
@@ -69,10 +69,8 @@ fn bayer4x4(p : vec2<i32>) -> f32 {
 @fragment
 fn fsMain(in : ImpVsOut) -> @location(0) vec4<f32> {
   let alb = textureSample(impAlbedoArr, impSampler, in.uv, i32(in.layerIdx));
-  if (alb.a < 0.35) { discard; }
-  // 4×4 Bayer Dither 无缝交叉淡入（杜绝远景 3D 簇与广告牌交界突跳！）
-  let fadeT = clamp((in.viewDist - uImp.camRightAndFade.w) / max(1.0, uImp.sunColorAndDist.w - uImp.camRightAndFade.w), 0.0, 1.0);
-  if (fadeT < 0.99 && fadeT < bayer4x4(vec2<i32>(in.clipPos.xy))) { discard; }
+  // 干净硬轮廓透明裁切（关闭 620..740m 屏门 Bayer Dither 重叠闪烁，780m 单点切换零屏门噪点！）
+  if (alb.a < 0.45) { discard; }
   if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); } // 热力图青色=远距 Impostor
   let nTex = textureSample(impNormalArr, impSampler, in.uv, i32(in.layerIdx)).xyz * 2.0 - vec3<f32>(1.0);
   let n = normalize(nTex);

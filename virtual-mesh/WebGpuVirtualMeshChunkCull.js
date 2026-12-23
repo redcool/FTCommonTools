@@ -317,11 +317,12 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     inst = instances[outInstId];
   } else {
     let hBase = (ck.chunkInfo.x * 2654435761u) ^ (localIdx * 2246822519u);
-    let halfS = f32(max(16u, ck.chunkInfo.z & 0xffffu)) * 0.48;
-    let lx = (ciHash(hBase + 1u) * 2.0 - 1.0) * halfS;
-    let lz = (ciHash(hBase + 2u) * 2.0 - 1.0) * halfS;
-    let ang = ciHash(hBase + 3u) * 6.2831853;
-    let sc = 0.72 + ciHash(hBase + 4u) * 0.75;
+    let ckSz = f32(max(16u, ck.chunkInfo.z & 0xffffu));
+    let subN = max(1u, u32(ceil(sqrt(f32(max(1u, ck.chunkInfo.y))))));
+    let cellS = ckSz / f32(subN);
+    let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.24 + ciHash(hBase + 1u) * 0.52) * cellS;
+    let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.24 + ciHash(hBase + 2u) * 0.52) * cellS;
+    let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.72 + ciHash(hBase + 4u) * 0.68;
     let midRaw = (hBase >> 4u) % meshLen;
     let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
     let matId = mid % 8u;
@@ -342,14 +343,23 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   }
   let distToCam = length(wc - uCull.cameraPosAndProjScale.xyz);
   let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
+  // 零重叠干净切换：<=780m 纯 3D VirtualMesh（含近/中景 CSM 阴影），>780m 纯 2-Tri Impostor（彻底告别 620..740m 屏门 Dither 闪烁！）
+  let isFarImp = (distToCam > 780.0 && m.rootSphere.w < 24.0);
   if (itile.flags == 1u) {
     if (distToCam - wr > maxDist) { return; }
-    // 超远距确定性宏建筑分层（零随机竞态，确保 38B/50B/100B 无雾直看 6.8km 地平线 100% 零闪烁且绝不爆 524k 槽！）
     if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { return; }
     if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); return; }
-    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap == 0u) { return; }
-    let dynIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (dynIdx >= dynCap) { return; }
-    outInstId = explicitCount + dynIdx; instances[outInstId] = inst;
+    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 32768u) { return; }
+    if (!isFarImp) {
+      let nearIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (nearIdx >= 32768u) { return; }
+      outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
+    } else {
+      let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u); if (farSlot >= (dynCap - 32768u)) { return; }
+      outInstId = explicitCount + 32768u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
+      let impBase = u32(uCull.errorAndCounts.w);
+      if ((impBase + farSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + farSlot] = VmPairItem(outInstId, meshId); }
+      return;
+    }
   } else if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
     atomicAdd(&cullFb.instHiZCulled, 1u);
     let oSlot = atomicAdd(&cullFb.occlCount, 1u);
@@ -359,26 +369,18 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     }
   }
   atomicAdd(&cullFb.instSurviving, 1u);
-  // 极远距（>620m 起淡入、>740m 纯代理）走 2 三角八面体 Impostor，排除超宽扁平地形块 (rootSphere.w>=24m) 防拉远变竖墙！
-  if (distToCam > 620.0 && m.rootSphere.w < 24.0) {
+  if (isFarImp) {
     let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
     let impBase = u32(uCull.errorAndCounts.w);
-    if ((impBase + impSlot) < arrayLength(&occludedCandidates)) {
-      occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId);
-    }
-    if (distToCam > 740.0) { return; }
+    if ((impBase + impSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId); }
+    return;
   }
 
-  let cCount = m.clusterRange.y;
-  let tilesNeeded = (cCount + 255u) >> 8u;
-  let maxTiles = min(65535u, u32(uCull.hiZParams.w));
-  let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
+  let cCount = m.clusterRange.y; let tilesNeeded = (cCount + 255u) >> 8u;
+  let maxTiles = min(65535u, u32(uCull.hiZParams.w)); let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
   for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
     let tSlot = baseTile + t;
-    if (tSlot < maxTiles) {
-      let off = t * 256u;
-      taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + off, min(256u, cCount - off), 0u);
-    }
+    if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + off, min(256u, cCount - off), 0u); }
   }
   let clampedEnd = min(baseTile + tilesNeeded, maxTiles);
   if (clampedEnd > 0u) { atomicMax(&tileDispatch.workgroupsX, clampedEnd); }

@@ -184,7 +184,8 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
       let tGnd = -uRes.camPosAndFog.y / rayDir.y;
       let hitP = uRes.camPosAndFog.xyz + rayDir * tGnd;
       let ripple = 0.94 + 0.06 * sin(hitP.x * 0.32 + sin(hitP.z * 0.14) * 1.4);
-      let sandLin = vec3<f32>(0.58, 0.46, 0.33) * ripple * (0.48 + 0.52 * max(sunDir.y, 0.08));
+      let gndSh = evalFtPbrShadow(hitP, vec3<f32>(0.0, 1.0, 0.0), tGnd, fragXy).x;
+      let sandLin = vec3<f32>(0.58, 0.46, 0.33) * ripple * (0.34 + 0.66 * max(sunDir.y, 0.08) * gndSh);
       let fogG = 1.0 - exp(-tGnd * uRes.camPosAndFog.w * 0.85);
       bgCol = mix(sandLin, horizonCol, clamp(fogG, 0.0, 0.95));
     }
