@@ -24,13 +24,9 @@ export function computeMeshBounds(positions) {
   }
   const cx = (mn[0] + mx[0]) * 0.5, cy = (mn[1] + mx[1]) * 0.5, cz = (mn[2] + mx[2]) * 0.5;
   let r2 = 0;
-  for (let i = 0; i < positions.length; i += 3) {
-    const d2 = (positions[i] - cx) ** 2 + (positions[i + 1] - cy) ** 2 + (positions[i + 2] - cz) ** 2;
-    if (d2 > r2) r2 = d2;
-  }
+  for (let i = 0; i < positions.length; i += 3) { const d2 = (positions[i] - cx) ** 2 + (positions[i + 1] - cy) ** 2 + (positions[i + 2] - cz) ** 2; if (d2 > r2) r2 = d2; }
   return { aabbMin: mn, aabbMax: mx, sphere: [cx, cy, cz, Math.max(1e-4, Math.sqrt(r2))] };
 }
-
 export function recomputeVertexNormals(positions, indices) {
   const n = new Float32Array(positions.length);
   for (let t = 0; t < indices.length; t += 3) {
@@ -38,23 +34,14 @@ export function recomputeVertexNormals(positions, indices) {
     const e1x = positions[b] - positions[a], e1y = positions[b + 1] - positions[a + 1], e1z = positions[b + 2] - positions[a + 2];
     const e2x = positions[c] - positions[a], e2y = positions[c + 1] - positions[a + 1], e2z = positions[c + 2] - positions[a + 2];
     const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz;
-    n[b] += nx; n[b + 1] += ny; n[b + 2] += nz;
-    n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
+    n[a] += nx; n[a + 1] += ny; n[a + 2] += nz; n[b] += nx; n[b + 1] += ny; n[b + 2] += nz; n[c] += nx; n[c + 1] += ny; n[c + 2] += nz;
   }
-  for (let i = 0; i < n.length; i += 3) {
-    const l = Math.hypot(n[i], n[i + 1], n[i + 2]);
-    if (l > 1e-8) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l; } else { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; }
-  }
+  for (let i = 0; i < n.length; i += 3) { const l = Math.hypot(n[i], n[i + 1], n[i + 2]); if (l > 1e-8) { n[i] /= l; n[i + 1] /= l; n[i + 2] /= l; } else { n[i] = 0; n[i + 1] = 1; n[i + 2] = 0; } }
   return n;
 }
-
 class MinHeap {
   constructor() { this.a = []; }
-  push(it) {
-    const a = this.a; let i = a.length; a.push(it);
-    while (i > 0) { const p = (i - 1) >> 1; if (a[p].cost <= a[i].cost) break; const t = a[p]; a[p] = a[i]; a[i] = t; i = p; }
-  }
+  push(it) { const a = this.a; let i = a.length; a.push(it); while (i > 0) { const p = (i - 1) >> 1; if (a[p].cost <= a[i].cost) break; const t = a[p]; a[p] = a[i]; a[i] = t; i = p; } }
   pop() {
     const a = this.a; if (!a.length) return null;
     const top = a[0], last = a.pop();
@@ -62,10 +49,8 @@ class MinHeap {
       a[0] = last; let i = 0; const n = a.length;
       while (true) {
         let s = i, l = i * 2 + 1, r = l + 1;
-        if (l < n && a[l].cost < a[s].cost) s = l;
-        if (r < n && a[r].cost < a[s].cost) s = r;
-        if (s === i) break;
-        const t = a[i]; a[i] = a[s]; a[s] = t; i = s;
+        if (l < n && a[l].cost < a[s].cost) s = l; if (r < n && a[r].cost < a[s].cost) s = r;
+        if (s === i) break; const t = a[i]; a[i] = a[s]; a[s] = t; i = s;
       }
     }
     return top;
@@ -169,6 +154,23 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   };
   for (const key of edgeCnt.keys()) pushEdge(Math.floor(key / 65536), key % 65536);
 
+  const wouldFlipOrFold = (u, v, nx, ny, nz) => {
+    for (const list of [vertTris[u], vertTris[v]]) {
+      for (let k = 0; k < list.length; k += 1) {
+        const ti = list[k]; if (!triAlive[ti]) continue;
+        const o = ti * 3, a = find(tris[o]), b = find(tris[o + 1]), d = find(tris[o + 2]);
+        if ((a === u || b === u || d === u) && (a === v || b === v || d === v)) continue;
+        const ax = a === u || a === v ? nx : pos[a * 3], ay = a === u || a === v ? ny : pos[a * 3 + 1], az = a === u || a === v ? nz : pos[a * 3 + 2];
+        const bx = b === u || b === v ? nx : pos[b * 3], by = b === u || b === v ? ny : pos[b * 3 + 1], bz = b === u || b === v ? nz : pos[b * 3 + 2];
+        const dx = d === u || d === v ? nx : pos[d * 3], dy = d === u || d === v ? ny : pos[d * 3 + 1], dz = d === u || d === v ? nz : pos[d * 3 + 2];
+        const e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = dx - ax, e2y = dy - ay, e2z = dz - az;
+        const cnx = e1y * e2z - e1z * e2y, cny = e1z * e2x - e1x * e2z, cnz = e1x * e2y - e1y * e2x, nl = Math.hypot(cnx, cny, cnz);
+        if (nl < 1e-6 || (cnx * faceNormals[o] + cny * faceNormals[o + 1] + cnz * faceNormals[o + 2]) / nl < 0.35) return true;
+      }
+    }
+    return false;
+  };
+
   let aliveTris = tCount, maxErrSq = 0;
   while (aliveTris > targetTris) {
     const c = heap.pop();
@@ -180,6 +182,7 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     const nx = locked[u] ? oldUx : (locked[v] ? oldVx : c.x);
     const ny = locked[u] ? oldUy : (locked[v] ? oldVy : c.y);
     const nz = locked[u] ? oldUz : (locked[v] ? oldVz : c.z);
+    if (wouldFlipOrFold(u, v, nx, ny, nz)) continue;
     pos[u * 3] = nx; pos[u * 3 + 1] = ny; pos[u * 3 + 2] = nz;
     if (uv) {
       if (locked[v] && !locked[u]) { uv[u * 2] = uv[v * 2]; uv[u * 2 + 1] = uv[v * 2 + 1]; }
@@ -224,11 +227,17 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
   }
   if (maxWorldErr <= 1e-6) maxWorldErr = Math.sqrt(maxErrSq / 6);
 
-  const remap = new Map(), outPos = [], outUv = uv ? [] : null, outIdx = [];
+  const remap = new Map(), seenTri = new Set(), outPos = [], outUv = uv ? [] : null, outIdx = [];
   for (let t = 0; t < tCount; t += 1) {
     if (!triAlive[t]) continue;
     const a = find(tris[t * 3]), b = find(tris[t * 3 + 1]), d = find(tris[t * 3 + 2]);
     if (a === b || b === d || d === a) continue;
+    const tKey = a < b ? (b < d ? `${a}_${b}_${d}` : (a < d ? `${a}_${d}_${b}` : `${d}_${a}_${b}`)) : (a < d ? `${b}_${a}_${d}` : (b < d ? `${b}_${d}_${a}` : `${d}_${b}_${a}`));
+    if (seenTri.has(tKey)) continue;
+    const e1x = pos[b * 3] - pos[a * 3], e1y = pos[b * 3 + 1] - pos[a * 3 + 1], e1z = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const e2x = pos[d * 3] - pos[a * 3], e2y = pos[d * 3 + 1] - pos[a * 3 + 1], e2z = pos[d * 3 + 2] - pos[a * 3 + 2];
+    if (Math.hypot(e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x) < 1e-6) continue;
+    seenTri.add(tKey);
     for (const vi of [a, b, d]) {
       let ni = remap.get(vi);
       if (ni === undefined) { ni = outPos.length / 3; remap.set(vi, ni); outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]); if (outUv) outUv.push(uv[vi * 2], uv[vi * 2 + 1]); }

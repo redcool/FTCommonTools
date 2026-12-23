@@ -35,28 +35,13 @@ struct VmDispatchRead {
   drawVertexCount : u32, drawInstanceCount : u32, drawFirstVertex : u32, drawFirstInstance : u32,
   workgroupsX : u32, workgroupsY : u32, workgroupsZ : u32, count : u32,
 };
-// 合并 64B 头部：Phase1 Indirect(0..15B) + Phase2 OccludedDispatch(16..31B) + SW Raster Dispatch(32..47B) + Far Impostor Indirect(48..63B) + 流式缺页反馈(64B..)！
+// 合并 80B 头部：Phase1 Indirect(0..15B) + Phase2(16..31B) + SW(32..47B) + Impostor(48..63B) + 面数遥测(64..79B) + 流式反馈(80B..)！
 struct VmCullFeedbackBuf {
-  drawVertexCount : u32,
-  drawInstanceCount : atomic<u32>,
-  drawFirstVertex : u32,
-  drawFirstInstance : u32,
-  occlWgX : atomic<u32>,
-  occlWgY : u32,
-  occlWgZ : u32,
-  occlCount : atomic<u32>,
-  swWgX : atomic<u32>,
-  swWgY : u32,
-  swWgZ : u32,
-  swCount : atomic<u32>,
-  impVertexCount : u32,
-  impInstanceCount : atomic<u32>,
-  impFirstVertex : u32,
-  impFirstInstance : u32,
-  inFrustumInsts : atomic<u32>,
-  renderedHwTris : atomic<u32>,
-  renderedSwTris : atomic<u32>,
-  visibleChunks : atomic<u32>,
+  drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
+  occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
+  swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
+  impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
+  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 

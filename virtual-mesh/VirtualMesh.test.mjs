@@ -505,6 +505,17 @@ test('TC-VM-11: 剪影棱角保守 Hausdorff 误差防远中景 LOD 突变 + 齐
   }
   const simp = simplifyGroupBoundaryLocked(new Float32Array(pos), new Uint32Array(idx), 16, true);
   assert.ok(simp.geometricError >= 0.35, `锐角建筑大幅简化必须反映真实剪影位移误差（>=0.35m），实际 ${simp.geometricError}`);
+  // 严验翻面/折面阻断护栏：任何简化后网格严禁存在重复共面三角 (Z-fighting) 与零面积退化细条 (破面)！
+  const seenTri = new Set();
+  for (let t = 0; t < simp.indices.length; t += 3) {
+    const a = simp.indices[t], b = simp.indices[t + 1], d = simp.indices[t + 2];
+    const k = [a, b, d].sort((x, y) => x - y).join('_');
+    assert.equal(seenTri.has(k), false, 'QEM 简化后严禁产生重复共面重叠三角');
+    seenTri.add(k);
+    const e1x = simp.positions[b * 3] - simp.positions[a * 3], e1y = simp.positions[b * 3 + 1] - simp.positions[a * 3 + 1], e1z = simp.positions[b * 3 + 2] - simp.positions[a * 3 + 2];
+    const e2x = simp.positions[d * 3] - simp.positions[a * 3], e2y = simp.positions[d * 3 + 1] - simp.positions[a * 3 + 1], e2z = simp.positions[d * 3 + 2] - simp.positions[a * 3 + 2];
+    assert.ok(Math.hypot(e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x) >= 1e-6, 'QEM 简化后严禁产生零面积退化破面');
+  }
   assert.ok(WGSL_VIRTUAL_MESH_RESOLVE_FRAG.includes('validTri'), 'VisBuffer Resolve 必须含保留符号的除零保护防止微三角 NaN');
 });
 
