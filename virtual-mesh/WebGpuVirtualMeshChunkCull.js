@@ -98,10 +98,12 @@ export function buildHybridMegaContinentChunks({
   avgClusters = Math.max(16, Math.round(avgClusters / mrLen));
 
   const remainTris = Math.max(0, targetSourceTris - base.sourceSceneLod0Tris);
-  if (remainTris <= 0) return base;
+  if (remainTris <= 0) return { ...base, avgLod0Tris };
 
+  const dynDensity = targetSourceTris >= 80e9 ? 768 : (targetSourceTris >= 45e9 ? 512 : (targetSourceTris >= 20e9 ? 384 : (targetSourceTris >= 5e9 ? 256 : Math.max(128, instancesPerChunk))));
+  const maxViewDist = targetSourceTris >= 80e9 ? 6800 : (targetSourceTris >= 45e9 ? 5200 : (targetSourceTris >= 20e9 ? 4200 : (targetSourceTris >= 5e9 ? 2800 : 1950)));
   const needInsts = Math.ceil(remainTris / avgLod0Tris);
-  const procChunkCount = Math.min(16384, Math.max(1, Math.ceil(needInsts / instancesPerChunk)));
+  const procChunkCount = Math.min(65536, Math.max(1, Math.ceil(needInsts / dynDensity)));
   const instsPerRealChunk = Math.ceil(needInsts / procChunkCount);
   let maxExpR = chunkSize * 0.72;
   for (let i = 0; i < explicitInstances.length; i += 1) { const r = Math.hypot(Number(explicitInstances[i].x) || 0, (Number(explicitInstances[i].z) || 0) + 24); if (r > maxExpR) maxExpR = r; }
@@ -112,6 +114,7 @@ export function buildHybridMegaContinentChunks({
   new Uint8Array(combined).set(base.chunkBytes, 0);
   const cF32 = new Float32Array(combined), cU32 = new Uint32Array(combined);
 
+  const packedSizeAndDist = (Math.trunc(chunkSize) & 0xffff) | ((Math.trunc(maxViewDist) & 0xffff) << 16);
   let built = 0;
   for (let gz = 0; gz < gridSide && built < procChunkCount; gz += 1) {
     for (let gx = 0; gx < gridSide && built < procChunkCount; gx += 1) {
@@ -120,7 +123,7 @@ export function buildHybridMegaContinentChunks({
       if (Math.hypot(cx, cz + 24) < innerSkipR) continue; // 严禁与前景显式城重叠！
       const o = (base.chunkCount + built) * 8;
       cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.85;
-      cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = Math.trunc(chunkSize); cU32[o + 7] = 1;
+      cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = packedSizeAndDist; cU32[o + 7] = 1;
       built += 1;
     }
   }
@@ -128,15 +131,12 @@ export function buildHybridMegaContinentChunks({
   const procInstsTotal = built * instsPerRealChunk;
 
   return {
-    mode: 'hybrid_continent',
-    chunkCount: actualTotalChunks,
+    mode: 'hybrid_continent', chunkCount: actualTotalChunks, avgLod0Tris, maxViewDist,
     chunkBytes: new Uint8Array(combined, 0, actualTotalChunks * CHUNK_META_STRIDE_BYTES),
-    explicitInstanceCount: base.instanceCount,
-    instanceCount: base.instanceCount + procInstsTotal,
-    instanceBytes: base.instanceBytes,
-    totalPairs: base.totalPairs + procInstsTotal * avgClusters,
+    explicitInstanceCount: base.instanceCount, instanceCount: base.instanceCount + procInstsTotal,
+    instanceBytes: base.instanceBytes, totalPairs: base.totalPairs + procInstsTotal * avgClusters,
     sourceSceneLod0Tris: base.sourceSceneLod0Tris + Math.round(procInstsTotal * avgLod0Tris),
-    proceduralSpec: { procChunkCount: built, instsPerChunk: instsPerRealChunk, chunkSize },
+    proceduralSpec: { procChunkCount: built, instsPerChunk: instsPerRealChunk, chunkSize, maxViewDist },
   };
 }
 
@@ -153,23 +153,24 @@ struct VmCullUniforms {
   frustumPlanes : array<vec4<f32>, 6>,
   hiZParams : vec4<f32>,               // x=hiZBaseW, y=hiZBaseH, z=hiZMaxMip, w=maxInstTiles
 };
-struct VmChunkMeta {
-  boundSphere : vec4<f32>,             // xyz=center, w=radius
-  chunkInfo : vec4<u32>,               // x=instStart/gridKey, y=instCount, z=chunkSize, w=flags(0=显式,1=程序化)
-};
-struct VmInstTile {
-  chunkId : u32,
-  localStart : u32,
-  localCount : u32,
-  flags : u32,
-};
+struct VmChunkMeta { boundSphere : vec4<f32>, chunkInfo : vec4<u32>, };
+struct VmInstTile { chunkId : u32, localStart : u32, localCount : u32, flags : u32, };
 struct VmDispatchCounter { workgroupsX : atomic<u32>, workgroupsY : u32, workgroupsZ : u32, count : atomic<u32>, };
+struct VmCullFeedbackBuf {
+  drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
+  occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
+  swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
+  impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
+  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
+  streamingFeedback : array<atomic<u32>>,
+};
 
 @group(0) @binding(0) var<uniform> uCull : VmCullUniforms;
 @group(0) @binding(1) var<storage, read> chunks : array<VmChunkMeta>;
 @group(0) @binding(2) var<storage, read_write> instTiles : array<VmInstTile>;
 @group(0) @binding(3) var<storage, read_write> instTileDispatch : VmDispatchCounter;
 @group(0) @binding(4) var prevHiZTex : texture_2d<f32>;
+@group(0) @binding(5) var<storage, read_write> cullFb : VmCullFeedbackBuf;
 
 fn ckTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
@@ -200,19 +201,19 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let ck = chunks[cid];
   let wc = ck.boundSphere.xyz;
   let wr = ck.boundSphere.w;
-  // 1. 远视距硬裁剪（超过 1,950m 地平线雾幕外直接剔除，单屏渲染规模严格有界！）
   let camPos = uCull.cameraPosAndProjScale.xyz;
-  if (ck.chunkInfo.w == 1u && length(wc - camPos) - wr > 1950.0) { return; }
-  // 2. 6 平面视锥裁剪
+  let maxDist = f32(max(1950u, ck.chunkInfo.z >> 16u));
+  if (ck.chunkInfo.w == 1u && length(wc - camPos) - wr > maxDist) { return; }
   for (var p : u32 = 0u; p < 6u; p = p + 1u) {
     let pl = uCull.frustumPlanes[p];
     if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
   }
-  // 3. 整块 Chunk Prev-Hi-Z 遮挡剔除（仅对纯远方程序化块生效，确保近景手摆建筑零误剔）
   if (ck.chunkInfo.w == 1u && length(wc - camPos) > wr * 2.2) {
-    if (ckTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { return; }
+    if (ckTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.visibleChunks, 0x10000u); return; }
   }
   let cnt = ck.chunkInfo.y;
+  atomicAdd(&cullFb.inFrustumInsts, cnt);
+  atomicAdd(&cullFb.visibleChunks, 1u);
   let tiles = (cnt + 63u) >> 6u;
   let maxT = min(65535u, arrayLength(&instTiles));
   let base = atomicAdd(&instTileDispatch.count, tiles);
@@ -253,6 +254,7 @@ struct VmCullFeedbackBuf {
   occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
   swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
   impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
+  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -312,9 +314,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     if (outInstId >= arrayLength(&instances)) { return; }
     inst = instances[outInstId];
   } else {
-    // 380 亿面程序化大陆格子：寄存器内实时生成确定性废土建筑，零 CPU 内存占用！
     let hBase = (ck.chunkInfo.x * 2654435761u) ^ (localIdx * 2246822519u);
-    let halfS = f32(max(16u, ck.chunkInfo.z)) * 0.48;
+    let halfS = f32(max(16u, ck.chunkInfo.z & 0xffffu)) * 0.48;
     let lx = (ciHash(hBase + 1u) * 2.0 - 1.0) * halfS;
     let lz = (ciHash(hBase + 2u) * 2.0 - 1.0) * halfS;
     let ang = ciHash(hBase + 3u) * 6.2831853;
@@ -337,10 +338,10 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let pl = uCull.frustumPlanes[p];
     if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
   }
-  // 程序化大陆超远雾外裁剪 + 动态槽位写入 + >520m 极远距自动路由至 2-Tri Impostor 广告牌桶（复用 occludedCandidates 后半区存 impIds，严格保持 8 Storage！）
   let distToCam = length(wc - uCull.cameraPosAndProjScale.xyz);
+  let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
   if (itile.flags == 1u) {
-    if (distToCam - wr > 1850.0) { return; }
+    if (distToCam - wr > maxDist) { return; }
     if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { return; }
     let dynCap = arrayLength(&instances) - explicitCount;
     if (dynCap == 0u) { return; }
@@ -351,16 +352,14 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let oSlot = atomicAdd(&cullFb.occlCount, 1u);
     if (oSlot < u32(uCull.errorAndCounts.w)) {
       occludedCandidates[oSlot] = VmPairItem(outInstId, 0xffffffffu);
-      let wgNeed = (oSlot >> 6u) + 1u;
-      if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); }
-      return;
+      let wgNeed = (oSlot >> 6u) + 1u; if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); } return;
     }
   }
   // 极远距（>620m 起淡入、>740m 纯代理）走 2 三角八面体 Impostor，排除超宽扁平地形块 (rootSphere.w>=24m) 防拉远变竖墙！
   if (distToCam > 620.0 && m.rootSphere.w < 24.0) {
     let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
     let impBase = u32(uCull.errorAndCounts.w);
-    if (impSlot < 65536u && (impBase + impSlot) < arrayLength(&occludedCandidates)) {
+    if ((impBase + impSlot) < arrayLength(&occludedCandidates)) {
       occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId);
     }
     if (distToCam > 740.0) { return; }
@@ -385,7 +384,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
 /** 封装 Pass -1（Chunk 剔除）+ Pass 0（仅展开可见 Chunk 实例）的完整 WebGPU 子管线，支撑 380 亿源面三级 GPU 调度！ */
 export function createWebGpuChunkCullSubsystem({
   device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, occludedCandGpu, cullFeedbackGpu,
-  maxInstTiles = 32768,
+  maxInstTiles = 65535,
 }) {
   const chunkPipe = device.createComputePipeline({
     layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE }), entryPoint: 'main' },
@@ -410,7 +409,7 @@ export function createWebGpuChunkCullSubsystem({
       entries: [
         { binding: 0, resource: { buffer: cullUniformGpu } }, { binding: 1, resource: { buffer: chunkGpu } },
         { binding: 2, resource: { buffer: instTilesGpu } }, { binding: 3, resource: { buffer: instTileDispatchGpu } },
-        { binding: 4, resource: hiZView },
+        { binding: 4, resource: hiZView }, { binding: 5, resource: { buffer: cullFeedbackGpu } },
       ],
     });
     chunkInstBg = device.createBindGroup({

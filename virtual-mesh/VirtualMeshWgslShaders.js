@@ -53,6 +53,10 @@ struct VmCullFeedbackBuf {
   impInstanceCount : atomic<u32>,
   impFirstVertex : u32,
   impFirstInstance : u32,
+  inFrustumInsts : atomic<u32>,
+  renderedHwTris : atomic<u32>,
+  renderedSwTris : atomic<u32>,
+  visibleChunks : atomic<u32>,
   streamingFeedback : array<atomic<u32>>,
 };
 
@@ -235,16 +239,21 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
       }
     }
     // Wave B 混合光栅自动分流：仅真正亚像素微簇 (<= 12px) 送入 Compute 软光栅，中大簇 100% 走硬件光栅（零丢面、满速、溢出自动回退硬件！）
+    let triCnt = clu.geomRange.y / 3u;
     if (clusterScreenPx <= 12.0) {
       let swSlot = atomicAdd(&cullFb.swCount, 1u);
       if (swSlot < 65535u && (maxDraws * 2u + swSlot) < arrayLength(&visibleDraws)) {
         visibleDraws[maxDraws * 2u + swSlot] = pair;
         atomicMax(&cullFb.swWgX, swSlot + 1u);
+        atomicAdd(&cullFb.renderedSwTris, triCnt);
         continue;
       }
     }
     let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
-    if (slot < maxDraws) { visibleDraws[slot] = pair; }
+    if (slot < maxDraws) {
+      visibleDraws[slot] = pair;
+      atomicAdd(&cullFb.renderedHwTris, triCnt);
+    }
   }
 }
 `;

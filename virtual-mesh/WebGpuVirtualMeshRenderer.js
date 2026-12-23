@@ -109,23 +109,24 @@ export async function createWebGpuVirtualMeshRenderer({
     ? buildHybridMegaContinentChunks({ explicitInstances: instances, meshRanges: pagedMeta.meshRanges, targetSourceTris: Number(targetSourceTris), chunkSize: Math.max(128, chunkSize), defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length })
     : buildSpatialChunksFromInstances(instances, pagedMeta.meshRanges, { chunkSize, defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length });
   const explicitInstCount = chunkData.explicitInstanceCount ?? chunkData.instanceCount;
-  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 65536 : 0;
+  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 196608 : 0;
   const totalInstSlots = Math.max(1, explicitInstCount + dynSlotCount);
   const instData = new ArrayBuffer(totalInstSlots * 32);
   new Uint8Array(instData).set(chunkData.instanceBytes, 0);
   const instF32 = new Float32Array(instData);
   const totalPairs = chunkData.totalPairs, sourceSceneLod0Tris = chunkData.sourceSceneLod0Tris;
+  const avgInstLod0Tris = chunkData.avgLod0Tris || (sourceSceneLod0Tris / Math.max(1, chunkData.instanceCount));
 
   const maxTaskTiles = 65535;
   const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
-  const maxSwDraws = 65535, maxImpostors = 65536;
+  const maxSwDraws = 65535, maxImpostors = 131072;
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
   const taskTilesGpu = device.createBuffer({ size: maxTaskTiles * 16, usage: GPUBufferUsage.STORAGE });
   const tileDispatchGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const visibleDrawsGpu = device.createBuffer({ size: (maxVisDraws * 2 + maxSwDraws) * 8, usage: GPUBufferUsage.STORAGE });
   const occludedCandGpu = device.createBuffer({ size: (maxVisDraws + maxImpostors) * 8, usage: GPUBufferUsage.STORAGE });
   const indirectArgsBGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-  const readbackGpu = device.createBuffer({ size: 96, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const readbackGpu = device.createBuffer({ size: 112, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const cullUniformGpu = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformAGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformBGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -238,7 +239,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const camUniformBBuf = new ArrayBuffer(80), camUniformBF32 = new Float32Array(camUniformBBuf), camUniformBU32 = new Uint32Array(camUniformBBuf);
   camUniformAU32[16] = 0; camUniformBU32[16] = maxVisDraws;
   const resetIndirectCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0]);
-  const resetCullFbHeadCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 6, 0, 0, 0]);
+  const resetCullFbHeadCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
   const resetDispCpu = new Uint32Array([0, 1, 1, 0]);
   const resolveBuf = new ArrayBuffer(480);
   const resolveF32 = new Float32Array(resolveBuf), resolveU32 = new Uint32Array(resolveBuf);
@@ -250,6 +251,7 @@ export async function createWebGpuVirtualMeshRenderer({
   let curSunDir = [sunDirection[0], sunDirection[1], sunDirection[2]];
   let curSunInt = Number(sunIntensity) || 3.1, curFog = Number(fogDensity) || 0.0022, curPcfRad = Number(pcfRadiusTexels) || 1.15;
   let lastPhase1Visible = 0, lastPhase1Occluded = 0, lastPhase2Recovered = 0, lastTaskTiles = 0, lastSwClusters = 0, lastImpostors = 0;
+  let lastInFrustumInsts = 0, lastRenderedHwTris = 0, lastRenderedSwTris = 0, lastVisibleChunks = 0;
   let readbackInFlight = false, frameCounter = 0, disposed = false;
   const maxInFlight = Math.max(1, Math.min(4, Math.trunc(Number(maxFramesInFlight) || 2)));
   let inFlightFrames = 0, completedGpuFrames = 0, backpressureSkips = 0, lastGpuLatencyMs = 0;
@@ -314,7 +316,6 @@ export async function createWebGpuVirtualMeshRenderer({
         });
         vPass2.setPipeline(visPipeline); vPass2.setBindGroup(0, visBindGroupB);
         vPass2.drawIndirect(indirectArgsBGpu, 0); vPass2.end();
-        hiZ.buildFromDepth(enc, depthView, rtW, rtH);
       }
     }
 
@@ -338,9 +339,9 @@ export async function createWebGpuVirtualMeshRenderer({
     const didFeedbackCopy = pagePool.recordFeedbackCopy(enc, frameCounter);
     const doReadback = !readbackInFlight && (frameCounter % 20 === 2);
     if (doReadback) {
-      enc.copyBufferToBuffer(pagePool.cullFeedbackGpu, 0, readbackGpu, 0, 64);
-      enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, 64, 16);
-      enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, 80, 16);
+      enc.copyBufferToBuffer(pagePool.cullFeedbackGpu, 0, readbackGpu, 0, 80);
+      enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, 80, 16);
+      enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, 96, 16);
     }
     // Wave C：8×8 Tile Compute 材质分拣延迟着色（合流 HW+SW VisBuffer → Linear HDR）+ 极远距 Impostor → Gamma/UI → Backbuffer Blit！
     tileResolve.encode(enc, rtW, rtH, { hwVisView: visView, swVisBuf: swRaster.getSwVisBuffer(), hdrStorageView: hdrGammaBlit.getHdrView() }, tsFrame);
@@ -364,8 +365,9 @@ export async function createWebGpuVirtualMeshRenderer({
       readbackGpu.mapAsync(GPUMapMode.READ).then(() => {
         if (!disposed) {
           const u = new Uint32Array(readbackGpu.getMappedRange());
-          lastPhase1Visible = u[1]; lastPhase1Occluded = u[7]; lastSwClusters = Math.min(u[11], maxSwDraws); lastImpostors = Math.min(u[13], maxImpostors);
-          lastPhase2Recovered = u[17]; lastTaskTiles = u[20];
+          lastPhase1Visible = u[1]; lastPhase1Occluded = u[7] + ((u[19] >>> 16) * 256); lastSwClusters = Math.min(u[11], maxSwDraws); lastImpostors = Math.min(u[13], maxImpostors);
+          lastInFrustumInsts = u[16]; lastRenderedHwTris = u[17]; lastRenderedSwTris = u[18]; lastVisibleChunks = u[19] & 0xffff;
+          lastPhase2Recovered = u[21]; lastTaskTiles = u[24];
           readbackGpu.unmap();
         }
         readbackInFlight = false;
@@ -405,28 +407,21 @@ export async function createWebGpuVirtualMeshRenderer({
     const shadowDc = csmEnabled ? csm.lastRenderedCascades : 0;
     const mainDc = (hiZEnabled && hiZ) ? 3 : 2;
     return {
-      backend: 'webgpu_3level_chunk_hw_sw_tile_impostor_hdr_gamma',
-      visBufferBytesPerPixel: 4,
+      backend: 'webgpu_3level_chunk_hw_sw_tile_impostor_hdr_gamma', visBufferBytesPerPixel: 4,
       pbrTextureArray: { size: pbrTexArrays.size, layers: pbrTexArrays.layerCount, mipLevels: pbrTexArrays.mipLevels },
-      uniqueAssetCount: pagedMeta.meshRanges.length,
-      chunkCount: chunkData.chunkCount,
-      chunkMode: chunkData.mode,
-      instanceCount: chunkData.instanceCount,
-      totalWorkPairs: totalPairs,
-      emittedTaskTiles: lastTaskTiles,
-      gpuVisibleClusters: totalRendered,
-      hwVisibleClusters: lastPhase1Visible + lastPhase2Recovered,
-      swRasterClusters: lastSwClusters,
-      impostorCount: lastImpostors,
-      phase1VisibleClusters: lastPhase1Visible,
-      phase1OccludedClusters: lastPhase1Occluded,
-      phase2RecoveredClusters: lastPhase2Recovered,
-      hiZEnabled, hiZSupported: Boolean(hiZ),
-      csmEnabled, csmTimeSlicing: csm.isTimeSlicingEnabled, shadowFilterMode: curShadowFilter,
-      shadowDrawCalls: shadowDc, drawCalls: mainDc + shadowDc,
-      sourceSceneLod0Tris, errorThresholdPx: curErrorPx,
-      inFlightFrames, maxFramesInFlight: maxInFlight, completedGpuFrames,
-      gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,
+      uniqueAssetCount: pagedMeta.meshRanges.length, chunkCount: chunkData.chunkCount, chunkMode: chunkData.mode,
+      instanceCount: chunkData.instanceCount, totalWorkPairs: totalPairs, emittedTaskTiles: lastTaskTiles,
+      gpuVisibleClusters: totalRendered, hwVisibleClusters: lastPhase1Visible + lastPhase2Recovered,
+      swRasterClusters: lastSwClusters, impostorCount: lastImpostors,
+      phase1VisibleClusters: lastPhase1Visible, phase1OccludedClusters: lastPhase1Occluded, phase2RecoveredClusters: lastPhase2Recovered,
+      visibleChunks: lastVisibleChunks, frustumInstances: lastInFrustumInsts,
+      frustumSourceTris: Math.round(lastInFrustumInsts * avgInstLod0Tris),
+      renderedHwTris: lastRenderedHwTris, renderedSwTris: lastRenderedSwTris,
+      renderedImpostorTris: lastImpostors * 2, renderedTotalTris: lastRenderedHwTris + lastRenderedSwTris + lastImpostors * 2,
+      hiZEnabled, hiZSupported: Boolean(hiZ), csmEnabled, csmTimeSlicing: csm.isTimeSlicingEnabled,
+      shadowFilterMode: curShadowFilter, shadowDrawCalls: shadowDc, drawCalls: mainDc + shadowDc,
+      sourceSceneLod0Tris, errorThresholdPx: curErrorPx, inFlightFrames, maxFramesInFlight: maxInFlight,
+      completedGpuFrames, gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,
       gpuTiming: tsProf.getStats(), streaming: pagePool.getStats(), deviceLost,
     };
   }

@@ -112,7 +112,7 @@ export function createWebGpuVirtualMeshCsm({
   const shadowTaskTilesGpu = device.createBuffer({ size: safeTiles * 16, usage: GPUBufferUsage.STORAGE });
   const shadowDrawsGpu = device.createBuffer({ size: safeDraws * 8, usage: GPUBufferUsage.STORAGE });
   const dummyOcclCandGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
-  const dummyCullFbGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.STORAGE });
+  const dummyCullFbGpu = device.createBuffer({ size: 96, usage: GPUBufferUsage.STORAGE });
 
   const instUniforms = [], cullUniforms = [], camUniforms = [], tileDispatches = [], shadowIndirects = [];
   const instBindGroups = [], cullBindGroups = [], renderBindGroups = [];
@@ -163,7 +163,7 @@ export function createWebGpuVirtualMeshCsm({
   let lastRenderedCascades = 3;
   let csmFrame = 0, disposed = false;
 
-  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 1.6, forceAll = false }) {
+  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 3.2, forceAll = false }) {
     if (disposed || instanceCount <= 0) return cachedMatrices;
     csmFrame += 1;
     const sunChanged = Math.hypot(sunDir3[0] - lastSun[0], sunDir3[1] - lastSun[1], sunDir3[2] - lastSun[2]) > 0.0015;
@@ -196,8 +196,8 @@ export function createWebGpuVirtualMeshCsm({
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      // 远级联 (C1/C2) 采用更稳健的阴影粗剪影误差，彻底防止低太阳角 16° 大视锥溢出 shadowDraws 导致远处阴影闪灭！
-      cullCpu[43] = shadowErrorTexels * (1 + c * 1.15);
+      // 阴影专用粗剪影 LOD（软阴影无需细三角，关闭 CSM 分帧时仍提速 2×+ 且零远处阴影溢出闪烁！）
+      cullCpu[43] = shadowErrorTexels * (1 + c * 1.45);
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);
