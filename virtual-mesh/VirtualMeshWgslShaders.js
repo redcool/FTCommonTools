@@ -261,7 +261,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     let nearP = max(uCull.errorAndCounts.y, 0.05);
     let pCnt = arrayLength(&pageTable);
     let cStart = m.clusterRange.x;
-    let cCount = min(m.clusterRange.y, 256u);
+    let cCount = m.clusterRange.y;
     for (var i : u32 = 0u; i < cCount; i = i + 1u) {
       let cid = cStart + i;
       let clu = clusters[cid];

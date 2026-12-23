@@ -28,6 +28,7 @@ import {
   createThreeVirtualMeshRenderer,
   packFtvmAssetsToGpuMegabuffer,
   buildPagedAssetMetadata,
+  loadVirtualMeshSceneFromManifest,
   DEFAULT_FT_PBR_MATERIALS,
   computeTexelSnappedCsmMatrices,
   WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE,
@@ -345,6 +346,69 @@ test('TC-VM-08: buildPagedAssetMetadata 零解码细页预计算每页偏移与 
     assert.equal(incScene.bakedChunks, 1);
     assert.equal(incScene.skippedChunks, 2);
     assert.deepEqual(incScene.bakedKeys, ['chunk_1_0']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TC-VM-09: loadVirtualMeshSceneFromManifest 真实 HTTP Range 206 仅拉 Header+根页（严禁首帧下全包）并与 PagePool 无缝衔接', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-vm-http206-'));
+  try {
+    const highSphere = makeSphereLodMesh(28, 18, 3.0);
+    const meshJson = path.join(tmpDir, 'high.json');
+    fs.writeFileSync(meshJson, JSON.stringify({ positions: Array.from(highSphere.positions), indices: Array.from(highSphere.indices) }));
+    const cliPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'ft-vm-bake.mjs');
+    const sceneManifestPath = path.join(tmpDir, 'scene.json');
+    const outChunksDir = path.join(tmpDir, 'chunks');
+    fs.writeFileSync(sceneManifestPath, JSON.stringify({
+      chunkSize: 64,
+      pageBudgetBytes: 8192,
+      objects: [
+        { id: 'c0', mesh: 'high.json', position: [12, 0, 12], scale: 1.0 },
+        { id: 'c1', mesh: 'high.json', position: [80, 0, 12], scale: 1.1 },
+      ],
+    }));
+    const baked = JSON.parse(execFileSync(process.execPath, [cliPath, '--mode', 'scene', '--manifest', sceneManifestPath, '--out-dir', outChunksDir], { encoding: 'utf8' }));
+    assert.equal(baked.ok, true);
+    assert.equal(baked.totalChunks, 2);
+
+    // 模拟严格支持 HTTP 206 Range: bytes 的远端服务器
+    const mockFetch = async (url, init = {}) => {
+      const fileName = path.basename(url);
+      const diskPath = path.join(outChunksDir, fileName);
+      const buf = fs.readFileSync(diskPath);
+      const rng = init?.headers?.Range || '';
+      const m = /^bytes=(\d+)-(\d+)$/.exec(rng);
+      if (m) {
+        const s = Number(m[1]), e = Math.min(buf.byteLength - 1, Number(m[2]));
+        const slice = buf.subarray(s, e + 1);
+        return {
+          ok: true, status: 206,
+          headers: new Map([['content-range', `bytes ${s}-${e}/${buf.byteLength}`]]),
+          arrayBuffer: async () => slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+        };
+      }
+      return {
+        ok: true, status: 200, headers: new Map(),
+        json: async () => JSON.parse(buf.toString('utf8')),
+        arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      };
+    };
+
+    const loaded = await loadVirtualMeshSceneFromManifest({
+      manifestUrl: '/chunks/chunk-manifest.json',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(loaded.chunkCount, 2);
+    assert.ok(loaded.startupRange206Requests >= 6, `应发出 >=6 次 HTTP 206 Range 请求，实际 ${loaded.startupRange206Requests}`);
+    assert.ok(loaded.startupNetworkBytes < loaded.totalDiskBytes * 0.65, `首帧流式下载(${loaded.startupNetworkBytes}B)应远小于磁盘总大小(${loaded.totalDiskBytes}B)`);
+
+    // 校验可直接喂入 buildPagedAssetMetadata，且非根页 buffer 为 null（纯 HTTP 206 按需流式）
+    const paged = buildPagedAssetMetadata(loaded.ftvmAssets);
+    assert.equal(paged.meshRanges.length, 2);
+    assert.ok(paged.pageRecords.some((p) => p.isRoot && p.rootPageBytes instanceof Uint8Array));
+    assert.ok(paged.pageRecords.some((p) => !p.isRoot && p.buffer === null && Boolean(p.url)));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

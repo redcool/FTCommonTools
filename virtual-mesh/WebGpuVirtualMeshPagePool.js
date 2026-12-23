@@ -29,6 +29,7 @@ export function buildPagedAssetMetadata(ftvmAssets) {
     const url = isDesc ? (item.url || null) : null;
     const rawSource = isDesc ? (item.buffer || item.headerBuffer) : item;
     const raw = rawSource instanceof Uint8Array ? rawSource : new Uint8Array(rawSource);
+    const rootPageMap = isDesc && item.rootPages instanceof Map ? item.rootPages : null;
     const { header, pageTable, clusterMetaF32, clusterMetaU32 } = parseFtvgHeaderAndTables(raw);
     const clusterStart = clusterMetaList.length;
     const pageStart = pageRecords.length;
@@ -36,6 +37,7 @@ export function buildPagedAssetMetadata(ftvmAssets) {
 
     for (let lp = 0; lp < pageTable.length; lp += 1) {
       const pe = pageTable[lp];
+      const isRoot = pe.lodMax >= header.maxLodLevel;
       pageRecords.push({
         globalPageId: pageStart + lp,
         assetIndex: a,
@@ -44,12 +46,13 @@ export function buildPagedAssetMetadata(ftvmAssets) {
         byteLength: pe.byteLength,
         lodMin: pe.lodMin,
         lodMax: pe.lodMax,
-        isRoot: pe.lodMax >= header.maxLodLevel,
+        isRoot,
         vertCount: 0,
         indexCount: 0,
         clusters: [], // { globalCid, offsetInPage, vertCount, triCount, localBaseVertex, localFirstIndex, lod }
         buffer: isDesc ? (item.buffer ? raw : null) : raw,
         headerBuffer: raw,
+        rootPageBytes: rootPageMap ? (rootPageMap.get(lp) || null) : null,
         url,
       });
     }
@@ -236,15 +239,16 @@ export function createWebGpuVirtualMeshPagePool({
     device.queue.writeBuffer(pageTableGpu, 0, pageTableCpu);
   }
 
-  function allocateSlotForPage(gpid) {
+  function allocateSlotForPage(gpid, minProtectTick = 0) {
     for (let s = 0; s < slotCount; s += 1) {
       if (slotToPage[s] < 0) return s;
     }
-    // LRU + 细 LOD 优先淘汰（优先淘汰最冷且最细 LOD 页，保护粗中继层防颠簸，严禁淘汰根页）
+    // LRU + 细 LOD 优先淘汰（严禁淘汰根页与本轮刚激活的热点近景页，根治低预算抖动颠簸！）
     let bestSlot = -1, lowestScore = Infinity;
     for (let s = 0; s < slotCount; s += 1) {
       const oldPid = slotToPage[s];
       if (oldPid >= 0 && pageRecords[oldPid]?.isRoot) continue;
+      if (minProtectTick > 0 && slotLastTick[s] >= minProtectTick) continue;
       const lodBias = oldPid >= 0 ? (pageRecords[oldPid].lodMin * 100000) : 0;
       const score = slotLastTick[s] + lodBias;
       if (score < lowestScore) { lowestScore = score; bestSlot = s; }
@@ -260,10 +264,10 @@ export function createWebGpuVirtualMeshPagePool({
     return bestSlot;
   }
 
-  function uploadDecodedPage(gpid, rawPageBytes) {
+  function uploadDecodedPage(gpid, rawPageBytes, minProtectTick = 0) {
     if (disposed || pageToSlot[gpid] >= 0) return true;
     const pRec = pageRecords[gpid];
-    const slot = allocateSlotForPage(gpid);
+    const slot = allocateSlotForPage(gpid, minProtectTick);
     if (slot < 0) return false;
     for (let i = 0; i < pRec.clusters.length; i += 1) {
       const c = pRec.clusters[i];
@@ -286,7 +290,7 @@ export function createWebGpuVirtualMeshPagePool({
     return true;
   }
 
-  async function streamPageAsync(gpid) {
+  async function streamPageAsync(gpid, minProtectTick = 0) {
     if (disposed || pageToSlot[gpid] >= 0 || inflightPages.has(gpid)) return;
     const pRec = pageRecords[gpid];
     if (!pRec) return;
@@ -305,18 +309,21 @@ export function createWebGpuVirtualMeshPagePool({
         pageSlice = pRec.buffer.subarray(pRec.byteOffset, pRec.byteOffset + pRec.byteLength);
       }
       if (pageSlice && !disposed) {
-        uploadDecodedPage(gpid, pageSlice);
-        recomputePageTableAndUpload();
+        if (uploadDecodedPage(gpid, pageSlice, minProtectTick)) recomputePageTableAndUpload();
       }
     } finally {
       inflightPages.delete(gpid);
     }
   }
 
-  // 启动初始化：根页永久钉驻（0 破洞），eager 模式则把全量页一次性装入
+  // 启动初始化：根页永久钉驻（支持 HTTP 206 预取的独立 rootPageBytes，无需整包下载，0 破洞！）
   for (let i = 0; i < pageRecords.length; i += 1) {
     const p = pageRecords[i];
     if (!p.isRoot && effectiveMode !== 'eager') continue;
+    if (p.rootPageBytes) {
+      uploadDecodedPage(i, p.rootPageBytes);
+      continue;
+    }
     const src = p.buffer || p.headerBuffer;
     if (src && p.byteOffset + p.byteLength <= src.byteLength) {
       uploadDecodedPage(i, src.subarray(p.byteOffset, p.byteOffset + p.byteLength));
@@ -339,11 +346,17 @@ export function createWebGpuVirtualMeshPagePool({
         const prios = new Uint32Array(feedbackReadbackGpu.getMappedRange());
         const reqs = [];
         lruTick += 1;
+        const hotTick = lruTick;
         for (let i = 0; i < totalPages; i += 1) {
           const p = prios[i];
           if (p > 0) {
-            if (pageToSlot[i] >= 0) slotLastTick[pageToSlot[i]] = lruTick;
-            else reqs.push([i, p]);
+            // 保护当前视野热点资产的全部已驻留页（防止被远方低优先级区块误淘汰导致反复拉页颠簸）
+            const mr = meshRanges[pageRecords[i].assetIndex];
+            for (let lp = 0; lp < mr.pageCount; lp += 1) {
+              const sl = pageToSlot[mr.pageStart + lp];
+              if (sl >= 0) slotLastTick[sl] = hotTick;
+            }
+            if (pageToSlot[i] < 0) reqs.push([i, p]);
           }
         }
         feedbackReadbackGpu.unmap();
@@ -351,7 +364,7 @@ export function createWebGpuVirtualMeshPagePool({
           gpuFeedbackCount += reqs.length;
           reqs.sort((a, b) => b[1] - a[1]);
           const limit = Math.min(maxPagesPerTick, reqs.length);
-          for (let k = 0; k < limit; k += 1) streamPageAsync(reqs[k][0]);
+          for (let k = 0; k < limit; k += 1) streamPageAsync(reqs[k][0], hotTick);
         }
       }
       feedbackInFlight = false;

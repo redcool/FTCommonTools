@@ -71,6 +71,11 @@ export {
 } from './WebGpuVirtualMeshPagePool.js';
 
 export {
+  fetchFtvmHeaderAndRootRange,
+  loadVirtualMeshSceneFromManifest,
+} from './WebGpuVirtualMeshSceneStreamer.js';
+
+export {
   createThreeFtNaniteRenderer,
   createThreeFtNaniteRenderer as createThreeVirtualMeshRenderer,
 } from './ThreeVirtualMeshAdapter.js';
