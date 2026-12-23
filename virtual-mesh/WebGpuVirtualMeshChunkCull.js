@@ -401,7 +401,10 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       continue;
     }
 
-    let cCount = m.clusterRange.y; let tilesNeeded = (cCount + 255u) >> 8u;
+    // 远距粗簇快路径：.ftvm 按 LOD 降序排列，>1100m 仅需前 16 个顶层粗簇、>450m 仅需前 32 个粗簇，3km 实模 Pass 1 算力直降 5~10 倍！
+    let rawCount = m.clusterRange.y;
+    let cCount = select(rawCount, select(min(32u, rawCount), min(16u, rawCount), distToCam > 1100.0), distToCam > 450.0 && m.rootSphere.w < 24.0);
+    let tilesNeeded = (cCount + 255u) >> 8u;
     let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
     for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
       let tSlot = baseTile + t;

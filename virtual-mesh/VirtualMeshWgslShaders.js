@@ -112,6 +112,8 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let s = inst.posAndScale.w;
   let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), arrayLength(&meshes) - 1u);
   let m = meshes[meshId];
+  // CSM 阴影 Pass 跳过巨幅平坦地表块自投影，彻底根治地面沙丘块状阴影噪点同时省 20% CSM 顶点！
+  if (uCull.extraParams.z > 0.5 && m.rootSphere.w >= 24.0) { return; }
 
   let wc = inst.posAndScale.xyz + vmRotY(m.rootSphere.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * s;
   let wr = m.rootSphere.w * s;

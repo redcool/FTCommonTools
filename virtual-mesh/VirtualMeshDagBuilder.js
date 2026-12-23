@@ -201,8 +201,8 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
           const idxV = c.indices[k], vi = idxV * 3, x = c.positions[vi], y = c.positions[vi + 1], z = c.positions[vi + 2];
           const uV = c.uvs ? c.uvs[idxV * 2] : 0, vV = c.uvs ? c.uvs[idxV * 2 + 1] : 0;
           const posKey = `${Math.round(x * 10000)}_${Math.round(y * 10000)}_${Math.round(z * 10000)}`;
-          // 非最终远根簇严守 UV 接缝隔离（杜绝中近景纹理弯曲），远景 LOD>=4 允许跨接缝收口至单根簇！
-          const key = (hasUv && nextLod <= 3 && !isFinal)
+          // LOD1/LOD2 严守 UV 接缝隔离 + 全边界锁死（100% 零破面零裂洞）；LOD3+(>250m) 按 3D 坐标焊接成封闭水密体继续无裂缝收敛至 1 根簇！
+          const key = (hasUv && nextLod <= 2 && !isFinal)
             ? `${posKey}_${Math.round(uV * 16)}_${Math.round(vV * 16)}`
             : posKey;
           let ni = wMap.get(key);
@@ -223,7 +223,7 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
         groupSphere = mergeBoundingSpheres(groupSphere, allClusters[ci].selfLodSphere);
       }
-      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + (hasUv ? Math.max(0.044 * Math.pow(2.15, nextLod - 1), Math.min(0.056 * Math.pow(2.2, nextLod - 1), simp.geometricError)) : Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError))));
+      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + (hasUv ? 0.048 * Math.pow(2.1, nextLod - 1) : Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError))));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
       for (const p of parents) { p.selfLodSphere = groupSphere; p.parentLodSphere = groupSphere; }

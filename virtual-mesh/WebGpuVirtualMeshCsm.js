@@ -192,12 +192,13 @@ export function createWebGpuVirtualMeshCsm({
       instCpu[36] = shadowErrorTexels; instCpu[37] = nearPlane; instCpu[38] = instanceCount; instCpu[39] = safeDraws;
       instCpu.set(planes[c], 40);
       instCpu[64] = 0; instCpu[65] = 0; instCpu[66] = 0; instCpu[67] = safeTiles;
+      instCpu[68] = 0; instCpu[69] = 0; instCpu[70] = 1.0; instCpu[71] = 0; // extraParams.z = 1 标识 CSM 阴影 Pass
 
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      // 阴影专用粗剪影 LOD（软阴影无需细三角，锐利且 38B/100B 漫游绝不溢出 shadowDraws）
-      cullCpu[43] = shadowErrorTexels * (1 + c * 1.55);
+      // 近景 C0 用紧致 1.1px 误差保水密锐利轮廓，中远 C1/C2 逐步放宽省面
+      cullCpu[43] = c === 0 ? Math.min(1.15, shadowErrorTexels) : (shadowErrorTexels * (1 + c * 1.35));
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);

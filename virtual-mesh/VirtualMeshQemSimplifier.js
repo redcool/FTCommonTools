@@ -99,10 +99,9 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
     }
   }
   const locked = new Uint8Array(vCount);
-  if (externalLocks) {
-    for (let i = 0; i < vCount; i += 1) if (externalLocks[i]) locked[i] = 1;
-  } else if (!unlockBoundary) {
+  if (!unlockBoundary) {
     for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { locked[Math.floor(key / 65536)] = 1; locked[key % 65536] = 1; }
+    if (externalLocks) for (let i = 0; i < vCount; i += 1) if (externalLocks[i]) locked[i] = 1;
   }
   const quadrics = new Float64Array(vCount * 10);
   const vertTris = Array.from({ length: vCount }, () => []);

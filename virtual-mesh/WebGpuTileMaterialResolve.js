@@ -81,13 +81,13 @@ fn evalSh9Irradiance(n : vec3<f32>) -> vec3<f32> {
 
 fn sampleCsmShadow(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>, fragXy : vec2<f32>, fm : u32) -> f32 {
   let slope = clamp(1.0 - max(dot(n, normalize(uRes.sunDirAndIntensity.xyz)), 0.0), 0.0, 1.0);
-  let baseBias = select(select(0.08, 0.28, cascade == 1), 0.72, cascade >= 2);
+  let baseBias = select(select(0.11, 0.30, cascade == 1), 0.72, cascade >= 2);
   let clip = lvp * vec4<f32>(wp + n * (baseBias * (1.0 + slope * 2.2)), 1.0);
   let invW = 1.0 / max(clip.w, 0.0001);
   let u = clip.x * invW * 0.5 + 0.5; let v = 0.5 - clip.y * invW * 0.5; let z = (clip.z * 0.5 + clip.w * 0.5) * invW;
   let inB = u >= 0.01 && u <= 0.99 && v >= 0.01 && v <= 0.99 && z >= 0.0 && z <= 1.0;
   let uvS = clamp(vec2<f32>(u, v), vec2<f32>(0.002), vec2<f32>(0.998));
-  let zSafe = clamp(z - select(select(0.0008, 0.0014, cascade == 1), 0.0024, cascade >= 2) * (1.0 + slope * 1.8), 0.0, 1.0);
+  let zSafe = clamp(z - select(select(0.0014, 0.0018, cascade == 1), 0.0028, cascade >= 2) * (1.0 + slope * 1.8), 0.0, 1.0);
   let texel = 1.0 / max(uRes.cascadeSplits.w, 256.0); let psize = texel * max(0.5, uRes.sunColorAndBias.w);
   if (fm == 1u) { return select(1.0, textureSampleCompareLevel(csmTex, shadowCmpSampler, uvS, cascade, zSafe), inB); }
   if (fm == 2u) {
