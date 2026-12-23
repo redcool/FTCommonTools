@@ -116,7 +116,7 @@ export function createWebGpuVirtualMeshCsm({
   const instUniforms = [], cullUniforms = [], camUniforms = [], tileDispatches = [], shadowIndirects = [];
   const instBindGroups = [], cullBindGroups = [], renderBindGroups = [];
   for (let c = 0; c < CASCADE_COUNT; c += 1) {
-    const iu = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const iu = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const cu = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const vu = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const td = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
@@ -151,7 +151,7 @@ export function createWebGpuVirtualMeshCsm({
     }));
   }
 
-  const instCpu = new Float32Array(52), cullCpu = new Float32Array(48);
+  const instCpu = new Float32Array(68), cullCpu = new Float32Array(48);
   const resetTileCpu = new Uint32Array([0, 1, 1, 0]);
   const resetDrawCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0]);
   const curSplits = [splits[0] || 52, splits[1] || 165, splits[2] || 440];
@@ -186,10 +186,11 @@ export function createWebGpuVirtualMeshCsm({
       cachedMatrices[c].set(matrices[c]);
       const orthoTexelsPerMeter = safeSize / Math.max(1, halfExtents[c] * 2);
       instCpu.set(matrices[c], 0);
-      instCpu[16] = camPos3[0]; instCpu[17] = camPos3[1]; instCpu[18] = camPos3[2]; instCpu[19] = projScale;
-      instCpu[20] = shadowErrorTexels; instCpu[21] = nearPlane; instCpu[22] = instanceCount; instCpu[23] = safeDraws;
-      instCpu.set(planes[c], 24);
-      instCpu[48] = 0; instCpu[49] = 0; instCpu[50] = 0; instCpu[51] = safeTiles;
+      instCpu.set(matrices[c], 16);
+      instCpu[32] = camPos3[0]; instCpu[33] = camPos3[1]; instCpu[34] = camPos3[2]; instCpu[35] = projScale;
+      instCpu[36] = shadowErrorTexels; instCpu[37] = nearPlane; instCpu[38] = instanceCount; instCpu[39] = safeDraws;
+      instCpu.set(planes[c], 40);
+      instCpu[64] = 0; instCpu[65] = 0; instCpu[66] = 0; instCpu[67] = safeTiles;
 
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);

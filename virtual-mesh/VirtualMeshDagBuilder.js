@@ -194,8 +194,8 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
       }
       const mergedTris = wIdx.length / 3;
       const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(24, mergedTris >> 1);
-      let simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv);
-      if (simp.indices.length / 3 >= mergedTris * 0.85 && nextLod >= 2) simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, true, wUv);
+      // 严守 Nanite 边界锁死铁律：仅最终根簇组（isFinal=true）才允许塌陷外边界，非最终组绝不解锁外边界，100% 杜绝簇组间裂缝破面！
+      const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv);
       let maxChildErr = 0, groupSphere = computeMeshBounds(simp.positions).sphere;
       for (const ci of slice) {
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;

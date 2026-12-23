@@ -20,6 +20,7 @@ import {
 import { buildPagedAssetMetadata, createWebGpuVirtualMeshPagePool } from './WebGpuVirtualMeshPagePool.js';
 import { createWebGpuVirtualMeshCsm } from './WebGpuVirtualMeshCsm.js';
 import { createWebGpuVirtualMeshPbrTextureArrays } from './VirtualMeshPbrTextureArrayBuilder.js';
+import { createWebGpuTimestampProfiler } from './WebGpuTimestampProfiler.js';
 
 export { DEFAULT_FT_PBR_MATERIALS, packFtvmAssetsToGpuMegabuffer };
 
@@ -62,7 +63,12 @@ export async function createWebGpuVirtualMeshRenderer({
   const reqLimits = {};
   if (adapter.limits?.maxStorageBufferBindingSize) reqLimits.maxStorageBufferBindingSize = Math.min(adapter.limits.maxStorageBufferBindingSize, 512 * 1024 * 1024);
   if (adapter.limits?.maxBufferSize) reqLimits.maxBufferSize = Math.min(adapter.limits.maxBufferSize, 512 * 1024 * 1024);
-  const device = await adapter.requestDevice(Object.keys(reqLimits).length ? { requiredLimits: reqLimits } : undefined);
+  const reqFeatures = adapter.features?.has?.('timestamp-query') ? ['timestamp-query'] : [];
+  const devDesc = {};
+  if (Object.keys(reqLimits).length) devDesc.requiredLimits = reqLimits;
+  if (reqFeatures.length) devDesc.requiredFeatures = reqFeatures;
+  const device = await adapter.requestDevice(Object.keys(devDesc).length ? devDesc : undefined);
+  const tsProf = createWebGpuTimestampProfiler(device);
   let deviceLost = false;
   device.lost?.then?.((info) => { deviceLost = true; onDeviceLost?.(info); });
   device.addEventListener?.('uncapturederror', (ev) => { console.error('[WebGpuVirtualMesh]', ev?.error?.message || ev); });
@@ -116,7 +122,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const occludedCandGpu = device.createBuffer({ size: maxVisDraws * 8, usage: GPUBufferUsage.STORAGE });
   const indirectArgsBGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const readbackGpu = device.createBuffer({ size: 64, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const cullUniformGpu = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const cullUniformGpu = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformAGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const camUniformBGpu = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const resolveUniformGpu = device.createBuffer({ size: 480, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -240,7 +246,8 @@ export async function createWebGpuVirtualMeshRenderer({
     });
   }
 
-  const cullUniformCpu = new Float32Array(52), frustumScratch = new Float32Array(24), camFwdScratch = new Float32Array(3);
+  const cullUniformCpu = new Float32Array(68), prevVpCpu = new Float32Array(16), frustumScratch = new Float32Array(24), camFwdScratch = new Float32Array(3);
+  let hasPrevVp = false;
   const camUniformABuf = new ArrayBuffer(80), camUniformAF32 = new Float32Array(camUniformABuf), camUniformAU32 = new Uint32Array(camUniformABuf);
   const camUniformBBuf = new ArrayBuffer(80), camUniformBF32 = new Float32Array(camUniformBBuf), camUniformBU32 = new Uint32Array(camUniformBBuf);
   camUniformAU32[16] = 0; camUniformBU32[16] = maxVisDraws;
@@ -272,16 +279,18 @@ export async function createWebGpuVirtualMeshRenderer({
     else { const fl = Math.hypot(vp16[3], vp16[7], vp16[11]) || 1; camFwdScratch[0] = vp16[3] / fl; camFwdScratch[1] = vp16[7] / fl; camFwdScratch[2] = vp16[11] / fl; }
 
     const hiZDims = hiZ?.getDims();
-    const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth);
+    const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth && hasPrevVp);
     cullUniformCpu.set(vp16, 0);
-    cullUniformCpu[16] = camPos3[0]; cullUniformCpu[17] = camPos3[1]; cullUniformCpu[18] = camPos3[2]; cullUniformCpu[19] = projScale;
-    cullUniformCpu[20] = curErrorPx; cullUniformCpu[21] = nearPlane; cullUniformCpu[22] = instances.length; cullUniformCpu[23] = maxVisDraws;
+    cullUniformCpu.set(hasPrevVp ? prevVpCpu : vp16, 16);
+    cullUniformCpu[32] = camPos3[0]; cullUniformCpu[33] = camPos3[1]; cullUniformCpu[34] = camPos3[2]; cullUniformCpu[35] = projScale;
+    cullUniformCpu[36] = curErrorPx; cullUniformCpu[37] = nearPlane; cullUniformCpu[38] = instances.length; cullUniformCpu[39] = maxVisDraws;
     extractFrustumPlanes6Into(vp16, frustumScratch);
-    cullUniformCpu.set(frustumScratch, 24);
-    cullUniformCpu[48] = useHiZThisFrame ? hiZDims.width : 0;
-    cullUniformCpu[49] = useHiZThisFrame ? hiZDims.height : 0;
-    cullUniformCpu[50] = useHiZThisFrame ? Math.max(0, hiZDims.mipCount - 1) : 0;
-    cullUniformCpu[51] = maxTaskTiles;
+    cullUniformCpu.set(frustumScratch, 40);
+    cullUniformCpu[64] = useHiZThisFrame ? hiZDims.width : 0;
+    cullUniformCpu[65] = useHiZThisFrame ? hiZDims.height : 0;
+    cullUniformCpu[66] = useHiZThisFrame ? Math.max(0, hiZDims.mipCount - 1) : 0;
+    cullUniformCpu[67] = maxTaskTiles;
+    prevVpCpu.set(vp16, 0); hasPrevVp = true;
 
     device.queue.writeBuffer(cullUniformGpu, 0, cullUniformCpu);
     camUniformAF32.set(vp16, 0); camUniformBF32.set(vp16, 0);
@@ -292,29 +301,21 @@ export async function createWebGpuVirtualMeshRenderer({
     device.queue.writeBuffer(indirectArgsBGpu, 0, resetIndirectCpu);
 
     const enc = device.createCommandEncoder();
+    const tsFrame = tsProf.beginFrame(frameCounter);
 
     if (instWorkgroups > 0) {
-      const pInst = enc.beginComputePass();
-      pInst.setPipeline(instanceCullPipeline);
-      pInst.setBindGroup(0, instCullBindGroup);
-      pInst.dispatchWorkgroups(instWorkgroups, 1, 1);
-      pInst.end();
+      const pInst = enc.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('cull') } : undefined);
+      pInst.setPipeline(instanceCullPipeline); pInst.setBindGroup(0, instCullBindGroup); pInst.dispatchWorkgroups(instWorkgroups, 1, 1); pInst.end();
     }
-
-    const cPass1 = enc.beginComputePass();
-    cPass1.setPipeline(cullPipeline);
-    cPass1.setBindGroup(0, cullBindGroup);
-    cPass1.dispatchWorkgroupsIndirect(tileDispatchGpu, 0);
-    cPass1.end();
+    const cPass1 = enc.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('cull') } : undefined);
+    cPass1.setPipeline(cullPipeline); cPass1.setBindGroup(0, cullBindGroup); cPass1.dispatchWorkgroupsIndirect(tileDispatchGpu, 0); cPass1.end();
 
     const vPass1 = enc.beginRenderPass({
+      ...(tsFrame ? { timestampWrites: tsFrame.passWrites('vis') } : {}),
       colorAttachments: [{ view: visTex.createView(), clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
       depthStencilAttachment: { view: depthView, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
-    vPass1.setPipeline(visPipeline);
-    vPass1.setBindGroup(0, visBindGroupA);
-    vPass1.drawIndirect(pagePool.cullFeedbackGpu, 0);
-    vPass1.end();
+    vPass1.setPipeline(visPipeline); vPass1.setBindGroup(0, visBindGroupA); vPass1.drawIndirect(pagePool.cullFeedbackGpu, 0); vPass1.end();
 
     if (hiZEnabled && hiZ) {
       hiZ.buildFromDepth(enc, depthView, rtW, rtH);
@@ -359,9 +360,14 @@ export async function createWebGpuVirtualMeshRenderer({
       enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, 32, 16);
       enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, 48, 16);
     }
-    const rPass = enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.14, g: 0.24, b: 0.38, a: 1 } }] });
+    const rPass = enc.beginRenderPass({
+      ...(tsFrame ? { timestampWrites: tsFrame.passWrites('resolve') } : {}),
+      colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.14, g: 0.24, b: 0.38, a: 1 } }],
+    });
     rPass.setPipeline(resolvePipeline); rPass.setBindGroup(0, resolveBindGroup); rPass.draw(3, 1, 0, 0); rPass.end();
+    const didTsResolve = tsFrame ? tsFrame.resolve(enc) : false;
     device.queue.submit([enc.finish()]);
+    tsFrame?.pollAfterSubmit(didTsResolve);
     inFlightFrames += 1;
     const submitTs = typeof performance !== 'undefined' ? performance.now() : 0;
     device.queue.onSubmittedWorkDone?.().then(() => {
@@ -423,25 +429,22 @@ export async function createWebGpuVirtualMeshRenderer({
       sourceSceneLod0Tris, errorThresholdPx: curErrorPx,
       inFlightFrames, maxFramesInFlight: maxInFlight, completedGpuFrames,
       gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,
-      streaming: pagePool.getStats(), deviceLost,
+      gpuTiming: tsProf.getStats(), streaming: pagePool.getStats(), deviceLost,
     };
   }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
-    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose();
+    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose(); tsProf?.dispose();
     visTex?.destroy(); depthTex?.destroy(); dummyHiZTex?.destroy();
     [meshMetaGpu, clusterMetaGpu, materialGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, visibleDrawsGpu, occludedCandGpu, indirectArgsBGpu, readbackGpu, cullUniformGpu, camUniformAGpu, camUniformBGpu, resolveUniformGpu].forEach((b) => b?.destroy());
     device?.destroy?.();
   }
-
   return {
-    supported: true,
-    renderFrame, applyOriginShift, setErrorThresholdPx, setHiZEnabled, setCsmEnabled, setCsmTimeSlicing,
+    supported: true, renderFrame, applyOriginShift, setErrorThresholdPx, setHiZEnabled, setCsmEnabled, setCsmTimeSlicing,
     setShadowFilterMode, setSunDirection, setPcfRadius, setShCoeffs9, resetHiZ, setViewMode,
     getStreamingStats: () => pagePool.getStats(), getStats, dispose,
-    get isDisposed() { return disposed; },
-    get isDeviceLost() { return deviceLost; },
+    get isDisposed() { return disposed; }, get isDeviceLost() { return deviceLost; },
   };
 }

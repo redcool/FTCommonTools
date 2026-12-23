@@ -3,6 +3,7 @@
 const WGSL_VM_COMMON_HIZ_AND_MATH = /* wgsl */ `
 struct VmCullUniforms {
   viewProj : mat4x4<f32>,
+  prevViewProj : mat4x4<f32>,          // 上一帧 VP：Phase 1 查 prevHiZTex 必须用 prevViewProj 重投影，根治转镜头误剔闪烁！
   cameraPosAndProjScale : vec4<f32>,   // xyz = camPos, w = projScale
   errorAndCounts : vec4<f32>,          // x = tau, y = nearPlane, z = instanceCount, w = maxVisDraws
   frustumPlanes : array<vec4<f32>, 6>,
@@ -117,15 +118,15 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     let pl = uCull.frustumPlanes[p];
     if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
   }
-  // Pass 0 整栋级 Prev-Hi-Z 遮挡剔除（仅主相机开启 hiZParams.x > 0 时生效；CSM 恒为 0）
-  if (vmTestSphereHiZOccluded(wc, wr, uCull.viewProj, prevHiZTex, uCull.hiZParams)) {
+  // Pass 0 整栋级 Prev-Hi-Z 遮挡剔除（严格用 prevViewProj 重投影查上一帧 Hi-Z；若候选池已满则保守放行绝不静默丢弃！）
+  if (vmTestSphereHiZOccluded(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
     let oSlot = atomicAdd(&cullFb.occlCount, 1u);
     if (oSlot < u32(uCull.errorAndCounts.w)) {
       occludedCandidates[oSlot] = VmPairItem(instId, 0xffffffffu);
       let wgNeed = (oSlot >> 6u) + 1u;
       if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); }
+      return;
     }
-    return;
   }
 
   let cCount = m.clusterRange.y;
@@ -212,14 +213,14 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     }
 
     let pair = VmPairItem(tile.instanceId, cid);
-    if (vmTestSphereHiZOccluded(worldCenter, worldRadius, uCull.viewProj, prevHiZTex, uCull.hiZParams)) {
+    if (vmTestSphereHiZOccluded(worldCenter, worldRadius, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
       let oSlot = atomicAdd(&cullFb.occlCount, 1u);
       if (oSlot < maxDraws) {
         occludedCandidates[oSlot] = pair;
         let wgNeed = (oSlot >> 6u) + 1u;
         if (wgNeed <= 65535u) { atomicMax(&cullFb.occlWgX, wgNeed); }
+        continue;
       }
-      continue;
     }
     let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
     if (slot < maxDraws) { visibleDraws[slot] = pair; }
