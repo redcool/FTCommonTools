@@ -363,23 +363,23 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
     if (itile.flags == 1u) {
       if (distToCam - wr > maxDist) { continue; }
       if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { continue; }
-      let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 327680u) { continue; }
+      let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 458752u) { continue; }
       if (isFarImp) {
         if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); continue; }
         let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
-        if (farSlot >= (dynCap - 327680u)) { atomicOr(&cullFb.overflowFlags, 8u); continue; }
-        outInstId = explicitCount + 327680u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
+        if (farSlot >= (dynCap - 458752u)) { atomicOr(&cullFb.overflowFlags, 8u); continue; }
+        outInstId = explicitCount + 458752u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
         if ((maxOccl + farSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[maxOccl + farSlot] = VmPairItem(outInstId, meshId); }
         continue;
       }
-      // 独立专槽零碰撞：nearDynAlloc(<=480m CSM 65536槽) / midDynAlloc(480..impDist 262144槽)，支撑默认 3km 实模零溢出！
+      // 独立专槽零碰撞：nearDynAlloc(<=480m CSM 65536槽) / midDynAlloc(480..impDist 393216槽)，支撑 38B~100B 3km 实模零溢出！
       if (distToCam <= 480.0) {
         let nearIdx = atomicAdd(&cullFb.nearDynAlloc, 1u);
         if (nearIdx >= 65536u) { atomicOr(&cullFb.overflowFlags, 2u); continue; }
         outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
       } else {
         let midIdx = atomicAdd(&cullFb.midDynAlloc, 1u);
-        if (midIdx >= 262144u) { atomicOr(&cullFb.overflowFlags, 4u); continue; }
+        if (midIdx >= 393216u) { atomicOr(&cullFb.overflowFlags, 4u); continue; }
         outInstId = explicitCount + 65536u + midIdx; instances[outInstId] = inst;
       }
     }

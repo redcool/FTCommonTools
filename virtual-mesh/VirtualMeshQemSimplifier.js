@@ -80,8 +80,8 @@ function solveEdgeCollapse(q, px1, py1, pz1, px2, py2, pz2, lockU, lockV) {
   return { x: bx, y: by, z: bz, cost: be };
 }
 
-/** 真实边界锁定 Garland-Heckbert QEM 简化器（同步实测世界空间最大点到面 RMS + 剪影位移误差，支持可选 UV 保真与外部边界锁表）。 */
-export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoundary = false, inUvs = null, externalLocks = null) {
+/** 强制边界锁定 Garland-Heckbert QEM 简化器（开放边与外部组边界无条件永久锁死，绝不提供解锁开关防破面）。 */
+export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, inUvs = null, externalLocks = null) {
   const vCount = inPos.length / 3, tCount = inIdx.length / 3;
   const hasUv = Boolean(inUvs && inUvs.length >= vCount * 2);
   if (tCount <= targetTris || vCount < 4) {
@@ -98,11 +98,10 @@ export function simplifyGroupBoundaryLocked(inPos, inIdx, targetTris, unlockBoun
       edgeCnt.set(key, (edgeCnt.get(key) || 0) + 1);
     }
   }
+  // 强制铁律：所有开放边界边(edgeCnt===1)与外部组共享顶点无条件锁死，绝不允许任何塌陷撕裂边缘！
   const locked = new Uint8Array(vCount);
-  if (!unlockBoundary) {
-    for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { locked[Math.floor(key / 65536)] = 1; locked[key % 65536] = 1; }
-    if (externalLocks) for (let i = 0; i < vCount; i += 1) if (externalLocks[i]) locked[i] = 1;
-  }
+  for (const [key, cnt] of edgeCnt.entries()) if (cnt === 1) { locked[Math.floor(key / 65536)] = 1; locked[key % 65536] = 1; }
+  if (externalLocks) for (let i = 0; i < vCount; i += 1) if (externalLocks[i]) locked[i] = 1;
   const quadrics = new Float64Array(vCount * 10);
   const vertTris = Array.from({ length: vCount }, () => []);
   const faceNormals = new Float32Array(tCount * 3);

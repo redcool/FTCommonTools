@@ -111,7 +111,7 @@ export async function createWebGpuVirtualMeshRenderer({
     ? buildHybridMegaContinentChunks({ explicitInstances: instances, meshRanges: pagedMeta.meshRanges, targetSourceTris: Number(targetSourceTris), chunkSize: Math.max(128, chunkSize), defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length })
     : buildSpatialChunksFromInstances(instances, pagedMeta.meshRanges, { chunkSize, defaultMaterialCount: DEFAULT_FT_PBR_MATERIALS.length });
   const explicitInstCount = chunkData.explicitInstanceCount ?? chunkData.instanceCount;
-  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 917504 : 0; // 65k近CSM + 262k中3D(3km实模) + 589k远牌
+  const dynSlotCount = chunkData.mode === 'hybrid_continent' ? 1048576 : 0; // 65k近CSM + 393k中3D(3km实模) + 589k远牌
   const totalInstSlots = Math.max(1, explicitInstCount + dynSlotCount);
   const instData = new ArrayBuffer(totalInstSlots * 32);
   new Uint8Array(instData).set(chunkData.instanceBytes, 0);
@@ -121,7 +121,7 @@ export async function createWebGpuVirtualMeshRenderer({
 
   const maxTaskTiles = 524288;
   const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
-  const maxSwDraws = 262140, maxImpostors = 589824;
+  const maxSwDraws = 524280, maxImpostors = 589824;
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
   const taskTilesGpu = device.createBuffer({ size: maxTaskTiles * 16, usage: GPUBufferUsage.STORAGE });
   const tileDispatchGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
@@ -309,18 +309,18 @@ export async function createWebGpuVirtualMeshRenderer({
     });
     vPass1.setPipeline(visPipeline); vPass1.setBindGroup(0, visBindGroupA); vPass1.drawIndirect(pagePool.cullFeedbackGpu, 0); vPass1.end();
 
+    // 两阶段严密合流：SW Pass A 先写深度 → 合流 HW+SW 建完整 curHiZ → Phase 2 零冗余补画 → SW Pass B 复验最新 hwDepth 写 Vis！
+    swRaster.encodeDepth(enc, vp16, pagePool.cullFeedbackGpu, 32, tsFrame);
     if (hiZEnabled && hiZ) {
-      hiZ.buildFromDepth(enc, depthView, rtW, rtH);
+      hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       if (useHiZThisFrame) {
         const cPass2 = enc.beginComputePass(); cPass2.setPipeline(phase2Pipeline); cPass2.setBindGroup(0, phase2BindGroup); cPass2.dispatchWorkgroupsIndirect(pagePool.cullFeedbackGpu, 16); cPass2.end();
         const vPass2 = enc.beginRenderPass({ colorAttachments: [{ view: visTex.createView(), loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
         vPass2.setPipeline(visPipeline); vPass2.setBindGroup(0, visBindGroupB); vPass2.drawIndirect(indirectArgsBGpu, 0); vPass2.end();
-        hiZ.buildFromDepth(enc, depthView, rtW, rtH);
+        hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       }
     }
-
-    // Wave B：亚像素微簇 Compute 软光栅（Reversed-Z 32-bit float Early-Z + Top-Left + atomicMax/Min）
-    swRaster.encode(enc, vp16, pagePool.cullFeedbackGpu, 32, tsFrame);
+    swRaster.encodeVis(enc, pagePool.cullFeedbackGpu, 32, tsFrame);
 
     let csmMats = null;
     if (csmEnabled) {

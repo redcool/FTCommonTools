@@ -216,14 +216,14 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
       }
       const mergedTris = wIdx.length / 3;
       const targetTris = isFinal ? Math.max(16, Math.min(MAX_TRIS_PER_CLUSTER, mergedTris >> 1)) : Math.max(20, mergedTris >> 1);
-      // 严守 Nanite 组边界锁死铁律：仅锁死真正与外部簇共享的 3D 顶点，允许组内平直边充分塌陷、彻底根治 LOD0 停滞与裂缝！
-      const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, isFinal, wUv, isFinal ? null : wLocked);
+      // 强制锁边：任何 LOD 层级均无条件锁死开放边界边与外部组边界，绝不允许破面或撕裂！
+      const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, wUv, isFinal ? null : wLocked);
       let maxChildErr = 0, groupSphere = computeMeshBounds(simp.positions).sphere;
       for (const ci of slice) {
         if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr;
         groupSphere = mergeBoundingSpheres(groupSphere, allClusters[ci].selfLodSphere);
       }
-      const groupErr = Math.max(maxChildErr + 1e-4, maxChildErr + (hasUv ? 0.048 * Math.pow(2.1, nextLod - 1) : Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError))));
+      const groupErr = hasUv ? Math.max(maxChildErr + 1e-4, [0, 0.045, 0.11, 0.24, 0.48, 0.88, 1.45, 2.00, 2.80, 3.80][Math.min(nextLod, 9)]) : Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError)));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
       for (const p of parents) { p.selfLodSphere = groupSphere; p.parentLodSphere = groupSphere; }

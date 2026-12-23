@@ -6,11 +6,12 @@
 
 /** 将硬件 texture_depth_2d 保守最大深度下采样拷贝至 r32float Hi-Z Mip 0。 */
 export const WGSL_HIZ_DEPTH_TO_R32_COMPUTE = /* wgsl */ `
-struct HiZCopyParams { srcSize : vec2<u32>, dstSize : vec2<u32>, flags : vec4<u32>, }; // flags.x = reverseZ(0|1)
+struct HiZCopyParams { srcSize : vec2<u32>, dstSize : vec2<u32>, flags : vec4<u32>, }; // flags.x=reverseZ, flags.y=hasSwDepth
 
 @group(0) @binding(0) var<uniform> params : HiZCopyParams;
 @group(0) @binding(1) var srcDepth : texture_depth_2d;
 @group(0) @binding(2) var dstHiZ : texture_storage_2d<r32float, write>;
+@group(0) @binding(3) var<storage, read> swDepthBuf : array<u32>;
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
@@ -20,12 +21,16 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let fx1 = min(((gid.x + 1u) * params.srcSize.x + params.dstSize.x - 1u) / max(params.dstSize.x, 1u), params.srcSize.x);
   let fy1 = min(((gid.y + 1u) * params.srcSize.y + params.dstSize.y - 1u) / max(params.dstSize.y, 1u), params.srcSize.y);
   let maxC = params.srcSize - vec2<u32>(1u, 1u);
-  let rev = params.flags.x != 0u;
+  let rev = params.flags.x != 0u; let hasSw = params.flags.y != 0u;
   var dAcc : f32 = select(0.0, 1.0, rev);
   let yEnd = max(fy0 + 1u, fy1); let xEnd = max(fx0 + 1u, fx1);
   for (var y : u32 = fy0; y < yEnd; y = y + 1u) {
     for (var x : u32 = fx0; x < xEnd; x = x + 1u) {
-      let s = textureLoad(srcDepth, vec2<i32>(min(vec2<u32>(x, y), maxC)), 0);
+      let c = min(vec2<u32>(x, y), maxC);
+      let hwS = textureLoad(srcDepth, vec2<i32>(c), 0);
+      let swIdx = c.y * params.srcSize.x + c.x;
+      let swS = select(0.0, bitcast<f32>(swDepthBuf[swIdx]), hasSw && swIdx < arrayLength(&swDepthBuf));
+      let s = select(hwS, max(hwS, swS), rev && hasSw);
       dAcc = select(max(dAcc, s), min(dAcc, s), rev);
     }
   }
@@ -102,20 +107,17 @@ export function createWebGpuHiZPyramid({ device, maxBaseWidth = 512, maxBaseHeig
   let mipParamBufs = [];
   let clearBindGroups = [];
   let downBindGroups = [];
-  let copyParamBuf = null;
-  let lastDepthView = null;
-  let cachedCopyBg = null;
-  let hasValidDepth = false;
-  let disposed = false;
+  let copyParamBuf = null, copyParamBufSw = null, dummySwBuf = null;
+  let lastDepthView = null, lastSwBuf = null, cachedCopyBg = null, cachedCopyBgSw = null;
+  let hasValidDepth = false, disposed = false;
 
   function destroyMipResources() {
-    hiZTex?.destroy?.();
-    hiZTex = null; fullView = null;
+    hiZTex?.destroy?.(); hiZTex = null; fullView = null;
     for (const b of mipParamBufs) b?.destroy?.();
-    copyParamBuf?.destroy?.();
-    mipViews = []; mipDims = []; mipParamBufs = [];
-    clearBindGroups = []; downBindGroups = [];
-    copyParamBuf = null; lastDepthView = null; cachedCopyBg = null;
+    copyParamBuf?.destroy?.(); copyParamBufSw?.destroy?.(); dummySwBuf?.destroy?.();
+    mipViews = []; mipDims = []; mipParamBufs = []; clearBindGroups = []; downBindGroups = [];
+    copyParamBuf = null; copyParamBufSw = null; dummySwBuf = null;
+    lastDepthView = null; lastSwBuf = null; cachedCopyBg = null; cachedCopyBgSw = null;
     baseW = 0; baseH = 0; mipCount = 0; hasValidDepth = false;
   }
 
@@ -143,6 +145,8 @@ export function createWebGpuHiZPyramid({ device, maxBaseWidth = 512, maxBaseHeig
     });
     fullView = hiZTex.createView({ baseMipLevel: 0, mipLevelCount: mipCount });
     copyParamBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    copyParamBufSw = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    dummySwBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
 
     for (let m = 0; m < mipCount; m += 1) {
       const view = hiZTex.createView({ baseMipLevel: m, mipLevelCount: 1 });
@@ -186,26 +190,35 @@ export function createWebGpuHiZPyramid({ device, maxBaseWidth = 512, maxBaseHeig
     pass.end();
     hasValidDepth = false;
   }
-  function buildFromDepth(encoder, depthTextureView, srcW, srcH) {
+  function buildFromDepth(encoder, depthTextureView, srcW, srcH, swDepthBuf = null) {
     if (disposed || !depthTextureView) return;
     ensureSize(srcW, srcH);
-    device.queue.writeBuffer(copyParamBuf, 0, new Uint32Array([srcW, srcH, baseW, baseH, revFlag, 0, 0, 0]));
-    if (lastDepthView !== depthTextureView || !cachedCopyBg) {
-      lastDepthView = depthTextureView;
-      cachedCopyBg = device.createBindGroup({
-        layout: copyPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: copyParamBuf } },
-          { binding: 1, resource: depthTextureView },
-          { binding: 2, resource: mipViews[0] },
-        ],
-      });
+    const hasSw = Boolean(swDepthBuf && revFlag);
+    const pBuf = hasSw ? copyParamBufSw : copyParamBuf;
+    device.queue.writeBuffer(pBuf, 0, new Uint32Array([srcW, srcH, baseW, baseH, revFlag, hasSw ? 1 : 0, 0, 0]));
+    let bg;
+    if (hasSw) {
+      if (lastDepthView !== depthTextureView || lastSwBuf !== swDepthBuf || !cachedCopyBgSw) {
+        lastDepthView = depthTextureView; lastSwBuf = swDepthBuf;
+        cachedCopyBgSw = device.createBindGroup({
+          layout: copyPipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: { buffer: pBuf } }, { binding: 1, resource: depthTextureView }, { binding: 2, resource: mipViews[0] }, { binding: 3, resource: { buffer: swDepthBuf } }],
+        });
+      }
+      bg = cachedCopyBgSw;
+    } else {
+      if (lastDepthView !== depthTextureView || !cachedCopyBg) {
+        lastDepthView = depthTextureView;
+        cachedCopyBg = device.createBindGroup({
+          layout: copyPipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: { buffer: pBuf } }, { binding: 1, resource: depthTextureView }, { binding: 2, resource: mipViews[0] }, { binding: 3, resource: { buffer: dummySwBuf } }],
+        });
+      }
+      bg = cachedCopyBg;
     }
     const copyPass = encoder.beginComputePass();
-    copyPass.setPipeline(copyPipeline);
-    copyPass.setBindGroup(0, cachedCopyBg);
-    copyPass.dispatchWorkgroups(Math.ceil(baseW / 8), Math.ceil(baseH / 8), 1);
-    copyPass.end();
+    copyPass.setPipeline(copyPipeline); copyPass.setBindGroup(0, bg);
+    copyPass.dispatchWorkgroups(Math.ceil(baseW / 8), Math.ceil(baseH / 8), 1); copyPass.end();
     for (let m = 1; m < mipCount; m += 1) {
       const [w, h] = mipDims[m];
       const mPass = encoder.beginComputePass();

@@ -55,7 +55,7 @@ fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 fn vmEvalProjErrPx(worldErr : f32, dist : f32, radius : f32, projScale : f32, nearPlane : f32) -> f32 {
   if (worldErr <= 0.0) { return 0.0; }
   if (worldErr >= 1.0e20) { return 1.0e30; }
-  return (worldErr * projScale) / max(nearPlane, dist - radius);
+  return (worldErr * projScale) / max(nearPlane, dist - min(radius, 8.0));
 }
 fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }
@@ -225,14 +225,14 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
           continue;
         }
       }
-      // 亚像素/微簇(<=swThresholdPx 默认18px)走 32-bit Reversed-Z 确定性 SW 软光栅（262,140 槽零溢出！clusterId+1 哨兵）
+      // 亚像素/微簇(<=swThresholdPx 默认18px)走 32-bit Reversed-Z 确定性 SW 软光栅（8簇/WG = 524,280 槽零溢出！clusterId+1 哨兵）
       let triCnt = clu.geomRange.y / 3u;
       let swPx = max(4.0, uCull.extraParams.y);
       if (clusterScreenPx <= swPx) {
         let swSlot = atomicAdd(&cullFb.swCount, 1u);
         if (swSlot < maxSwSlots) {
           visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);
-          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 2u) + 1u));
+          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 3u) + 1u));
           atomicAdd(&cullFb.renderedSwTris, triCnt);
           continue;
         } else { atomicOr(&cullFb.overflowFlags, 64u); }

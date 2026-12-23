@@ -61,8 +61,8 @@ export const WGSL_SW_RASTER_DEPTH_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  for (var sub : u32 = 0u; sub < 4u; sub = sub + 1u) {
-    let swIdx = wgId.x * 4u + sub;
+  for (var sub : u32 = 0u; sub < 8u; sub = sub + 1u) {
+    let swIdx = wgId.x * 8u + sub;
     if (swIdx >= uSw.screenAndParams.w) { break; }
     let drawIdx = uSw.screenAndParams.z + swIdx;
     if (drawIdx >= arrayLength(&swDraws)) { break; }
@@ -132,13 +132,14 @@ export const WGSL_SW_RASTER_VIS_COMPUTE = /* wgsl */ `${WGSL_SW_COMMON}
 @group(0) @binding(6) var<storage, read> pageTable : array<VmGpuPageEntry>;
 @group(0) @binding(7) var<storage, read> swDepthBuf : array<u32>;
 @group(0) @binding(8) var<storage, read_write> swVisBuf : array<atomic<u32>>;
+@group(0) @binding(9) var hwDepthTex : texture_depth_2d;
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
   let wF = f32(uSw.screenAndParams.x); let hF = f32(uSw.screenAndParams.y);
   let wU = uSw.screenAndParams.x; let hU = uSw.screenAndParams.y;
-  for (var sub : u32 = 0u; sub < 4u; sub = sub + 1u) {
-    let swIdx = wgId.x * 4u + sub;
+  for (var sub : u32 = 0u; sub < 8u; sub = sub + 1u) {
+    let swIdx = wgId.x * 8u + sub;
     if (swIdx >= uSw.screenAndParams.w) { break; }
     let drawIdx = uSw.screenAndParams.z + swIdx;
     if (drawIdx >= arrayLength(&swDraws)) { break; }
@@ -187,7 +188,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
             let z = (w0 * p0.z + w1 * p1.z + w2 * p2.z) * invA;
             let dU = bitcast<u32>(clamp(z, 0.0, 1.0));
             let idx = u32(py) * wU + u32(px);
-            if (dU == swDepthBuf[idx]) { atomicMin(&swVisBuf[idx], packedId); }
+            if (dU == swDepthBuf[idx] && z > textureLoad(hwDepthTex, vec2<i32>(px, py), 0)) { atomicMin(&swVisBuf[idx], packedId); }
           }
         }
       }
@@ -236,13 +237,13 @@ export function createWebGpuVirtualMeshSwRaster({ device, clusterMetaGpu, instan
         { binding: 2, resource: { buffer: instanceGpu } }, { binding: 3, resource: { buffer: visibleDrawsGpu } },
         { binding: 4, resource: { buffer: vertexPoolGpu } }, { binding: 5, resource: { buffer: indexPoolGpu } },
         { binding: 6, resource: { buffer: pageTableGpu } }, { binding: 7, resource: { buffer: swDepthGpu } },
-        { binding: 8, resource: { buffer: swVisGpu } },
+        { binding: 8, resource: { buffer: swVisGpu } }, { binding: 9, resource: hwDepthView },
       ],
     });
     return true;
   }
 
-  function encode(encoder, vp16, swDispatchBuf, swDispatchOffsetBytes, tsFrame = null) {
+  function encodeDepth(encoder, vp16, swDispatchBuf, swDispatchOffsetBytes, tsFrame = null) {
     if (disposed || !swDepthGpu) return;
     swF32.set(vp16, 0);
     swU32[16] = curW; swU32[17] = curH; swU32[18] = swDrawOffset; swU32[19] = maxSwDraws;
@@ -251,8 +252,17 @@ export function createWebGpuVirtualMeshSwRaster({ device, clusterMetaGpu, instan
     pClr.setPipeline(clearPipe); pClr.setBindGroup(0, clearBg); pClr.dispatchWorkgroups(Math.ceil((curW * curH) / 64), 1, 1); pClr.end();
     const pD = encoder.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('vis') } : undefined);
     pD.setPipeline(depthPipe); pD.setBindGroup(0, depthBg); pD.dispatchWorkgroupsIndirect(swDispatchBuf, swDispatchOffsetBytes); pD.end();
+  }
+
+  function encodeVis(encoder, swDispatchBuf, swDispatchOffsetBytes, tsFrame = null) {
+    if (disposed || !swDepthGpu) return;
     const pV = encoder.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('vis') } : undefined);
     pV.setPipeline(visPipe); pV.setBindGroup(0, visBg); pV.dispatchWorkgroupsIndirect(swDispatchBuf, swDispatchOffsetBytes); pV.end();
+  }
+
+  function encode(encoder, vp16, swDispatchBuf, swDispatchOffsetBytes, tsFrame = null) {
+    encodeDepth(encoder, vp16, swDispatchBuf, swDispatchOffsetBytes, tsFrame);
+    encodeVis(encoder, swDispatchBuf, swDispatchOffsetBytes, tsFrame);
   }
 
   function dispose() {
@@ -261,5 +271,5 @@ export function createWebGpuVirtualMeshSwRaster({ device, clusterMetaGpu, instan
     swDepthGpu?.destroy(); swVisGpu?.destroy(); clrUniformGpu.destroy(); swUniformGpu.destroy();
   }
 
-  return { ensureSize, encode, getSwVisBuffer: () => swVisGpu, getSwDepthBuffer: () => swDepthGpu, dispose };
+  return { ensureSize, encode, encodeDepth, encodeVis, getSwVisBuffer: () => swVisGpu, getSwDepthBuffer: () => swDepthGpu, dispose };
 }

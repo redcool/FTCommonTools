@@ -503,7 +503,7 @@ test('TC-VM-11: 剪影棱角保守 Hausdorff 误差防远中景 LOD 突变 + 齐
       }
     }
   }
-  const simp = simplifyGroupBoundaryLocked(new Float32Array(pos), new Uint32Array(idx), 16, true);
+  const simp = simplifyGroupBoundaryLocked(new Float32Array(pos), new Uint32Array(idx), 16);
   assert.ok(simp.geometricError >= 0.35, `锐角建筑大幅简化必须反映真实剪影位移误差（>=0.35m），实际 ${simp.geometricError}`);
   // 严验翻面/折面阻断护栏：任何简化后网格严禁存在重复共面三角 (Z-fighting) 与零面积退化细条 (破面)！
   const seenTri = new Set();
