@@ -325,7 +325,8 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
     let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.72 + ciHash(hBase + 4u) * 0.68;
     let midRaw = (hBase >> 4u) % meshLen;
     let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
-    let matId = mid % 8u;
+    // 随机 7 种 PBR 质感（金属/木/石/塑料/陶瓷/古铜/锈铁，避开 5沙地）
+    let matPick = (hBase >> 8u) % 7u; let matId = select(matPick, matPick + 1u, matPick >= 5u);
     inst = VmInstanceTrs(
       vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc),
       vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId))
@@ -343,19 +344,24 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   }
   let distToCam = length(wc - uCull.cameraPosAndProjScale.xyz);
   let maxDist = f32(max(1850u, ck.chunkInfo.z >> 16u));
-  // 零重叠干净切换：<=780m 纯 3D VirtualMesh（含近/中景 CSM 阴影），>780m 纯 2-Tri Impostor（彻底告别 620..740m 屏门 Dither 闪烁！）
-  let isFarImp = (distToCam > 780.0 && m.rootSphere.w < 24.0);
+  // 零重叠干净切换：<=540m 纯 3D VirtualMesh（<=460m 进 CSM 阴影槽），>540m 纯 2-Tri Impostor（0 屏门、0 溢出、0 闪烁！）
+  let isFarImp = (distToCam > 540.0 && m.rootSphere.w < 24.0);
   if (itile.flags == 1u) {
     if (distToCam - wr > maxDist) { return; }
     if ((distToCam > 2400.0 && (localIdx & 1u) != 0u) || (distToCam > 4200.0 && (localIdx & 3u) != 0u)) { return; }
     if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); return; }
-    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 32768u) { return; }
+    let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 131072u) { return; }
     if (!isFarImp) {
-      let nearIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (nearIdx >= 32768u) { return; }
-      outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
+      if (distToCam <= 460.0) {
+        let nearIdx = atomicAdd(&cullFb.dynInstAlloc, 1u); if (nearIdx >= 16384u) { return; }
+        outInstId = explicitCount + nearIdx; instances[outInstId] = inst;
+      } else {
+        let midIdx = atomicAdd(&cullFb.instSurviving, 1u);
+        outInstId = explicitCount + 16384u + (midIdx % 114688u); instances[outInstId] = inst;
+      }
     } else {
-      let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u); if (farSlot >= (dynCap - 32768u)) { return; }
-      outInstId = explicitCount + 32768u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
+      let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u); if (farSlot >= (dynCap - 131072u)) { return; }
+      outInstId = explicitCount + 131072u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
       let impBase = u32(uCull.errorAndCounts.w);
       if ((impBase + farSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + farSlot] = VmPairItem(outInstId, meshId); }
       return;
@@ -370,8 +376,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   }
   atomicAdd(&cullFb.instSurviving, 1u);
   if (isFarImp) {
-    let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
-    let impBase = u32(uCull.errorAndCounts.w);
+    let impSlot = atomicAdd(&cullFb.impInstanceCount, 1u); let impBase = u32(uCull.errorAndCounts.w);
     if ((impBase + impSlot) < arrayLength(&occludedCandidates)) { occludedCandidates[impBase + impSlot] = VmPairItem(outInstId, meshId); }
     return;
   }

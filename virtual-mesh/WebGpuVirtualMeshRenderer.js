@@ -293,8 +293,8 @@ export async function createWebGpuVirtualMeshRenderer({
     const enc = device.createCommandEncoder();
     const tsFrame = tsProf.beginFrame(frameCounter);
 
-    // 清零 1MB 近中景程序化实例槽（0.5µs）杜绝旧帧幽灵阴影，再执行三级 GPU 剔除！
-    if (dynSlotCount > 0) enc.clearBuffer(instanceGpu, explicitInstCount * 32, 32768 * 32);
+    // 清零 512KB 近景阴影程序化实例槽（0.3µs）杜绝旧帧幽灵阴影，再执行三级 GPU 剔除！
+    if (dynSlotCount > 0) enc.clearBuffer(instanceGpu, explicitInstCount * 32, 16384 * 32);
     chunkCull.encodePasses(enc, boundHiZView || dummyHiZView, tsFrame);
     const cPass1 = enc.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('cull') } : undefined);
     cPass1.setPipeline(cullPipeline); cPass1.setBindGroup(0, cullBindGroup); cPass1.dispatchWorkgroupsIndirect(tileDispatchGpu, 0); cPass1.end();
@@ -326,7 +326,7 @@ export async function createWebGpuVirtualMeshRenderer({
 
     let csmMats = null;
     if (csmEnabled) {
-      const csmInstCount = explicitInstCount + (dynSlotCount > 0 ? 32768 : 0);
+      const csmInstCount = explicitInstCount + (dynSlotCount > 0 ? 16384 : 0);
       csmMats = csm.renderCascades(enc, { camPos3, camForward3: camFwdScratch, sunDir3: curSunDir, projScale, nearPlane, instanceCount: csmInstCount });
     }
 
@@ -349,7 +349,7 @@ export async function createWebGpuVirtualMeshRenderer({
     // Wave C：8×8 Tile Compute 材质分拣延迟着色（合流 HW+SW VisBuffer → Linear HDR）+ 极远距 Impostor → Gamma/UI → Backbuffer Blit！
     tileResolve.encode(enc, rtW, rtH, { hwVisView: visView, swVisBuf: swRaster.getSwVisBuffer(), hdrStorageView: hdrGammaBlit.getHdrView() }, tsFrame);
     impostorPass.encode(enc, hdrGammaBlit.getHdrView(), depthView, pagePool.cullFeedbackGpu, 48, {
-      vp16, camPos3, camRight3: camRightScratch, sunDir3: curSunDir, sunColor3: sunColor, sunIntensity: curSunInt, fogDensity: curFog, viewMode: curViewMode,
+      vp16, camPos3, camRight3: camRightScratch, sunDir3: curSunDir, sunColor3: sunColor, sunIntensity: curSunInt, fogDensity: curFog, viewMode: curViewMode, swVisBuf: swRaster.getSwVisBuffer(), width: rtW,
     });
     hdrGammaBlit.encodeHdrToGamma(enc, onGammaOverlay);
     if (presentToBackbuffer) hdrGammaBlit.encodeBlitToBackbuffer(enc, ctx.getCurrentTexture().createView());

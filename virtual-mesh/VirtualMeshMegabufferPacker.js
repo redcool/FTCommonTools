@@ -8,16 +8,16 @@ import {
   FTVM_CLUSTER_META_STRIDE,
 } from './FtvmBinaryFormat.js';
 
-/** 8 套默认废土科幻 FT_PBR 材质（64B/条，供未自定义材质表的场景开箱即用）。 */
+/** 8 套高对比度真实世界 FT_PBR 材质（金属/原木/石材/高光塑料/发光陶瓷/沙地/古铜/锈铁，64B/条）。 */
 export const DEFAULT_FT_PBR_MATERIALS = [
-  { albedo: [0.58, 0.55, 0.50], roughness: 0.82, metallic: 0.04, ao: 0.85, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.35, dust: 0.28 }, // 0 废土混凝土
-  { albedo: [0.46, 0.30, 0.22], roughness: 0.48, metallic: 0.78, ao: 0.90, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.55, dust: 0.22 }, // 1 锈蚀装甲钢
-  { albedo: [0.64, 0.38, 0.24], roughness: 0.88, metallic: 0.02, ao: 0.82, emissive: [0, 0, 0], emissiveStr: 0, pattern: 2, detailScale: 0.62, dust: 0.28 }, // 2 峡谷层状红岩
-  { albedo: [0.28, 0.32, 0.36], roughness: 0.34, metallic: 0.88, ao: 0.85, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.72, dust: 0.14 }, // 3 战术暗钢
-  { albedo: [0.22, 0.28, 0.34], roughness: 0.28, metallic: 0.65, ao: 0.70, emissive: [0.18, 0.88, 1.0], emissiveStr: 2.6, pattern: 4, detailScale: 0.65, dust: 0.05 }, // 4 发光能量信标
-  { albedo: [0.66, 0.53, 0.38], roughness: 0.93, metallic: 0.00, ao: 0.68, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.18, dust: 0.40 }, // 5 荒漠沙砾地形
-  { albedo: [0.36, 0.48, 0.42], roughness: 0.52, metallic: 0.62, ao: 0.85, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.48, dust: 0.20 }, // 6 氧化铜绿工业壳
-  { albedo: [0.24, 0.23, 0.22], roughness: 0.76, metallic: 0.18, ao: 0.92, emissive: [1.0, 0.42, 0.12], emissiveStr: 0.55, pattern: 0, detailScale: 0.42, dust: 0.15 }, // 7 焦黑玄武/炉渣
+  { albedo: [0.84, 0.86, 0.90], roughness: 0.20, metallic: 0.95, ao: 0.92, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.55, dust: 0.04 }, // 0 抛光拉丝钢金属
+  { albedo: [0.62, 0.40, 0.22], roughness: 0.62, metallic: 0.00, ao: 0.88, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.50, dust: 0.08 }, // 1 暖棕原木板材
+  { albedo: [0.58, 0.55, 0.50], roughness: 0.88, metallic: 0.00, ao: 0.86, emissive: [0, 0, 0], emissiveStr: 0, pattern: 2, detailScale: 0.52, dust: 0.16 }, // 2 粗凿花岗岩石材
+  { albedo: [0.92, 0.36, 0.12], roughness: 0.16, metallic: 0.00, ao: 0.94, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.45, dust: 0.02 }, // 3 高光工程涂漆塑料
+  { albedo: [0.18, 0.22, 0.28], roughness: 0.26, metallic: 0.35, ao: 0.78, emissive: [0.18, 0.88, 1.0], emissiveStr: 2.6, pattern: 4, detailScale: 0.65, dust: 0.03 }, // 4 科幻发光陶瓷
+  { albedo: [0.68, 0.56, 0.40], roughness: 0.93, metallic: 0.00, ao: 0.72, emissive: [0, 0, 0], emissiveStr: 0, pattern: 0, detailScale: 0.18, dust: 0.32 }, // 5 荒漠沙砾地形
+  { albedo: [0.86, 0.68, 0.38], roughness: 0.28, metallic: 0.90, ao: 0.88, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.48, dust: 0.06 }, // 6 古铜/黄铜金属
+  { albedo: [0.46, 0.28, 0.18], roughness: 0.54, metallic: 0.72, ao: 0.90, emissive: [0, 0, 0], emissiveStr: 0, pattern: 1, detailScale: 0.52, dust: 0.14 }, // 7 锈蚀重工铁甲
 ];
 
 /** 默认晴朗废土白天 SH9 球谐漫射环境探针（9 × vec4<f32>，杜绝死黑阴影，与 FTEngine ShAmbientProbe 同源）。 */

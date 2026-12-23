@@ -47,56 +47,39 @@ function synthesizePbrLayer(layerId, size) {
       const n2 = periodicNoise(u, v, 32, layerId * 19 + 7);
       let r = 0.65, g = 0.62, b = 0.58, ao = 0.92, rough = 0.78, metal = 0.04, emis = 0.0, h = n1 * 0.4 + n2 * 0.15;
 
-      if (layerId === 0) { // 0 废土浇筑混凝土（板缝 + 拉杆螺栓孔 + 斑驳风化）
-        const gx = Math.min(u * 2 % 1, 1 - (u * 2 % 1));
-        const gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
-        const seam = (gx < 0.022 || gy < 0.022) ? 1.0 : 0.0;
+      if (layerId === 0) { // 0 抛光拉丝钢金属（高金属度 0.95 + 细拉丝 + 清晰机械板缝铆钉）
+        const brush = periodicNoise(u * 0.15, v, 64, 73) * 0.10;
+        const gx = Math.min(u * 2 % 1, 1 - (u * 2 % 1)), gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
+        const seam = (gx < 0.020 || gy < 0.020) ? 1.0 : 0.0;
         const bx = ((u * 4 + 0.5) % 1) - 0.5, by = ((v * 4 + 0.5) % 1) - 0.5;
-        const bolt = (bx * bx + by * by) < 0.0045 ? 1.0 : 0.0;
-        const streak = periodicNoise(u, v * 0.25, 16, 41) * 0.14;
-        const tint = 0.72 + n1 * 0.24 - streak - seam * 0.28 - bolt * 0.22;
-        r = tint * 0.96; g = tint * 0.92; b = tint * 0.85;
-        ao = 1.0 - seam * 0.48 - bolt * 0.35 - (1 - n1) * 0.12;
-        rough = 0.72 + n2 * 0.18 + seam * 0.12; metal = 0.03;
-        h = 0.6 + n1 * 0.22 + n2 * 0.08 - seam * 0.45 - bolt * 0.30;
-      } else if (layerId === 1) { // 1 铆钉锈蚀装甲钢（交错钢板 + 凸起铆钉 + 锈斑双材质 Rough/Metal）
-        const row = Math.floor(v * 2);
-        const uu = (u * 2 + (row & 1) * 0.5) % 1;
-        const vv = (v * 2) % 1;
-        const seam = (Math.min(uu, 1 - uu) < 0.024 || Math.min(vv, 1 - vv) < 0.024) ? 1.0 : 0.0;
-        const rx = ((uu * 8) % 1) - 0.5, ry = ((vv * 8) % 1) - 0.5;
-        const nearEdge = (uu < 0.12 || uu > 0.88 || vv < 0.12 || vv > 0.88) && !seam;
-        const rivet = (nearEdge && (rx * rx + ry * ry) < 0.075) ? 1.0 : 0.0;
-        const rust = clamp01((n1 - 0.44 + seam * 0.28) * 2.6);
-        const steel = 0.58 + n2 * 0.16;
-        r = steel * (1 - rust) + (0.64 + n2 * 0.15) * rust;
-        g = steel * 0.94 * (1 - rust) + (0.31 + n2 * 0.10) * rust;
-        b = steel * 0.88 * (1 - rust) + (0.16 + n2 * 0.06) * rust;
-        if (seam) { r *= 0.45; g *= 0.45; b *= 0.45; }
-        ao = 1.0 - seam * 0.55 - rust * 0.18;
-        rough = 0.30 + rust * 0.58 + n2 * 0.08;
-        metal = 0.92 * (1 - rust * 0.82);
-        h = 0.55 + rivet * 0.35 - seam * 0.48 - rust * 0.12 + n2 * 0.06;
-      } else if (layerId === 2) { // 2 峡谷层状红岩（水平沉积层理 + 侵蚀裂纹）
-        const warp = Math.sin(u * TAU * 2) * 0.06 + n1 * 0.12;
-        const strata = 0.5 + 0.5 * Math.sin((v + warp) * TAU * 6);
-        const crack = n2 < 0.12 ? (0.12 - n2) * 6.0 : 0.0;
-        r = 0.72 + strata * 0.22 - crack * 0.35;
-        g = 0.44 + strata * 0.16 - crack * 0.28;
-        b = 0.29 + strata * 0.10 - crack * 0.20;
-        ao = 0.95 - crack * 0.45 - (1 - strata) * 0.16;
-        rough = 0.82 + (1 - strata) * 0.14; metal = 0.02;
-        h = 0.35 + strata * 0.42 + n1 * 0.25 - crack * 0.45;
-      } else if (layerId === 3) { // 3 战术拉丝暗钢（机械肋条 + 细拉丝金属微纹）
-        const brush = periodicNoise(u * 0.25, v, 64, 73) * 0.12;
-        const gx = Math.min(u * 4 % 1, 1 - (u * 4 % 1));
-        const gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
-        const groove = (gx < 0.04 || gy < 0.03) ? 1.0 : 0.0;
-        const base = 0.52 + brush + n1 * 0.14 - groove * 0.26;
-        r = base * 0.86; g = base * 0.92; b = base * 1.02;
-        ao = 1.0 - groove * 0.45;
-        rough = 0.26 + brush * 1.1 + groove * 0.35; metal = 0.94 - groove * 0.25;
-        h = 0.65 - groove * 0.42 + brush * 0.25;
+        const rivet = (bx * bx + by * by) < 0.005 ? 1.0 : 0.0;
+        const base = 0.80 + brush + n2 * 0.08 - seam * 0.38;
+        r = base * 0.96; g = base * 0.98; b = base * 1.02;
+        ao = 1.0 - seam * 0.52; rough = 0.18 + brush * 0.9 + seam * 0.35; metal = 0.96 - seam * 0.25;
+        h = 0.62 + rivet * 0.32 - seam * 0.48 + brush * 0.20;
+      } else if (layerId === 1) { // 1 暖棕原木木板（清晰木纹年轮 + 交错拼板深缝）
+        const plank = Math.floor(v * 4), pv = (v * 4) % 1, pu = (u + (plank & 1) * 0.37) % 1;
+        const seam = (Math.min(pv, 1 - pv) < 0.045 || Math.min(pu, 1 - pu) < 0.014) ? 1.0 : 0.0;
+        const grain = 0.5 + 0.5 * Math.sin((v * 22 + fbmPeriodic(u * 0.35, v, 8, 29 + plank) * 4.2) * TAU);
+        const shade = (0.86 + (plank % 3) * 0.07) * (0.78 + grain * 0.24) * (1 - seam * 0.55);
+        r = 0.68 * shade; g = 0.44 * shade; b = 0.24 * shade;
+        ao = 1.0 - seam * 0.58 - (1 - grain) * 0.10; rough = 0.54 + (1 - grain) * 0.22 + seam * 0.20; metal = 0.0;
+        h = 0.60 + grain * 0.22 - seam * 0.52;
+      } else if (layerId === 2) { // 2 粗凿块石/花岗岩石材（交错石砖 + 粗糙麻面颗粒）
+        const row = Math.floor(v * 3), uu = (u * 2 + (row & 1) * 0.5) % 1, vv = (v * 3) % 1;
+        const mortar = (Math.min(uu, 1 - uu) < 0.036 || Math.min(vv, 1 - vv) < 0.045) ? 1.0 : 0.0;
+        const speckle = (n2 - 0.5) * 0.22;
+        const tone = 0.62 + n1 * 0.22 + speckle - mortar * 0.30;
+        r = tone * 0.98; g = tone * 0.95; b = tone * 0.90;
+        ao = 1.0 - mortar * 0.55 - (1 - n1) * 0.16; rough = 0.84 + n2 * 0.14; metal = 0.0;
+        h = 0.68 + n1 * 0.26 + n2 * 0.12 - mortar * 0.58;
+      } else if (layerId === 3) { // 3 高光工程涂漆塑料（光滑清漆 0.14 粗糙度 + 鲜明工程橙/工业面板压缝）
+        const gx = Math.min(u * 2 % 1, 1 - (u * 2 % 1)), gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
+        const groove = (gx < 0.026 || gy < 0.026) ? 1.0 : 0.0;
+        const micro = (n2 - 0.5) * 0.04;
+        r = (0.94 + micro) * (1 - groove * 0.42); g = (0.40 + micro) * (1 - groove * 0.42); b = (0.14 + micro) * (1 - groove * 0.42);
+        ao = 1.0 - groove * 0.48; rough = 0.14 + n2 * 0.06 + groove * 0.38; metal = 0.0;
+        h = 0.70 - groove * 0.46 + micro * 0.3;
       } else if (layerId === 4) { // 4 科幻能量信标（暗钢装甲框 + 发光青蓝能量导管）
         const bandV = Math.abs(((v * 4) % 1) - 0.5);
         const bandU = Math.abs(((u * 4) % 1) - 0.5);
@@ -106,11 +89,11 @@ function synthesizePbrLayer(layerId, size) {
           r = 0.32; g = 0.92 * pulse; b = 1.0;
           ao = 1.0; rough = 0.16; metal = 0.10; emis = 1.0; h = 0.35;
         } else {
-          const base = 0.34 + n1 * 0.16;
+          const base = 0.28 + n1 * 0.14;
           r = base * 0.85; g = base * 0.94; b = base * 1.06;
-          ao = 0.88 + n1 * 0.12; rough = 0.32 + n2 * 0.12; metal = 0.86; emis = 0.0; h = 0.72 + n2 * 0.08;
+          ao = 0.88 + n1 * 0.12; rough = 0.28 + n2 * 0.12; metal = 0.82; emis = 0.0; h = 0.72 + n2 * 0.08;
         }
-      } else if (layerId === 5) { // 5 荒漠风蚀沙波纹 + 碎砾
+      } else if (layerId === 5) { // 5 荒漠风蚀沙波纹 + 碎砾（地形专用）
         const ripple = 0.5 + 0.5 * Math.sin((u * 5 + v * 1.5 + n1 * 0.35) * TAU);
         const pebble = n2 > 0.87 ? 1.0 : 0.0;
         r = 0.78 + ripple * 0.14 - pebble * 0.22;
@@ -119,26 +102,23 @@ function synthesizePbrLayer(layerId, size) {
         ao = 0.86 + ripple * 0.14 - pebble * 0.15;
         rough = 0.86 + n2 * 0.12; metal = 0.0;
         h = 0.4 + ripple * 0.34 + pebble * 0.25 + n2 * 0.08;
-      } else if (layerId === 6) { // 6 氧化铜绿工业壳（铜板 + 缝隙铜绿锈蚀）
-        const gx = Math.min(u * 2 % 1, 1 - (u * 2 % 1));
-        const gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
-        const seam = (gx < 0.025 || gy < 0.025) ? 1.0 : 0.0;
-        const patina = clamp01((n1 - 0.38 + seam * 0.35) * 2.3);
-        r = 0.72 * (1 - patina) + 0.34 * patina;
-        g = 0.54 * (1 - patina) + 0.66 * patina;
-        b = 0.42 * (1 - patina) + 0.56 * patina;
-        if (seam) { r *= 0.5; g *= 0.5; b *= 0.5; }
-        ao = 1.0 - seam * 0.45 - patina * 0.12;
-        rough = 0.34 + patina * 0.48; metal = 0.88 * (1 - patina * 0.72);
-        h = 0.62 - seam * 0.45 + n1 * 0.16;
-      } else { // 7 焦黑玄武岩与微红炉渣裂缝
-        const crack = clamp01((0.26 - n1) * 5.0);
-        r = 0.30 + n2 * 0.12 + crack * 0.65;
-        g = 0.29 + n2 * 0.10 + crack * 0.24;
-        b = 0.28 + n2 * 0.10 + crack * 0.04;
-        ao = 0.90 - crack * 0.25;
-        rough = 0.74 + n2 * 0.20 - crack * 0.3; metal = 0.15; emis = crack * 0.85;
-        h = 0.68 - crack * 0.55 + n2 * 0.18;
+      } else if (layerId === 6) { // 6 抛光古铜/黄铜金属（高光金铜 + 缝隙铜绿锈蚀对比）
+        const gx = Math.min(u * 2 % 1, 1 - (u * 2 % 1)), gy = Math.min(v * 2 % 1, 1 - (v * 2 % 1));
+        const seam = (gx < 0.024 || gy < 0.024) ? 1.0 : 0.0;
+        const patina = clamp01((n1 - 0.52 + seam * 0.40) * 2.4);
+        r = 0.90 * (1 - patina) + 0.28 * patina; g = 0.72 * (1 - patina) + 0.66 * patina; b = 0.36 * (1 - patina) + 0.54 * patina;
+        if (seam) { r *= 0.48; g *= 0.48; b *= 0.48; }
+        ao = 1.0 - seam * 0.48 - patina * 0.12; rough = 0.22 + patina * 0.58; metal = 0.92 * (1 - patina * 0.78);
+        h = 0.64 - seam * 0.46 + n1 * 0.14;
+      } else { // 7 铆钉锈蚀重工铁甲（金属钢底与高粗糙红锈强对比）
+        const row = Math.floor(v * 2), uu = (u * 2 + (row & 1) * 0.5) % 1, vv = (v * 2) % 1;
+        const seam = (Math.min(uu, 1 - uu) < 0.024 || Math.min(vv, 1 - vv) < 0.024) ? 1.0 : 0.0;
+        const rust = clamp01((n1 - 0.42 + seam * 0.30) * 2.5);
+        const steel = 0.50 + n2 * 0.16;
+        r = steel * (1 - rust) + (0.64 + n2 * 0.14) * rust; g = steel * 0.94 * (1 - rust) + (0.28 + n2 * 0.08) * rust; b = steel * 0.90 * (1 - rust) + (0.14 + n2 * 0.05) * rust;
+        if (seam) { r *= 0.42; g *= 0.42; b *= 0.42; }
+        ao = 1.0 - seam * 0.52 - rust * 0.18; rough = 0.28 + rust * 0.60 + n2 * 0.08; metal = 0.90 * (1 - rust * 0.85);
+        h = 0.58 - seam * 0.48 - rust * 0.12 + n2 * 0.08;
       }
 
       albedo[o4] = Math.round(clamp01(r) * 255);

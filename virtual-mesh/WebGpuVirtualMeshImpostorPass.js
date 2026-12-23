@@ -28,6 +28,7 @@ struct VmPairItem { instanceId : u32, clusterId : u32, };
 @group(0) @binding(4) var impAlbedoArr : texture_2d_array<f32>;
 @group(0) @binding(5) var impNormalArr : texture_2d_array<f32>;
 @group(0) @binding(6) var impSampler : sampler;
+@group(0) @binding(7) var<storage, read> swVisBuf : array<u32>;
 
 const QUAD_POS : array<vec2<f32>, 6> = array<vec2<f32>, 6>(
   vec2<f32>(-0.5, 0.0), vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0),
@@ -68,8 +69,10 @@ fn bayer4x4(p : vec2<i32>) -> f32 {
 
 @fragment
 fn fsMain(in : ImpVsOut) -> @location(0) vec4<f32> {
+  // SW 软光栅深度守卫：所有 SW 软光栅 3D 建筑必比 >540m 广告牌更近，直接拒绝防止远牌穿透近处 3D 实体闪烁！
+  let swIdx = u32(in.clipPos.y) * uImp.modeAndPad.y + u32(in.clipPos.x);
+  if (swIdx < arrayLength(&swVisBuf) && swVisBuf[swIdx] != 0xffffffffu) { discard; }
   let alb = textureSample(impAlbedoArr, impSampler, in.uv, i32(in.layerIdx));
-  // 干净硬轮廓透明裁切（关闭 620..740m 屏门 Bayer Dither 重叠闪烁，780m 单点切换零屏门噪点！）
   if (alb.a < 0.45) { discard; }
   if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); } // 热力图青色=远距 Impostor
   let nTex = textureSample(impNormalArr, impSampler, in.uv, i32(in.layerIdx)).xyz * 2.0 - vec3<f32>(1.0);
@@ -142,26 +145,31 @@ export function createWebGpuVirtualMeshImpostorPass({ device, hdrFormat, meshMet
   const impUniformGpu = device.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const { albTex, nrmTex } = bakeProceduralImpostorTextures(device, archetypeCount, materials, 64);
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
-  const bg = device.createBindGroup({
-    layout: pipe.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: { buffer: impUniformGpu } }, { binding: 1, resource: { buffer: meshMetaGpu } },
-      { binding: 2, resource: { buffer: instanceGpu } }, { binding: 3, resource: { buffer: occludedCandGpu } },
-      { binding: 4, resource: albTex.createView({ dimension: '2d-array' }) },
-      { binding: 5, resource: nrmTex.createView({ dimension: '2d-array' }) }, { binding: 6, resource: sampler },
-    ],
-  });
+  let bg = null, boundSwBuf = null;
   const uBuf = new ArrayBuffer(144), uF32 = new Float32Array(uBuf), uU32 = new Uint32Array(uBuf);
   let disposed = false;
 
-  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 740, viewMode = 0 }) {
-    if (disposed || !hdrView || !depthView) return;
+  function encode(encoder, hdrView, depthView, impIndirectBuf, impIndirectOffset, { vp16, camPos3, camRight3, sunDir3, sunColor3, sunIntensity, fogDensity, impostorDist = 540, viewMode = 0, swVisBuf = null, width = 1 }) {
+    if (disposed || !hdrView || !depthView || !swVisBuf) return;
+    if (boundSwBuf !== swVisBuf) {
+      boundSwBuf = swVisBuf;
+      bg = device.createBindGroup({
+        layout: pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: impUniformGpu } }, { binding: 1, resource: { buffer: meshMetaGpu } },
+          { binding: 2, resource: { buffer: instanceGpu } }, { binding: 3, resource: { buffer: occludedCandGpu } },
+          { binding: 4, resource: albTex.createView({ dimension: '2d-array' }) },
+          { binding: 5, resource: nrmTex.createView({ dimension: '2d-array' }) }, { binding: 6, resource: sampler },
+          { binding: 7, resource: { buffer: swVisBuf } },
+        ],
+      });
+    }
     uF32.set(vp16, 0);
     uF32[16] = camPos3[0]; uF32[17] = camPos3[1]; uF32[18] = camPos3[2]; uF32[19] = fogDensity;
     uF32[20] = camRight3[0]; uF32[21] = camRight3[1]; uF32[22] = camRight3[2]; uF32[23] = impostorDist * 0.84;
     uF32[24] = sunDir3[0]; uF32[25] = sunDir3[1]; uF32[26] = sunDir3[2]; uF32[27] = sunIntensity;
     uF32[28] = sunColor3[0]; uF32[29] = sunColor3[1]; uF32[30] = sunColor3[2]; uF32[31] = impostorDist;
-    uU32[32] = viewMode; uU32[33] = maxImpostors; uU32[34] = impPairOffset;
+    uU32[32] = viewMode; uU32[33] = Math.max(1, width); uU32[34] = impPairOffset;
     device.queue.writeBuffer(impUniformGpu, 0, uBuf);
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: hdrView, loadOp: 'load', storeOp: 'store' }],
