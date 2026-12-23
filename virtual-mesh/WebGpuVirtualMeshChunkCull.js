@@ -337,7 +337,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       let cellS = ckSz / f32(subN);
       let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.28 + ciHash(hBase + 1u) * 0.44) * cellS;
       let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.28 + ciHash(hBase + 2u) * 0.44) * cellS;
-      let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.72 + ciHash(hBase + 4u) * 0.65;
+      let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.88 + ciHash(hBase + 4u) * 0.30;
       let midRaw = (hBase >> 4u) % meshLen;
       let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
       let matPick = (hBase >> 8u) % 7u; let matId = select(matPick, matPick + 1u, matPick >= 5u);

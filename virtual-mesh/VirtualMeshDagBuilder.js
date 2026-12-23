@@ -209,12 +209,14 @@ export function buildVirtualMeshDagToFtvm({ positions, indices, uvs = null, page
       // 强制锁边：任何 LOD 层级均无条件锁死开放边界边与外部组边界，绝不允许破面或撕裂！
       const simp = simplifyGroupBoundaryLocked(wPos, wIdx, targetTris, wUv, isFinal ? null : wLocked);
       let maxChildErr = 0; const spList = [computeMeshBounds(simp.positions).sphere];
-      let x0 = 1e30, y0 = 1e30, z0 = 1e30, x1 = -1e30, y1 = -1e30, z1 = -1e30;
       for (const ci of slice) { if (allClusters[ci].selfErr > maxChildErr) maxChildErr = allClusters[ci].selfErr; spList.push(allClusters[ci].selfLodSphere); }
-      for (const s of spList) { x0 = Math.min(x0, s[0] - s[3]); y0 = Math.min(y0, s[1] - s[3]); z0 = Math.min(z0, s[2] - s[3]); x1 = Math.max(x1, s[0] + s[3]); y1 = Math.max(y1, s[1] + s[3]); z1 = Math.max(z1, s[2] + s[3]); }
-      const gcx = (x0 + x1) * 0.5, gcy = (y0 + y1) * 0.5, gcz = (z0 + z1) * 0.5; let gcr = 0;
-      for (const s of spList) gcr = Math.max(gcr, Math.hypot(s[0] - gcx, s[1] - gcy, s[2] - gcz) + s[3]);
-      const groupSphere = [gcx, gcy, gcz, gcr];
+      let bestA = 0, bestB = 0, bestSpan = -1;
+      for (let i = 0; i < spList.length; i += 1) for (let j = i; j < spList.length; j += 1) {
+        const d = Math.hypot(spList[i][0] - spList[j][0], spList[i][1] - spList[j][1], spList[i][2] - spList[j][2]) + spList[i][3] + spList[j][3];
+        if (d > bestSpan) { bestSpan = d; bestA = i; bestB = j; }
+      }
+      let groupSphere = mergeBoundingSpheres(spList[bestA], spList[bestB]);
+      for (let i = 0; i < spList.length; i += 1) groupSphere = mergeBoundingSpheres(groupSphere, spList[i]);
       const groupErr = hasUv ? Math.max(maxChildErr + 1e-4, [0, 0.045, 0.11, 0.24, 0.48, 0.88, 1.45, 2.00, 2.80, 3.80][Math.min(nextLod, 9)]) : Math.max(maxChildErr + 1e-4, maxChildErr + Math.max(rootB.sphere[3] * 0.0018 * Math.pow(1.9, nextLod - 1), Math.min(rootB.sphere[3] * 0.0075 * Math.pow(1.95, nextLod - 1), simp.geometricError)));
       for (const ci of slice) { allClusters[ci].parentErr = groupErr; allClusters[ci].parentLodSphere = groupSphere; }
       const parents = partitionClustersAdjacency(simp.positions, simp.normals, simp.indices, nextLod, groupId, groupErr, rmn, rinv, simp.uvs);
