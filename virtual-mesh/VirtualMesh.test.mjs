@@ -27,6 +27,7 @@ import {
   VISBUFFER_EMPTY_PIXEL,
   createThreeVirtualMeshRenderer,
   packFtvmAssetsToGpuMegabuffer,
+  buildPagedAssetMetadata,
   DEFAULT_FT_PBR_MATERIALS,
   computeTexelSnappedCsmMatrices,
   WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE,
@@ -288,4 +289,63 @@ test('TC-VM-07: 两级 GPU Megabuffer rootSphere + 3-Cascade Texel-Snapped CSM �
   const zRoof = m0[2] * 0 + m0[6] * 20 + m0[10] * 0 + m0[14];
   const zGround = m0[2] * 0 + m0[6] * 0 + m0[10] * 0 + m0[14];
   assert.ok(zRoof < zGround, `屋顶光源深度 (${zRoof}) 必须小于地面 (${zGround}) 以匹配 compare:less`);
+});
+
+test('TC-VM-08: buildPagedAssetMetadata 零解码细页预计算每页偏移与 rootSphere + 独立 CLI ft-vm-bake.mjs 全模式端到端校验', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-vm-cli-'));
+  try {
+    const sphere = makeSphereLodMesh(20, 14, 2.5);
+    const meshJsonPath = path.join(tmpDir, 'hero_rock.json');
+    fs.writeFileSync(meshJsonPath, JSON.stringify({ positions: Array.from(sphere.positions), indices: Array.from(sphere.indices) }));
+    const cliPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'ft-vm-bake.mjs');
+
+    // 1. --mode asset
+    const outAsset = path.join(tmpDir, 'hero_rock.ftvm');
+    const assetOut = JSON.parse(execFileSync(process.execPath, [cliPath, '--mode', 'asset', '--input', meshJsonPath, '--output', outAsset, '--page-bytes', '8192'], { encoding: 'utf8' }));
+    assert.equal(assetOut.ok, true);
+    assert.ok(assetOut.pageCount >= 2, `8KB 页预算下应切分为 >=2 个流式页，实际 ${assetOut.pageCount}`);
+
+    // 验证 buildPagedAssetMetadata 纯 Header/ClusterMeta 阶段精确算出每页局部顶点与全局 pageId
+    const rawBytes = fs.readFileSync(outAsset);
+    const paged = buildPagedAssetMetadata([{ headerBuffer: rawBytes, url: '/mock/hero_rock.ftvm' }]);
+    assert.equal(paged.pageRecords.length, assetOut.pageCount);
+    assert.ok(paged.pageRecords.some((p) => p.isRoot), '必须标识至少 1 个永久钉驻根页');
+    assert.ok(paged.meshRanges[0].rootSphere[3] >= 2.4);
+
+    // 2. --mode inspect
+    const inspOut = JSON.parse(execFileSync(process.execPath, [cliPath, '--mode', 'inspect', '--input', outAsset], { encoding: 'utf8' }));
+    assert.equal(inspOut.ok, true);
+    assert.equal(inspOut.kind, 'ftvm_asset');
+    assert.equal(inspOut.pageCount, assetOut.pageCount);
+
+    // 3. --mode scene & --mode incremental（改 1 个区块，仅重烘 1 块，其余 100% 跳过）
+    const sceneManifestPath = path.join(tmpDir, 'scene.json');
+    const outChunksDir = path.join(tmpDir, 'chunks');
+    const sceneObj = {
+      chunkSize: 64,
+      pageBudgetBytes: 16384,
+      objects: [
+        { id: 'b0', mesh: 'hero_rock.json', position: [10, 0, 10], scale: 1.0 },
+        { id: 'b1', mesh: 'hero_rock.json', position: [90, 0, 10], scale: 1.2 },
+        { id: 'b2', mesh: 'hero_rock.json', position: [10, 0, 90], scale: 0.9 },
+      ],
+    };
+    fs.writeFileSync(sceneManifestPath, JSON.stringify(sceneObj));
+    const fullScene = JSON.parse(execFileSync(process.execPath, [cliPath, '--mode', 'scene', '--manifest', sceneManifestPath, '--out-dir', outChunksDir], { encoding: 'utf8' }));
+    assert.equal(fullScene.ok, true);
+    assert.equal(fullScene.totalChunks, 3);
+    assert.equal(fullScene.bakedChunks, 3);
+
+    // 仅修改 chunk_1_0 中 b1 的位置，增量重烘必须跳过其余 2 块
+    sceneObj.objects[1].position = [95, 0, 12];
+    fs.writeFileSync(sceneManifestPath, JSON.stringify(sceneObj));
+    const incScene = JSON.parse(execFileSync(process.execPath, [cliPath, '--mode', 'incremental', '--manifest', sceneManifestPath, '--out-dir', outChunksDir], { encoding: 'utf8' }));
+    assert.equal(incScene.ok, true);
+    assert.equal(incScene.bakedChunks, 1);
+    assert.equal(incScene.skippedChunks, 2);
+    assert.deepEqual(incScene.bakedKeys, ['chunk_1_0']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

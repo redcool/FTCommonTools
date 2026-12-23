@@ -14,6 +14,7 @@ struct VmClusterMeta {
   boundSphere : vec4<f32>, coneAndCutoff : vec4<f32>, lodErrors : vec4<f32>,
   geomRange : vec4<u32>, selfLodSphere : vec4<f32>, parentLodSphere : vec4<f32>,
 };
+struct VmGpuPageEntry { slotBaseVertex : u32, slotFirstIndex : u32, activeMinLod : u32, missingChildPage : u32, };
 struct VmInstanceTrs { posAndScale : vec4<f32>, rotAndMeta : vec4<f32>, };
 struct VmTaskTile { instanceId : u32, clusterStart : u32, clusterCount : u32, _pad : u32, };
 struct VmPairItem { instanceId : u32, clusterId : u32, };
@@ -25,6 +26,7 @@ struct VmIndirectDrawArgs { vertexCount : u32, instanceCount : atomic<u32>, firs
 @group(0) @binding(3) var<storage, read> taskTiles : array<VmTaskTile>;
 @group(0) @binding(4) var<storage, read_write> shadowDraws : array<VmPairItem>;
 @group(0) @binding(5) var<storage, read_write> shadowIndirect : VmIndirectDrawArgs;
+@group(0) @binding(6) var<storage, read> pageTable : array<VmGpuPageEntry>;
 
 fn smRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
   return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
@@ -46,16 +48,22 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(local_invocation_id) l
   let tau = uSc.camPosAndShadowTau.w;
   let tpm = uSc.projAndCounts.x;
   let maxD = u32(uSc.projAndCounts.z);
+  let pCnt = arrayLength(&pageTable);
 
   for (var k : u32 = 0u; k < 4u; k = k + 1u) {
     let localIdx = lid.x + k * 64u;
     if (localIdx >= tile.clusterCount) { break; }
     let cid = tile.clusterStart + localIdx;
     let clu = clusters[cid];
+    let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), pCnt - 1u)];
+    let cluLod = clu.geomRange.w;
+    if (pEntry.slotBaseVertex == 0xffffffffu || cluLod < pEntry.activeMinLod) { continue; }
 
-    // 正交阴影图物理精确纹素误差：亚纹素细节绝不浪费光栅化，远级联自动落至粗根簇（提速 4~8× 且零画质损失）
-    if (smEvalOrthoErr(clu.lodErrors.x * s, tpm) > tau) { continue; }
-    if (smEvalOrthoErr(clu.lodErrors.y * s, tpm) <= tau) { continue; }
+    // 正交阴影图物理精确纹素误差 + 单一流式前沿层 activeMinLod 回退（严格 0 重叠 0 破洞）
+    let selfErr = smEvalOrthoErr(clu.lodErrors.x * s, tpm);
+    let parErr = smEvalOrthoErr(clu.lodErrors.y * s, tpm);
+    if (parErr <= tau) { continue; }
+    if (selfErr > tau && cluLod > pEntry.activeMinLod) { continue; }
 
     let wc = inst.posAndScale.xyz + smRotY(clu.boundSphere.xyz, cr, sr) * s;
     let wr = clu.boundSphere.w * s;
@@ -78,6 +86,7 @@ struct VmClusterMeta {
   boundSphere : vec4<f32>, coneAndCutoff : vec4<f32>, lodErrors : vec4<f32>,
   geomRange : vec4<u32>, selfLodSphere : vec4<f32>, parentLodSphere : vec4<f32>,
 };
+struct VmGpuPageEntry { slotBaseVertex : u32, slotFirstIndex : u32, activeMinLod : u32, missingChildPage : u32, };
 struct VmInstanceTrs { posAndScale : vec4<f32>, rotAndMeta : vec4<f32>, };
 struct VmPairItem { instanceId : u32, clusterId : u32, };
 struct VmPackedVertex { posAndU : vec4<f32>, normAndV : vec4<f32>, };
@@ -88,6 +97,7 @@ struct VmPackedVertex { posAndU : vec4<f32>, normAndV : vec4<f32>, };
 @group(0) @binding(3) var<storage, read> shadowDraws : array<VmPairItem>;
 @group(0) @binding(4) var<storage, read> vertices : array<VmPackedVertex>;
 @group(0) @binding(5) var<storage, read> indices : array<u32>;
+@group(0) @binding(6) var<storage, read> pageTable : array<VmGpuPageEntry>;
 
 fn svRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
   return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
@@ -98,8 +108,9 @@ fn main(@builtin(vertex_index) vid : u32, @builtin(instance_index) drawIdx : u32
   if (drawIdx >= arrayLength(&shadowDraws)) { return vec4<f32>(0.0, 0.0, 2.0, 1.0); }
   let draw = shadowDraws[drawIdx];
   let clu = clusters[draw.clusterId];
-  if (vid >= clu.geomRange.y) { return vec4<f32>(0.0, 0.0, 2.0, 1.0); }
-  let v = vertices[clu.geomRange.z + indices[clu.geomRange.x + vid]];
+  let pEntry = pageTable[min(u32(max(0.0, round(clu.lodErrors.z))), arrayLength(&pageTable) - 1u)];
+  if (vid >= clu.geomRange.y || pEntry.slotBaseVertex == 0xffffffffu) { return vec4<f32>(0.0, 0.0, 2.0, 1.0); }
+  let v = vertices[pEntry.slotBaseVertex + clu.geomRange.z + indices[pEntry.slotFirstIndex + clu.geomRange.x + vid]];
   let inst = instances[draw.instanceId];
   let wp = inst.posAndScale.xyz + svRotY(v.posAndU.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * inst.posAndScale.w;
   var clip = uCam.lightViewProj * vec4<f32>(wp, 1.0);
@@ -195,7 +206,8 @@ fn evalSh9Irradiance(n : vec3<f32>) -> vec3<f32> {
   return max(irr, vec3<f32>(0.04, 0.045, 0.055));
 }
 
-fn sampleCsmPcf9(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>, fragXy : vec2<f32>) -> f32 {
+// Power 包 4 档统一零变体阴影过滤：1=Hard 1-Tap | 2=Power 左上角 L 型 3-Tap(0.2/0.4/0.4, 锐利不糊默认) | 3=Power 对称十字 5-Tap | 4=9-Tap 旋转 Poisson 柔边(PCSS 预留)
+fn sampleCsmShadow(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>, fragXy : vec2<f32>, filterMode : u32) -> f32 {
   let biasScale = select(select(0.08, 0.22, cascade == 1), 0.55, cascade >= 2);
   let wpBiased = wp + n * biasScale;
   let clip = lvp * vec4<f32>(wpBiased, 1.0);
@@ -206,9 +218,31 @@ fn sampleCsmPcf9(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>
   let inBounds = u >= 0.01 && u <= 0.99 && v >= 0.01 && v <= 0.99 && z >= 0.0 && z <= 1.0;
   let uvSafe = clamp(vec2<f32>(u, v), vec2<f32>(0.002), vec2<f32>(0.998));
   let zSafe = clamp(z - 0.0012, 0.0, 1.0);
+  let texel = 1.0 / max(uRes.cascadeSplits.w, 256.0);
+  let psize = texel * max(0.5, uRes.sunColorAndBias.w);
+
+  if (filterMode == 1u) { // Hard 1-Tap (硬件 2×2 双线性比较)
+    let c0 = textureSampleCompareLevel(csmTex, shadowCmpSampler, uvSafe, cascade, zSafe);
+    return select(1.0, c0, inBounds);
+  }
+  if (filterMode == 2u) { // Power 包左上角 3-Tap（0.2 中心 + 0.4 左 + 0.4 上：极速锐利零噪点不发糊！）
+    let c0 = textureSampleCompareLevel(csmTex, shadowCmpSampler, uvSafe, cascade, zSafe);
+    let cL = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(-psize, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    let cT = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(0.0, -psize), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    return select(1.0, c0 * 0.2 + cL * 0.4 + cT * 0.4, inBounds);
+  }
+  if (filterMode == 3u) { // Power 包桌面 5-Tap 十字（0.2 中心 + 0.25 左/上 + 0.15 右/下：对称锐利零噪点）
+    let c0 = textureSampleCompareLevel(csmTex, shadowCmpSampler, uvSafe, cascade, zSafe);
+    let cL = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(-psize, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    let cT = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(0.0, -psize), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    let cR = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(psize, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    let cB = textureSampleCompareLevel(csmTex, shadowCmpSampler, clamp(uvSafe + vec2<f32>(0.0, psize), vec2<f32>(0.001), vec2<f32>(0.999)), cascade, zSafe);
+    return select(1.0, c0 * 0.2 + (cL + cT) * 0.25 + (cR + cB) * 0.15, inBounds);
+  }
+  // 4u = 9-Tap 旋转 Poisson-Disk PCF 柔和宽半影（预留 PCSS 接触硬化扩展位）
   let ang = hash21(fragXy) * 6.2831853;
   let ca = cos(ang); let sa = sin(ang);
-  let radius = uRes.sunColorAndBias.w / max(uRes.cascadeSplits.w, 256.0);
+  let radius = texel * max(1.0, uRes.sunColorAndBias.w * 1.4);
   var sum : f32 = 0.0;
   for (var k : u32 = 0u; k < 9u; k = k + 1u) {
     let o = POISSON9[k];
@@ -219,26 +253,27 @@ fn sampleCsmPcf9(wp : vec3<f32>, n : vec3<f32>, cascade : i32, lvp : mat4x4<f32>
 }
 
 fn evalFtPbrShadow(wp : vec3<f32>, n : vec3<f32>, viewDist : f32, fragXy : vec2<f32>) -> vec2<f32> {
-  if (uRes.resolutionAndMode.w == 0u) { return vec2<f32>(1.0, 0.0); }
+  let fm = uRes.resolutionAndMode.w;
+  if (fm == 0u) { return vec2<f32>(1.0, 0.0); }
   let sp0 = uRes.cascadeSplits.x; let sp1 = uRes.cascadeSplits.y; let sp2 = uRes.cascadeSplits.z;
   if (viewDist < sp0) {
-    let s0 = sampleCsmPcf9(wp, n, 0, uRes.lightVP0, fragXy);
+    let s0 = sampleCsmShadow(wp, n, 0, uRes.lightVP0, fragXy, fm);
     if (viewDist > sp0 * 0.85) {
-      let s1 = sampleCsmPcf9(wp, n, 1, uRes.lightVP1, fragXy);
+      let s1 = sampleCsmShadow(wp, n, 1, uRes.lightVP1, fragXy, fm);
       return vec2<f32>(mix(s0, s1, smoothstep(sp0 * 0.85, sp0, viewDist)), 0.0);
     }
     return vec2<f32>(s0, 0.0);
   }
   if (viewDist < sp1) {
-    let s1 = sampleCsmPcf9(wp, n, 1, uRes.lightVP1, fragXy);
+    let s1 = sampleCsmShadow(wp, n, 1, uRes.lightVP1, fragXy, fm);
     if (viewDist > sp1 * 0.85) {
-      let s2 = sampleCsmPcf9(wp, n, 2, uRes.lightVP2, fragXy);
+      let s2 = sampleCsmShadow(wp, n, 2, uRes.lightVP2, fragXy, fm);
       return vec2<f32>(mix(s1, s2, smoothstep(sp1 * 0.85, sp1, viewDist)), 1.0);
     }
     return vec2<f32>(s1, 1.0);
   }
   if (viewDist < sp2) {
-    let s2 = sampleCsmPcf9(wp, n, 2, uRes.lightVP2, fragXy);
+    let s2 = sampleCsmShadow(wp, n, 2, uRes.lightVP2, fragXy, fm);
     return vec2<f32>(mix(s2, 1.0, smoothstep(sp2 * 0.85, sp2, viewDist)), 2.0);
   }
   return vec2<f32>(1.0, 2.0);

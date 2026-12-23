@@ -1,8 +1,11 @@
 {
   "name": "ft-common-tools",
-  "version": "0.2.2.0",
+  "version": "0.2.3.0",
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
+  "bin": {
+    "ft-vm-bake": "./virtual-mesh/ft-vm-bake.mjs"
+  },
   "private": true,
   "license": "MIT",
   "engines": {

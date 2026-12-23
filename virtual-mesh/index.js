@@ -66,6 +66,11 @@ export {
 } from './WebGpuVirtualMeshCsm.js';
 
 export {
+  buildPagedAssetMetadata,
+  createWebGpuVirtualMeshPagePool,
+} from './WebGpuVirtualMeshPagePool.js';
+
+export {
   createThreeFtNaniteRenderer,
   createThreeFtNaniteRenderer as createThreeVirtualMeshRenderer,
 } from './ThreeVirtualMeshAdapter.js';

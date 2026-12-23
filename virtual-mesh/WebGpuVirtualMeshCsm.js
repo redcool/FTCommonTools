@@ -1,6 +1,5 @@
-// WebGpuVirtualMeshCsm.js — WebGPU 3-Cascade GPU-Driven CSM 阴影模块（Texel-Snapped 正交投影 + 零回读 GPU 实例/簇双级剔除 + 仅 3 次 drawIndirect 覆盖亿级面阴影，FTCommonTools v0.2.2.0 · <=255L）。
-// 严格遵循 WebGPU 单编码器多级联隔离规范：3 份独立 Uniform/Indirect 缓冲避免 queue.writeBuffer 互相覆盖，
-// 零 Three.js/DOM 静态依赖、零跨模块 import，预留 PCSS blocker-search 采样器接口位。
+// WebGpuVirtualMeshCsm.js — WebGPU 3-Cascade GPU-Driven CSM 阴影模块（Texel-Snapped 正交投影 + 物理正交纹素误差 LOD + 级联分帧刷新 + GPU Page Pool 零破洞直读，FTCommonTools v0.2.3.0 · <=275L）。
+// 零 Three.js/DOM 静态依赖、零跨模块 import，3 级联独立缓冲 0 覆盖竞态，平均仅 1.75 Shadow DrawCalls/帧！
 
 import { extractFrustumPlanes6Into } from './VirtualMeshDagSelector.js';
 import {
@@ -11,31 +10,12 @@ import {
 const MAX_VERTS_PER_INDIRECT_CLUSTER = 128 * 3;
 const CASCADE_COUNT = 3;
 
-function normalize3(x, y, z) {
-  const len = Math.hypot(x, y, z) || 1;
-  return [x / len, y / len, z / len];
-}
+function normalize3(x, y, z) { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; }
+function cross3(ax, ay, az, bx, by, bz) { return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]; }
 
-function cross3(ax, ay, az, bx, by, bz) {
-  return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
-}
-
-/**
- * 计算 3 级联 Texel-Snapped 光源正交 ViewProj 矩阵与 6 视锥平面（列主序 OpenGL NDC Z∈[-1,1]，防阴影抖动闪烁）。
- * @param {number[]|Float32Array} camPos3 主相机世界坐标
- * @param {number[]|Float32Array} camForward3 主相机前向单位向量
- * @param {number[]|Float32Array} sunDir3 指向太阳的单位向量
- * @param {number[]} splits3 3 级联最远距离，例如 [48, 155, 420]
- * @param {number} shadowMapSize 单级联阴影图分辨率（默认 1024）
- */
-export function computeTexelSnappedCsmMatrices(
-  camPos3,
-  camForward3,
-  sunDir3,
-  splits3 = [52, 165, 440],
-  shadowMapSize = 1024
-) {
-  const zAxis = normalize3(sunDir3[0], sunDir3[1], sunDir3[2]); // +Z 指向光源
+/** 计算 3 级联 Texel-Snapped 光源正交 ViewProj 矩阵与 6 视锥平面（列主序 OpenGL NDC Z∈[-1,1]）。 */
+export function computeTexelSnappedCsmMatrices(camPos3, camForward3, sunDir3, splits3 = [52, 165, 440], shadowMapSize = 1024) {
+  const zAxis = normalize3(sunDir3[0], sunDir3[1], sunDir3[2]);
   const upRef = Math.abs(zAxis[1]) > 0.97 ? [0, 0, 1] : [0, 1, 0];
   const xRaw = cross3(upRef[0], upRef[1], upRef[2], zAxis[0], zAxis[1], zAxis[2]);
   const xAxis = normalize3(xRaw[0], xRaw[1], xRaw[2]);
@@ -59,7 +39,6 @@ export function computeTexelSnappedCsmMatrices(
     const halfDepth = Math.max(220, halfExt * 2.2);
     const texelWorld = (halfExt * 2) / Math.max(64, shadowMapSize);
 
-    // Texel Snapping：在光源正交平面把中心对齐到整数纹素网格，根治相机平移时阴影边缘锯齿爬行
     const lx = Math.floor((fx * xAxis[0] + fy * xAxis[1] + fz * xAxis[2]) / texelWorld) * texelWorld;
     const ly = Math.floor((fx * yAxis[0] + fy * yAxis[1] + fz * yAxis[2]) / texelWorld) * texelWorld;
     const lz = fx * zAxis[0] + fy * zAxis[1] + fz * zAxis[2];
@@ -72,13 +51,10 @@ export function computeTexelSnappedCsmMatrices(
     const tz = -(zAxis[0] * ex + zAxis[1] * ey + zAxis[2] * ez);
 
     const invE = 1 / halfExt;
-    const nearZ = 1.0;
-    const farZ = halfDepth * 2.1;
+    const nearZ = 1.0, farZ = halfDepth * 2.1;
     const invSpanZ = 1 / (farZ - nearZ);
-    const sz = -2 * invSpanZ;
-    const oz = -(farZ + nearZ) * invSpanZ;
+    const sz = -2 * invSpanZ, oz = -(farZ + nearZ) * invSpanZ;
 
-    // 列主序 P_ortho * V_light（直接匹配 WGSL clip.z = clip.z * 0.5 + clip.w * 0.5 与 compare:'less'）
     const m = matrices[c];
     m[0] = xAxis[0] * invE;  m[1] = yAxis[0] * invE;  m[2] = zAxis[0] * sz;  m[3] = 0;
     m[4] = xAxis[1] * invE;  m[5] = yAxis[1] * invE;  m[6] = zAxis[1] * sz;  m[7] = 0;
@@ -89,7 +65,7 @@ export function computeTexelSnappedCsmMatrices(
   return { matrices, planes, halfExtents, splits: splits3 };
 }
 
-/** 创建 3-Cascade GPU-Driven CSM 阴影子管线（共享 Megabuffer，零 CPU 物体循环，仅 3 次 drawIndirect）。 */
+/** 创建 3-Cascade GPU-Driven CSM 阴影子管线（支持 C0/C1/C2 级联分帧刷新与 GPU Page Pool 绑定）。 */
 export function createWebGpuVirtualMeshCsm({
   device,
   instanceCullPipeline,
@@ -98,10 +74,13 @@ export function createWebGpuVirtualMeshCsm({
   clustersGpu,
   verticesGpu,
   indicesGpu,
+  pageTableGpu,
+  dummyHiZView,
   maxTaskTiles = 65535,
   maxShadowDraws = 262144,
   shadowMapSize = 1024,
   splits = [52, 165, 440],
+  enableTimeSlicing = true,
 }) {
   const safeSize = Math.max(256, Math.min(2048, Math.trunc(shadowMapSize)));
   const safeTiles = Math.max(256, Math.min(65535, Math.trunc(maxTaskTiles)));
@@ -113,20 +92,14 @@ export function createWebGpuVirtualMeshCsm({
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
   const csmArrayView = csmTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: CASCADE_COUNT });
-  const csmLayerViews = [0, 1, 2].map((layer) =>
-    csmTex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 })
-  );
+  const csmLayerViews = [0, 1, 2].map((layer) => csmTex.createView({ dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1 }));
   const shadowCmpSampler = device.createSampler({
-    compare: 'less',
-    magFilter: 'linear',
-    minFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
+    compare: 'less', magFilter: 'linear', minFilter: 'linear',
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
   });
 
   const shadowCullPipeline = device.createComputePipeline({
-    layout: 'auto',
-    compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE }), entryPoint: 'main' },
+    layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_SHADOW_CULL_COMPUTE }), entryPoint: 'main' },
   });
   const shadowRenderPipeline = device.createRenderPipeline({
     layout: 'auto',
@@ -137,10 +110,10 @@ export function createWebGpuVirtualMeshCsm({
 
   const shadowTaskTilesGpu = device.createBuffer({ size: safeTiles * 16, usage: GPUBufferUsage.STORAGE });
   const shadowDrawsGpu = device.createBuffer({ size: safeDraws * 8, usage: GPUBufferUsage.STORAGE });
+  const dummyOcclCandGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE });
+  const dummyCullFbGpu = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE });
 
-  // 3 份独立级联 Uniform / Indirect 缓冲，确保单 CommandEncoder 内 3 级联零覆盖竞态
-  const instUniforms = [], cullUniforms = [], camUniforms = [];
-  const tileDispatches = [], shadowIndirects = [];
+  const instUniforms = [], cullUniforms = [], camUniforms = [], tileDispatches = [], shadowIndirects = [];
   const instBindGroups = [], cullBindGroups = [], renderBindGroups = [];
   for (let c = 0; c < CASCADE_COUNT; c += 1) {
     const iu = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -148,14 +121,14 @@ export function createWebGpuVirtualMeshCsm({
     const vu = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const td = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
     const si = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
-    instUniforms.push(iu); cullUniforms.push(cu); camUniforms.push(vu);
-    tileDispatches.push(td); shadowIndirects.push(si);
+    instUniforms.push(iu); cullUniforms.push(cu); camUniforms.push(vu); tileDispatches.push(td); shadowIndirects.push(si);
     instBindGroups.push(device.createBindGroup({
       layout: instanceCullPipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: iu } }, { binding: 1, resource: { buffer: meshesGpu } },
         { binding: 2, resource: { buffer: instancesGpu } }, { binding: 3, resource: { buffer: shadowTaskTilesGpu } },
-        { binding: 4, resource: { buffer: td } },
+        { binding: 4, resource: { buffer: td } }, { binding: 5, resource: dummyHiZView },
+        { binding: 6, resource: { buffer: dummyOcclCandGpu } }, { binding: 7, resource: { buffer: dummyCullFbGpu } },
       ],
     }));
     cullBindGroups.push(device.createBindGroup({
@@ -164,6 +137,7 @@ export function createWebGpuVirtualMeshCsm({
         { binding: 0, resource: { buffer: cu } }, { binding: 1, resource: { buffer: clustersGpu } },
         { binding: 2, resource: { buffer: instancesGpu } }, { binding: 3, resource: { buffer: shadowTaskTilesGpu } },
         { binding: 4, resource: { buffer: shadowDrawsGpu } }, { binding: 5, resource: { buffer: si } },
+        { binding: 6, resource: { buffer: pageTableGpu } },
       ],
     }));
     renderBindGroups.push(device.createBindGroup({
@@ -172,26 +146,44 @@ export function createWebGpuVirtualMeshCsm({
         { binding: 0, resource: { buffer: vu } }, { binding: 1, resource: { buffer: clustersGpu } },
         { binding: 2, resource: { buffer: instancesGpu } }, { binding: 3, resource: { buffer: shadowDrawsGpu } },
         { binding: 4, resource: { buffer: verticesGpu } }, { binding: 5, resource: { buffer: indicesGpu } },
+        { binding: 6, resource: { buffer: pageTableGpu } },
       ],
     }));
   }
 
-  const instCpu = new Float32Array(52);
-  const cullCpu = new Float32Array(48);
+  const instCpu = new Float32Array(52), cullCpu = new Float32Array(48);
   const resetTileCpu = new Uint32Array([0, 1, 1, 0]);
   const resetDrawCpu = new Uint32Array([MAX_VERTS_PER_INDIRECT_CLUSTER, 0, 0, 0]);
   const curSplits = [splits[0] || 52, splits[1] || 165, splits[2] || 440];
-  let lastMatrices = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
-  let disposed = false;
+  const cachedMatrices = [new Float32Array(16), new Float32Array(16), new Float32Array(16)];
+  const lastSun = new Float32Array([99, 99, 99]);
+  const lastCam = new Float32Array([9e9, 9e9, 9e9]);
+  let timeSlicingOn = Boolean(enableTimeSlicing);
+  let lastRenderedCascades = 3;
+  let csmFrame = 0, disposed = false;
 
-  /** 准备 3 级联矩阵并写入全部 GPU Uniform（必须在 encoder 提交前调用），然后录制 3 级联 GPU 剔除 + 深度光栅。 */
-  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 1.6 }) {
-    if (disposed || instanceCount <= 0) return lastMatrices;
+  function renderCascades(encoder, { camPos3, camForward3, sunDir3, projScale, nearPlane, instanceCount, shadowErrorTexels = 1.6, forceAll = false }) {
+    if (disposed || instanceCount <= 0) return cachedMatrices;
+    csmFrame += 1;
+    const sunChanged = Math.hypot(sunDir3[0] - lastSun[0], sunDir3[1] - lastSun[1], sunDir3[2] - lastSun[2]) > 0.0015;
+    const camJumped = Math.hypot(camPos3[0] - lastCam[0], camPos3[1] - lastCam[1], camPos3[2] - lastCam[2]) > 10.0;
+    const needAll = forceAll || csmFrame <= 2 || sunChanged || camJumped || !timeSlicingOn;
+    lastSun[0] = sunDir3[0]; lastSun[1] = sunDir3[1]; lastSun[2] = sunDir3[2];
+    lastCam[0] = camPos3[0]; lastCam[1] = camPos3[1]; lastCam[2] = camPos3[2];
+
     const { matrices, planes, halfExtents } = computeTexelSnappedCsmMatrices(camPos3, camForward3, sunDir3, curSplits, safeSize);
-    lastMatrices = matrices;
     const instWg = Math.ceil(instanceCount / 64);
+    const activeFlags = [
+      true,
+      needAll || (csmFrame % 2 === 0),
+      needAll || (csmFrame % 4 === 0),
+    ];
 
+    let renderedCount = 0;
     for (let c = 0; c < CASCADE_COUNT; c += 1) {
+      if (!activeFlags[c]) continue;
+      renderedCount += 1;
+      cachedMatrices[c].set(matrices[c]);
       const orthoTexelsPerMeter = safeSize / Math.max(1, halfExtents[c] * 2);
       instCpu.set(matrices[c], 0);
       instCpu[16] = camPos3[0]; instCpu[17] = camPos3[1]; instCpu[18] = camPos3[2]; instCpu[19] = projScale;
@@ -202,7 +194,7 @@ export function createWebGpuVirtualMeshCsm({
       cullCpu.set(matrices[c], 0);
       cullCpu.set(planes[c], 16);
       cullCpu[40] = camPos3[0]; cullCpu[41] = camPos3[1]; cullCpu[42] = camPos3[2];
-      cullCpu[43] = shadowErrorTexels * (1 + c * 0.45); // 物理正交阴影纹素误差（自动剔除全部亚纹素高模面）
+      cullCpu[43] = shadowErrorTexels * (1 + c * 0.45);
       cullCpu[44] = orthoTexelsPerMeter; cullCpu[45] = nearPlane; cullCpu[46] = safeDraws; cullCpu[47] = c;
 
       device.queue.writeBuffer(instUniforms[c], 0, instCpu);
@@ -211,8 +203,10 @@ export function createWebGpuVirtualMeshCsm({
       device.queue.writeBuffer(tileDispatches[c], 0, resetTileCpu);
       device.queue.writeBuffer(shadowIndirects[c], 0, resetDrawCpu);
     }
+    lastRenderedCascades = renderedCount;
 
     for (let c = 0; c < CASCADE_COUNT; c += 1) {
+      if (!activeFlags[c]) continue;
       const pInst = encoder.beginComputePass();
       pInst.setPipeline(instanceCullPipeline);
       pInst.setBindGroup(0, instBindGroups[c]);
@@ -227,36 +221,29 @@ export function createWebGpuVirtualMeshCsm({
 
       const pDepth = encoder.beginRenderPass({
         colorAttachments: [],
-        depthStencilAttachment: {
-          view: csmLayerViews[c],
-          depthClearValue: 1.0,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
+        depthStencilAttachment: { view: csmLayerViews[c], depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
       });
       pDepth.setPipeline(shadowRenderPipeline);
       pDepth.setBindGroup(0, renderBindGroups[c]);
       pDepth.drawIndirect(shadowIndirects[c], 0);
       pDepth.end();
     }
-    return matrices;
+    return cachedMatrices;
   }
 
+  function setTimeSlicingEnabled(v) { timeSlicingOn = Boolean(v); }
   function dispose() {
     if (disposed) return;
     disposed = true;
     csmTex?.destroy();
-    shadowTaskTilesGpu?.destroy();
-    shadowDrawsGpu?.destroy();
-    [...instUniforms, ...cullUniforms, ...camUniforms, ...tileDispatches, ...shadowIndirects].forEach((b) => b?.destroy());
+    [shadowTaskTilesGpu, shadowDrawsGpu, dummyOcclCandGpu, dummyCullFbGpu, ...instUniforms, ...cullUniforms, ...camUniforms, ...tileDispatches, ...shadowIndirects].forEach((b) => b?.destroy());
   }
 
   return {
-    csmArrayView,
-    shadowCmpSampler,
-    shadowMapSize: safeSize,
-    splits: curSplits,
-    renderCascades,
+    csmArrayView, shadowCmpSampler, shadowMapSize: safeSize, splits: curSplits,
+    renderCascades, setTimeSlicingEnabled,
+    get isTimeSlicingEnabled() { return timeSlicingOn; },
+    get lastRenderedCascades() { return lastRenderedCascades; },
     dispose,
   };
 }
