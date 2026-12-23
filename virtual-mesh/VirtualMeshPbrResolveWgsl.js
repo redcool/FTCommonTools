@@ -355,7 +355,7 @@ fn main(@builtin(position) fragCoord : vec4<f32>) -> @location(0) vec4<f32> {
   let shadow = shRes.x;
   let mode = uRes.resolutionAndMode.z;
 
-  if (mode == 1u) { return vec4<f32>(vmHashRgb((draw.clusterId * 2654435761u) ^ (draw.instanceId * 73856093u)) * (0.35 + 0.65 * ndl), 1.0); }
+  if (mode == 1u) { return vec4<f32>(vmHashRgb((draw.clusterId * 2654435761u) ^ (bitcast<u32>(inst.posAndScale.x) * 73856093u) ^ (bitcast<u32>(inst.posAndScale.z) * 19349663u)) * (0.35 + 0.65 * ndl), 1.0); }
   if (mode == 2u) { return vec4<f32>(vmLodRgb(clu.geomRange.w) * (0.35 + 0.65 * ndl), 1.0); }
   if (mode == 3u) { return vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0); }
   if (mode == 4u) {

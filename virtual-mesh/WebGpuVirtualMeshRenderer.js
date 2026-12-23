@@ -384,6 +384,8 @@ export async function createWebGpuVirtualMeshRenderer({
     const sx = Number(dx) || 0, sy = Number(dy) || 0, sz = Number(dz) || 0;
     for (let i = 0; i < explicitInstCount; i += 1) { const o = i * 8; instF32[o] += sx; instF32[o + 1] += sy; instF32[o + 2] += sz; }
     device.queue.writeBuffer(instanceGpu, 0, new Uint8Array(instData, 0, explicitInstCount * 32));
+    chunkCull.applyOriginShift(sx, sy, sz);
+    hasPrevVp = false;
   }
 
   function setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.0)); }

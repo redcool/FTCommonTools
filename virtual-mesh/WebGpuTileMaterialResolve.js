@@ -257,7 +257,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
   let shRes = evalFtPbrShadow(wp, nGeom, viewDist, fragXy); let shadow = shRes.x;
   let mode = uRes.resolutionAndMode.z;
 
-  if (mode == 1u) { textureStore(hdrOutTex, coord, vec4<f32>(vmHashRgb((draw.clusterId * 2654435761u) ^ (draw.instanceId * 73856093u)) * (0.35 + 0.65 * ndl), 1.0)); return; }
+  if (mode == 1u) { textureStore(hdrOutTex, coord, vec4<f32>(vmHashRgb((draw.clusterId * 2654435761u) ^ (bitcast<u32>(inst.posAndScale.x) * 73856093u) ^ (bitcast<u32>(inst.posAndScale.z) * 19349663u)) * (0.35 + 0.65 * ndl), 1.0)); return; }
   if (mode == 2u) { textureStore(hdrOutTex, coord, vec4<f32>(vmLodRgb(clu.geomRange.w) * (0.35 + 0.65 * ndl), 1.0)); return; }
   if (mode == 3u) { textureStore(hdrOutTex, coord, vec4<f32>(n * 0.5 + vec3<f32>(0.5), 1.0)); return; }
   if (mode == 4u) {

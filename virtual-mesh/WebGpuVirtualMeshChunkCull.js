@@ -433,8 +433,10 @@ export function createWebGpuChunkCullSubsystem({
   const chunkInstPipe = device.createComputePipeline({
     layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE }), entryPoint: 'main' },
   });
-  const chunkGpu = device.createBuffer({ size: Math.max(32, (chunkData.chunkBytes.byteLength + 3) & ~3), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(chunkGpu, 0, chunkData.chunkBytes);
+  const chunkCpu = new Uint8Array(chunkData.chunkBytes);
+  const chunkF32 = new Float32Array(chunkCpu.buffer, chunkCpu.byteOffset, chunkCpu.byteLength >> 2);
+  const chunkGpu = device.createBuffer({ size: Math.max(32, (chunkCpu.byteLength + 3) & ~3), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(chunkGpu, 0, chunkCpu);
   const instTilesGpu = device.createBuffer({ size: maxInstTiles * 16, usage: GPUBufferUsage.STORAGE });
   const instTileDispatchGpu = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const resetDisp = new Uint32Array([0, 1, 1, 0]);
@@ -475,8 +477,13 @@ export function createWebGpuChunkCullSubsystem({
     pIn.setPipeline(chunkInstPipe); pIn.setBindGroup(0, chunkInstBg); pIn.dispatchWorkgroupsIndirect(instTileDispatchGpu, 0); pIn.end();
   }
 
+  function applyOriginShift(sx, sy, sz) {
+    if (disposed) return;
+    for (let i = 0; i < chunkData.chunkCount; i += 1) { const o = i * 8; chunkF32[o] += sx; chunkF32[o + 1] += sy; chunkF32[o + 2] += sz; }
+    device.queue.writeBuffer(chunkGpu, 0, chunkCpu);
+  }
   function dispose() { if (disposed) return; disposed = true; chunkGpu.destroy(); instTilesGpu.destroy(); instTileDispatchGpu.destroy(); }
-  return { chunkCount: chunkData.chunkCount, instTileDispatchGpu, encodePasses, dispose };
+  return { chunkCount: chunkData.chunkCount, instTileDispatchGpu, encodePasses, applyOriginShift, dispose };
 }
 
 

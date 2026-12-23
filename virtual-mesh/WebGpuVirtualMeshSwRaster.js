@@ -30,18 +30,19 @@ fn swTopLeft(a : vec2<f32>, b : vec2<f32>) -> bool {
 }
 `;
 
-/** 0. 清除 SW Depth(0u=Reversed-Z远面) 与 SW Vis(0xffffffffu) 缓冲。 */
+/** 0. 清除 SW Depth(0u=Reversed-Z远面) 与 SW Vis(0xffffffffu) 缓冲（2D 8×8 派发，原生支持 4K/8K/16K 绝不触及 65535 维度上限！）。 */
 export const WGSL_SW_RASTER_CLEAR_COMPUTE = /* wgsl */ `
-struct ClearParams { totalPixels : u32, _p0 : u32, _p1 : u32, _p2 : u32, };
+struct ClearParams { width : u32, height : u32, _p1 : u32, _p2 : u32, };
 @group(0) @binding(0) var<uniform> uClr : ClearParams;
 @group(0) @binding(1) var<storage, read_write> swDepthBuf : array<u32>;
 @group(0) @binding(2) var<storage, read_write> swVisBuf : array<u32>;
 
-@compute @workgroup_size(64, 1, 1)
+@compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
-  if (gid.x >= uClr.totalPixels) { return; }
-  swDepthBuf[gid.x] = 0u;
-  swVisBuf[gid.x] = 0xffffffffu;
+  if (gid.x >= uClr.width || gid.y >= uClr.height) { return; }
+  let idx = gid.y * uClr.width + gid.x;
+  swDepthBuf[idx] = 0u;
+  swVisBuf[idx] = 0xffffffffu;
 }
 `;
 
@@ -218,7 +219,7 @@ export function createWebGpuVirtualMeshSwRaster({ device, clusterMetaGpu, instan
     const totalPx = nw * nh;
     swDepthGpu = device.createBuffer({ size: totalPx * 4, usage: GPUBufferUsage.STORAGE });
     swVisGpu = device.createBuffer({ size: totalPx * 4, usage: GPUBufferUsage.STORAGE });
-    device.queue.writeBuffer(clrUniformGpu, 0, new Uint32Array([totalPx, 0, 0, 0]));
+    device.queue.writeBuffer(clrUniformGpu, 0, new Uint32Array([nw, nh, 0, 0]));
     clearBg = device.createBindGroup({ layout: clearPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: clrUniformGpu } }, { binding: 1, resource: { buffer: swDepthGpu } }, { binding: 2, resource: { buffer: swVisGpu } }] });
     depthBg = device.createBindGroup({
       layout: depthPipe.getBindGroupLayout(0),
@@ -249,7 +250,7 @@ export function createWebGpuVirtualMeshSwRaster({ device, clusterMetaGpu, instan
     swU32[16] = curW; swU32[17] = curH; swU32[18] = swDrawOffset; swU32[19] = maxSwDraws;
     device.queue.writeBuffer(swUniformGpu, 0, swUniformBuf);
     const pClr = encoder.beginComputePass();
-    pClr.setPipeline(clearPipe); pClr.setBindGroup(0, clearBg); pClr.dispatchWorkgroups(Math.ceil((curW * curH) / 64), 1, 1); pClr.end();
+    pClr.setPipeline(clearPipe); pClr.setBindGroup(0, clearBg); pClr.dispatchWorkgroups(Math.ceil(curW / 8), Math.ceil(curH / 8), 1); pClr.end();
     const pD = encoder.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('vis') } : undefined);
     pD.setPipeline(depthPipe); pD.setBindGroup(0, depthBg); pD.dispatchWorkgroupsIndirect(swDispatchBuf, swDispatchOffsetBytes); pD.end();
   }
