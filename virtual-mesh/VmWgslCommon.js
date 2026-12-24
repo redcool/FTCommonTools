@@ -2,6 +2,7 @@
 // 彻底消灭 6 处 WGSL 结构体/公式复制粘贴，任一数学契约修复 1 处自动同步全部 GPU Pass！
 
 /** 统一间接参数与反馈缓冲命名偏移表（零魔数硬编码，全 Pass 共享唯一布局定义）。 */
+export const CHUNK_META_STRIDE_BYTES = 32; // boundSphere(4*f32) + instStart(u32) + instCount(u32) + seed(u32) + flags(u32)
 export const VM_FB_OFFSET = Object.freeze({
   PHASE1_DRAW: 0,
   PHASE2_DISPATCH: 16,

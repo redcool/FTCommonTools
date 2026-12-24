@@ -4,12 +4,17 @@
 //   2. 超亿级程序化大陆 Chunk 模式（10B / 38B = 380 亿源面）：每 128m 格子携带 (seed, count, flags=1)，Pass 0 在 GPU 寄存器按需实时展开可见格子的实例，0 CPU 内存爆栈、瞬时秒载 380 亿面！
 
 import {
+  CHUNK_META_STRIDE_BYTES,
   WGSL_VM_CULL_UNIFORMS_STRUCT,
   WGSL_VM_FEEDBACK_STRUCT,
   WGSL_VM_MATH_AND_HIZ_FUNCS,
 } from './VmWgslCommon.js';
+import {
+  WGSL_PROCEDURAL_CONTINENT_EXPAND_FN,
+  appendProceduralContinentChunks,
+} from './ProceduralContinentSource.js';
 
-export const CHUNK_META_STRIDE_BYTES = 32; // boundSphere(4*f32) + instStart(u32) + instCount(u32) + seed(u32) + flags(u32)
+export { CHUNK_META_STRIDE_BYTES };
 
 /**
  * 将显式实例数组按 128m 空间格子自动分桶重排，产出连续实例数组与 ChunkMeta(32B/块)。
@@ -96,62 +101,13 @@ export function buildSpatialChunksFromInstances(instances, meshRanges, { chunkSi
   };
 }
 
-/**
- * 构建超大规模 GPU 程序化大陆空间格子（如 100 亿面 / 380 亿面 = 700 万+ 建筑，仅占几百 KB Chunk 表，Pass 0 仅对视野内可见 Chunk 在 GPU 实时生成并写入临时可见实例槽！）。
- * 近景广场仍保留真实显式手摆英雄建筑（flags=0），外圈浩瀚废土大陆采用确定性 GPU 空间格子（flags=1）！
- */
+/** 组合入口（向后兼容）：先用通用分桶器构建显式核心块，再交由独立 ProceduralContinentSource 拼接程序化外圈大陆！ */
 export function buildHybridMegaContinentChunks({
   explicitInstances = [], meshRanges = [], targetSourceTris = 38_000_000_000,
   chunkSize = 160, instancesPerChunk = 256, defaultMaterialCount = 8,
 } = {}) {
-  const base = buildSpatialChunksFromInstances(explicitInstances, meshRanges, { chunkSize, defaultMaterialCount });
-  const mrLen = Math.max(1, meshRanges.length);
-  let avgLod0Tris = 0, avgClusters = 0;
-  for (let i = 0; i < mrLen; i += 1) { avgLod0Tris += meshRanges[i].lod0Tris; avgClusters += meshRanges[i].clusterCount; }
-  avgLod0Tris = Math.max(1000, avgLod0Tris / mrLen);
-  avgClusters = Math.max(16, Math.round(avgClusters / mrLen));
-
-  const remainTris = Math.max(0, targetSourceTris - base.sourceSceneLod0Tris);
-  if (remainTris <= 0) return { ...base, avgLod0Tris };
-
-  const dynDensity = targetSourceTris >= 80e9 ? 512 : (targetSourceTris >= 45e9 ? 448 : (targetSourceTris >= 20e9 ? 384 : (targetSourceTris >= 5e9 ? 256 : Math.max(128, instancesPerChunk))));
-  const maxViewDist = targetSourceTris >= 80e9 ? 6800 : (targetSourceTris >= 45e9 ? 5200 : (targetSourceTris >= 20e9 ? 4200 : (targetSourceTris >= 5e9 ? 2800 : 1950)));
-  const needInsts = Math.ceil(remainTris / avgLod0Tris);
-  const procChunkCount = Math.min(65536, Math.max(1, Math.ceil(needInsts / dynDensity)));
-  const instsPerRealChunk = Math.ceil(needInsts / procChunkCount);
-  let maxExpHalf = chunkSize;
-  for (let i = 0; i < explicitInstances.length; i += 1) { const ix = Number(explicitInstances[i].x ?? explicitInstances[i].position?.[0]) || 0, iz = Number(explicitInstances[i].z ?? explicitInstances[i].position?.[2]) || 0; const m = Math.max(Math.abs(ix), Math.abs(iz)); if (m > maxExpHalf) maxExpHalf = m; }
-  const innerHalf = Math.ceil(maxExpHalf / chunkSize) * chunkSize, innerCells = Math.round((innerHalf * 2) / chunkSize);
-  const gridSide = Math.ceil(Math.sqrt(procChunkCount + innerCells * innerCells)) + 2;
-  const halfGrid = gridSide * 0.5, totalChunks = base.chunkCount + procChunkCount;
-  const combined = new ArrayBuffer(totalChunks * CHUNK_META_STRIDE_BYTES);
-  new Uint8Array(combined).set(base.chunkBytes, 0);
-  const cF32 = new Float32Array(combined), cU32 = new Uint32Array(combined);
-
-  const packedSizeAndDist = (Math.trunc(chunkSize) & 0xffff) | ((Math.trunc(maxViewDist) & 0xffff) << 16);
-  let built = 0;
-  for (let gz = 0; gz < gridSide && built < procChunkCount; gz += 1) {
-    for (let gx = 0; gx < gridSide && built < procChunkCount; gx += 1) {
-      const cx = (gx - halfGrid + 0.5) * chunkSize;
-      const cz = (gz - halfGrid + 0.5) * chunkSize;
-      if (Math.abs(cx) < innerHalf && Math.abs(cz) < innerHalf) continue; // 方形精确无缝对接内圈！
-      const o = (base.chunkCount + built) * 8;
-      cF32[o] = cx; cF32[o + 1] = 10.0; cF32[o + 2] = cz; cF32[o + 3] = chunkSize * 0.98;
-      cU32[o + 4] = gx * 4096 + gz; cU32[o + 5] = instsPerRealChunk; cU32[o + 6] = packedSizeAndDist; cU32[o + 7] = 1;
-      built += 1;
-    }
-  }
-  const actualTotalChunks = base.chunkCount + built;
-  const procInstsTotal = built * instsPerRealChunk;
-
-  return {
-    mode: 'hybrid_continent', chunkCount: actualTotalChunks, avgLod0Tris, maxViewDist,
-    chunkBytes: new Uint8Array(combined, 0, actualTotalChunks * CHUNK_META_STRIDE_BYTES),
-    explicitInstanceCount: base.instanceCount, instanceCount: base.instanceCount + procInstsTotal,
-    instanceBytes: base.instanceBytes, totalPairs: base.totalPairs + procInstsTotal * avgClusters,
-    sourceSceneLod0Tris: base.sourceSceneLod0Tris + Math.round(procInstsTotal * avgLod0Tris),
-    proceduralSpec: { procChunkCount: built, instsPerChunk: instsPerRealChunk, chunkSize, maxViewDist },
-  };
+  const baseChunkData = buildSpatialChunksFromInstances(explicitInstances, meshRanges, { chunkSize, defaultMaterialCount });
+  return appendProceduralContinentChunks({ baseChunkData, explicitInstances, meshRanges, targetSourceTris, chunkSize, instancesPerChunk });
 }
 
 /**
@@ -238,11 +194,7 @@ ${WGSL_VM_MATH_AND_HIZ_FUNCS}
 @group(0) @binding(8) var<storage, read_write> occludedCandidates : array<VmPairItem>;
 @group(0) @binding(9) var<storage, read_write> cullFb : VmCullFeedbackBuf;
 
-fn ciHash(n : u32) -> f32 {
-  var h = n * 747796405u + 2891336453u;
-  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-  return f32(((h >> 22u) ^ h) & 0x00ffffffu) / 16777216.0;
-}
+${WGSL_PROCEDURAL_CONTINENT_EXPAND_FN}
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg : vec3<u32>, @builtin(local_invocation_id) lid : vec3<u32>) {
@@ -265,21 +217,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       if (outInstId >= arrayLength(&instances)) { continue; }
       inst = instances[outInstId];
     } else {
-      let hBase = (ck.chunkInfo.x * 2654435761u) ^ (localIdx * 2246822519u);
-      let ckSz = f32(max(16u, ck.chunkInfo.z & 0xffffu));
-      let subN = max(1u, u32(ceil(sqrt(f32(max(1u, ck.chunkInfo.y))))));
-      let cellS = ckSz / f32(subN);
-      let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.28 + ciHash(hBase + 1u) * 0.44) * cellS;
-      let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.28 + ciHash(hBase + 2u) * 0.44) * cellS;
-      let ang = ciHash(hBase + 3u) * 6.2831853;
-      let midRaw = (hBase >> 4u) % meshLen;
-      let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
-      // 自动按格子尺寸归一化超大摄影测量悬崖/岩盘的缩放，避免 38m 悬崖每 8m 互相穿透导致 10x 过绘
-      let normSc = min(1.0, (cellS * 0.68) / max(meshes[mid].rootSphere.w, 1.0));
-      let sc = (0.88 + ciHash(hBase + 4u) * 0.30) * normSc;
-      let matPick = (hBase >> 8u) % 7u; let baseMat = select(matPick, matPick + 1u, matPick >= 5u);
-      let matId = select(baseMat, 5u, mid == 5u || mid == 10u);
-      inst = VmInstanceTrs(vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc), vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId)));
+      inst = expandProceduralContinentInstance(ck, localIdx, meshLen);
     }
 
     let s = max(inst.posAndScale.w, 0.0001);

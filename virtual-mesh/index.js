@@ -163,3 +163,6 @@ export {
 
 export { createFrameBudgetGovernor } from './FrameBudgetGovernor.js';
 export { createRenderTargetGenerationPool } from './RenderTargetGenerationPool.js';
+export { DEFAULT_WASTELAND_MATERIAL_NAMES, createMaterialArrayRegistry } from './MaterialArrayRegistry.js';
+export { WGSL_PROCEDURAL_CONTINENT_EXPAND_FN, appendProceduralContinentChunks } from './ProceduralContinentSource.js';
+export { VM_GRAPH_STAGES, assertValidVirtualMeshPass, createVirtualMeshRenderGraph } from './VirtualMeshRenderGraph.js';
