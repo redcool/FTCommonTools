@@ -60,6 +60,8 @@ import {
   mulMat4,
   WGSL_FT_TSR_RECONSTRUCT_COMPUTE,
   WGSL_FT_FRAMEGEN_COMPUTE,
+  buildClusterBvh8ForAssets,
+  WGSL_VIRTUAL_MESH_BVH8_TRAVERSE_COMPUTE,
 } from './index.js';
 import { runRustVirtualMeshBaker } from './bake-virtual-mesh.mjs';
 
@@ -581,4 +583,36 @@ test('TC-VM-13: 纯 WebGPU FT-TSR 时域超分与 FT-FrameGen ×2 帧生成数�
   assert.ok(Math.abs(jVp[12] - (m[12] + 0.002 * m[15])) < 1e-6);
   assert.ok(WGSL_FT_TSR_RECONSTRUCT_COMPUTE.includes('sampleHistoryCatmullRom') && WGSL_FT_TSR_RECONSTRUCT_COMPUTE.includes('rgbToYCoCg'));
   assert.ok(WGSL_FT_FRAMEGEN_COMPUTE.includes('outInterpTex') && WGSL_FT_FRAMEGEN_COMPUTE.includes('currToPrev'));
+});
+
+test('TC-VM-14: 8 叉 Cluster-Group BVH 树构建、叶节点满覆盖不变量与 WGSL 严格 8 Storage Buffer 契约', () => {
+  const mesh = makeSphereLodMesh(24, 16, 3.0);
+  const ftvm = buildVirtualMeshDagToFtvm({ positions: mesh.positions, indices: mesh.indices });
+  const paged = buildPagedAssetMetadata([ftvm]);
+  assert.ok(paged.bvhNodeCount >= 1, '必须构建 8 叉 BVH 节点');
+  assert.ok(paged.bvhNodeBytes.byteLength === Math.max(1, paged.bvhNodeCount) * 48);
+  assert.ok(paged.bvhMaxDepth >= 1 && paged.bvhMaxDepth <= 8);
+  const rootIdx = paged.meshRanges[0].bvhRootNodeIndex;
+  assert.ok(rootIdx >= 0 && rootIdx < paged.bvhNodeCount);
+  const u32 = new Uint32Array(paged.bvhNodeBytes.buffer, paged.bvhNodeBytes.byteOffset, paged.bvhNodeBytes.byteLength >> 2);
+  // 递归验证叶节点覆盖全部 clusterCount 且零重复/零越界
+  const visited = new Set();
+  function walk(nid) {
+    const o = nid * 12;
+    const first = u32[o + 8], cnt = u32[o + 9], isLeaf = u32[o + 10];
+    if (isLeaf === 1) {
+      for (let i = 0; i < cnt; i += 1) {
+        assert.equal(visited.has(first + i), false, `簇 ${first + i} 不应被重复覆盖`);
+        visited.add(first + i);
+      }
+    } else {
+      assert.ok(cnt >= 1 && cnt <= 8, `8 叉内部节点子数必须在 1..8，实测 ${cnt}`);
+      for (let c = 0; c < cnt; c += 1) walk(first + c);
+    }
+  }
+  walk(rootIdx);
+  assert.equal(visited.size, paged.meshRanges[0].clusterCount, '8 叉 BVH 叶节点必须 100% 精确覆盖资产全部簇');
+  // 确认 WGSL 严格 <=8 个 storage buffer 绑定，兼容全平台 WebGPU 最小规格
+  const storageBindings = (WGSL_VIRTUAL_MESH_BVH8_TRAVERSE_COMPUTE.match(/var<storage,/g) || []).length;
+  assert.ok(storageBindings <= 8, `BVH 遍历 WGSL Storage Buffer 绑定数必须 <=8，实测 ${storageBindings}`);
 });

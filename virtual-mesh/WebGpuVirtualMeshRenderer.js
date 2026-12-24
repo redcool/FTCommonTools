@@ -15,6 +15,7 @@ import { createWebGpuVirtualMeshImpostorPass } from './WebGpuVirtualMeshImpostor
 import { createWebGpuTileMaterialResolve } from './WebGpuTileMaterialResolve.js';
 import { FT_TSR_PRESETS, getHaltonJitterPx, applyClipJitterToVp, invertMat4, mulMat4, createWebGpuFtTsrPass } from './WebGpuFtTsrPass.js';
 import { createWebGpuFtFrameGenPass } from './WebGpuFtFrameGenPass.js';
+import { createWebGpuClusterBvhSubsystem } from './VirtualMeshClusterBvh.js';
 
 export { DEFAULT_FT_PBR_MATERIALS, packFtvmAssetsToGpuMegabuffer };
 
@@ -99,8 +100,13 @@ export async function createWebGpuVirtualMeshRenderer({
   const resolveUniformGpu = device.createBuffer({ size: 480, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const pbrTexArrays = createWebGpuVirtualMeshPbrTextureArrays(device, { size: pbrTextureSize, customTextures: customPbrTextures });
   const hdrGammaBlit = createWebGpuHdrGammaBlitPass(device, format);
+  const clusterBvh = createWebGpuClusterBvhSubsystem({
+    device, bvhNodeBytes: pagedMeta.bvhNodeBytes, cullUniformGpu, instanceGpu, pageTableGpu: pagePool.pageTableGpu,
+    leafTaskTilesGpu: taskTilesGpu, leafDispatchGpu: tileDispatchGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu,
+    maxQueueItems: maxTaskTiles, maxLeafTiles: maxTaskTiles, maxPasses: Math.max(5, Math.min(8, pagedMeta.bvhMaxDepth || 5)),
+  });
   const chunkCull = createWebGpuChunkCullSubsystem({
-    device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, occludedCandGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu,
+    device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu: clusterBvh.rootQueueGpu, tileDispatchGpu: clusterBvh.rootDispatchGpu, occludedCandGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu,
   });
 
   const instanceCullPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE }), entryPoint: 'main' } });
@@ -260,7 +266,9 @@ export async function createWebGpuVirtualMeshRenderer({
     // 清零 2MB 近景阴影槽 + 2MB SW 软光栅哨兵槽（0.004ms）杜绝旧帧幽灵阴影与尾槽越界，再执行三级 GPU 剔除！
     if (dynSlotCount > 0) enc.clearBuffer(instanceGpu, explicitInstCount * 32, 65536 * 32);
     enc.clearBuffer(visibleDrawsGpu, maxVisDraws * 2 * 8, maxSwDraws * 8);
+    clusterBvh.encodeResetRootQueue(enc);
     chunkCull.encodePasses(enc, boundHiZView || dummyHiZView, tsFrame);
+    clusterBvh.encodeTraverse(enc, tsFrame);
     const cPass1 = enc.beginComputePass(tsFrame ? { timestampWrites: tsFrame.passWrites('cull') } : undefined);
     cPass1.setPipeline(cullPipeline); cPass1.setBindGroup(0, cullBindGroup); cPass1.dispatchWorkgroupsIndirect(tileDispatchGpu, 0); cPass1.end();
 
@@ -426,7 +434,7 @@ export async function createWebGpuVirtualMeshRenderer({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose(); tsProf?.dispose(); hdrGammaBlit?.dispose(); chunkCull?.dispose(); swRaster?.dispose(); impostorPass?.dispose(); tileResolve?.dispose(); tsrPass?.dispose(); frameGenPass?.dispose();
+    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose(); tsProf?.dispose(); hdrGammaBlit?.dispose(); chunkCull?.dispose(); clusterBvh?.dispose(); swRaster?.dispose(); impostorPass?.dispose(); tileResolve?.dispose(); tsrPass?.dispose(); frameGenPass?.dispose();
     visTex?.destroy(); depthTex?.destroy(); dummyHiZTex?.destroy();
     [meshMetaGpu, clusterMetaGpu, materialGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, visibleDrawsGpu, occludedCandGpu, indirectArgsBGpu, readbackGpu, cullUniformGpu, camUniformAGpu, camUniformBGpu, resolveUniformGpu].forEach((b) => b?.destroy());
     device?.destroy?.();

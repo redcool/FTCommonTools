@@ -141,3 +141,12 @@ export {
   WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
   createWebGpuTileMaterialResolve,
 } from './WebGpuTileMaterialResolve.js';
+
+export {
+  BVH8_NODE_STRIDE_BYTES,
+  BVH8_LEAF_CLUSTER_CAP,
+  BVH8_BRANCH_FACTOR,
+  buildClusterBvh8ForAssets,
+  WGSL_VIRTUAL_MESH_BVH8_TRAVERSE_COMPUTE,
+  createWebGpuClusterBvhSubsystem,
+} from './VirtualMeshClusterBvh.js';

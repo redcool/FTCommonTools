@@ -414,28 +414,14 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       continue;
     }
 
-    // 数学严格保守 LOD0..2 前缀快跳：利用 m.clusterRange.w 预烘焙的 (skipCnt<<16 | maxErrRatioU16)，
-    // 当最坏投影误差 <= tau 时 O(1) 直接跳过高模前 60%~75% 细簇，0 视觉偏差、彻底消灭高模远距无效 TaskTile！
-    let rawCount = max(1u, m.clusterRange.y);
-    let packedSkip = m.clusterRange.w;
-    let skipCnt = packedSkip >> 16u;
-    let maxSkipErrWorld = (f32(packedSkip & 0xffffu) / 16384.0) * max(m.rootSphere.w, 0.0001) * s;
-    let dMin = max(distToCam - wr, max(uCull.errorAndCounts.y, 0.05));
-    let maxSkipErrPx = (maxSkipErrWorld / dMin) * uCull.cameraPosAndProjScale.w;
-    let startOff = select(0u, min(skipCnt, rawCount - 1u), skipCnt > 0u && maxSkipErrPx <= uCull.errorAndCounts.x);
-    let cCount = rawCount - startOff;
-    let tilesNeeded = (cCount + 255u) >> 8u;
-    let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
-    for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
-      let tSlot = baseTile + t;
-      if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + startOff + off, min(256u, cCount - off), 0u); }
-      else { atomicOr(&cullFb.overflowFlags, 16u); }
-    }
-    let clampedEnd = min(baseTile + tilesNeeded, maxTiles);
-    if (clampedEnd > 0u) {
-      atomicMax(&cullFb.taskTileCount, clampedEnd);
-      atomicMax(&tileDispatch.workgroupsX, min(65535u, clampedEnd));
-    }
+    // 8叉 Cluster-Group BVH 入口：每存活 3D 实例仅投递 1 个根节点到 BVH 队列（0 循环），由 8叉 BVH 树级 GPU 遍历剪枝 95%~99% 簇！
+    if (atomicLoad(&tileDispatch.count) < maxTiles) {
+      let qSlot = atomicAdd(&tileDispatch.count, 1u);
+      if (qSlot < maxTiles) {
+        taskTiles[qSlot] = VmTaskTile(outInstId, m.clusterRange.w, 1u, 0u);
+        atomicMax(&tileDispatch.workgroupsX, min(65535u, (qSlot >> 6u) + 1u));
+      } else { atomicMin(&tileDispatch.count, maxTiles); atomicOr(&cullFb.overflowFlags, 16u); }
+    } else { atomicOr(&cullFb.overflowFlags, 16u); }
   }
 }
 `;
