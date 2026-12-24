@@ -16,6 +16,9 @@ import { createWebGpuTileMaterialResolve } from './WebGpuTileMaterialResolve.js'
 import { FT_TSR_PRESETS, getHaltonJitterPx, applyClipJitterToVp, invertMat4, mulMat4, createWebGpuFtTsrPass } from './WebGpuFtTsrPass.js';
 import { createWebGpuFtFrameGenPass } from './WebGpuFtFrameGenPass.js';
 import { createWebGpuClusterBvhSubsystem } from './VirtualMeshClusterBvh.js';
+import { VM_FB_OFFSET } from './VmWgslCommon.js';
+import { createFrameBudgetGovernor } from './FrameBudgetGovernor.js';
+import { createRenderTargetGenerationPool } from './RenderTargetGenerationPool.js';
 
 export { DEFAULT_FT_PBR_MATERIALS, packFtvmAssetsToGpuMegabuffer };
 
@@ -133,8 +136,7 @@ export async function createWebGpuVirtualMeshRenderer({
     entries: [{ binding: 0, resource: { buffer: camUniformBGpu } }, { binding: 1, resource: { buffer: clusterMetaGpu } }, { binding: 2, resource: { buffer: instanceGpu } }, { binding: 3, resource: { buffer: visibleDrawsGpu } }, { binding: 4, resource: { buffer: pagePool.vertexPoolGpu } }, { binding: 5, resource: { buffer: pagePool.indexPoolGpu } }, { binding: 6, resource: { buffer: pagePool.pageTableGpu } }],
   });
 
-  let rtW = 0, rtH = 0, outW = 0, outH = 0;
-  let visTex = null, visView = null, depthTex = null, depthView = null;
+  const rtPool = createRenderTargetGenerationPool({ device });
   let cullBindGroup = null, phase2BindGroup = null, boundHiZView = null;
 
   function rebuildHiZBindGroups(hiZView) {
@@ -163,23 +165,15 @@ export async function createWebGpuVirtualMeshRenderer({
   }
 
   function ensureTargets(rw, rh, ow = rw, oh = rh) {
-    const nrw = Math.max(1, Math.trunc(rw)), nrh = Math.max(1, Math.trunc(rh));
-    const now = Math.max(1, Math.trunc(ow)), noh = Math.max(1, Math.trunc(oh));
-    const outChanged = now !== outW || noh !== outH;
-    if (outChanged) { outW = now; outH = noh; tsrPass.ensureSize(now, noh); frameGenPass.ensureSize(now, noh); }
-    if (nrw !== rtW || nrh !== rtH || !visTex) {
-      visTex?.destroy(); depthTex?.destroy();
-      rtW = nrw; rtH = nrh;
-      visTex = device.createTexture({ size: [nrw, nrh], format: 'r32uint', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      visView = visTex.createView();
-      depthTex = device.createTexture({ size: [nrw, nrh], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-      depthView = depthTex.createView();
-      swRaster.ensureSize(nrw, nrh, depthView);
-      if (hiZ) { hiZ.ensureSize(nrw, nrh); const clrEnc = device.createCommandEncoder(); hiZ.clearToFar(clrEnc); device.queue.submit([clrEnc.finish()]); }
+    const { rtChanged, outChanged } = rtPool.ensureSize(rw, rh, ow, oh);
+    if (outChanged) { tsrPass.ensureSize(rtPool.outWidth, rtPool.outHeight); frameGenPass.ensureSize(rtPool.outWidth, rtPool.outHeight); }
+    if (rtChanged) {
+      swRaster.ensureSize(rtPool.rtWidth, rtPool.rtHeight, rtPool.depthView);
+      if (hiZ) { hiZ.ensureSize(rtPool.rtWidth, rtPool.rtHeight); const clrEnc = device.createCommandEncoder(); hiZ.clearToFar(clrEnc); device.queue.submit([clrEnc.finish()]); }
       rebuildHiZBindGroups(hiZ?.getTextureView() || dummyHiZView);
       hasPrevVp = false; tsrPass.resetHistory(); frameGenPass.reset();
     }
-    hdrGammaBlit.ensureSize(rtW, rtH, outW, outH);
+    hdrGammaBlit.ensureSize(rtPool.rtWidth, rtPool.rtHeight, rtPool.outWidth, rtPool.outHeight);
   }
 
   const cullUniformCpu = new Float32Array(72), prevVpCpu = new Float32Array(16), prevHiZVpCpu = new Float32Array(16), jitterVpScratch = new Float32Array(16), invVpScratch = new Float32Array(16), currToPrevScratch = new Float32Array(16);
@@ -196,7 +190,9 @@ export async function createWebGpuVirtualMeshRenderer({
   const resolveF32 = new Float32Array(resolveBuf), resolveU32 = new Uint32Array(resolveBuf);
   resolveF32.set(DEFAULT_DAYLIGHT_SH9, 84);
 
-  let curErrorPx = Math.max(0.25, Number(errorThresholdPx) || 1.0), autoTauMul = 1.0;
+  let curErrorPx = Math.max(0.25, Number(errorThresholdPx) || 1.0);
+  const budgetGovernor = createFrameBudgetGovernor();
+  let readbackSeq = 0;
   let curViewMode = 0, hiZEnabled = Boolean(enableHiZ && hiZ), csmEnabled = Boolean(enableCsm);
   let curShadowFilter = SHADOW_FILTER_MAP[shadowFilterMode] ?? 2; // 默认 Power 3-Tap
   let curSunDir = [sunDirection[0], sunDirection[1], sunDirection[2]];
@@ -217,6 +213,8 @@ export async function createWebGpuVirtualMeshRenderer({
     const reqRw = tsrOn ? Math.max(64, Math.round(reqOw * scale)) : reqOw;
     const reqRh = tsrOn ? Math.max(64, Math.round(reqOh * scale)) : reqOh;
     ensureTargets(reqRw, reqRh, reqOw, reqOh);
+    const rtW = rtPool.rtWidth, rtH = rtPool.rtHeight, outW = rtPool.outWidth, outH = rtPool.outHeight;
+    const visView = rtPool.visView, depthView = rtPool.depthView;
     frameCounter += 1;
     const effProjScale = projScale * (rtH / Math.max(1, outH));
     const jitterPx = tsrOn ? getHaltonJitterPx(frameCounter) : [0, 0];
@@ -234,7 +232,7 @@ export async function createWebGpuVirtualMeshRenderer({
 
     const hiZDims = hiZ?.getDims();
     const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth && hasPrevVp);
-    const effErrorPx = curErrorPx * autoTauMul;
+    const effErrorPx = budgetGovernor.getEffectiveErrorPx(curErrorPx);
     const effSwPx = rtH >= 1800 ? Math.min(curSwPx, 12.0) : curSwPx;
     cullUniformCpu.set(effVp, 0);
     cullUniformCpu.set(hasPrevVp ? prevHiZVpCpu : effVp, 16);
@@ -272,21 +270,21 @@ export async function createWebGpuVirtualMeshRenderer({
       colorAttachments: [{ view: visView, clearValue: { r: 0xffffffff, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
       depthStencilAttachment: { view: depthView, depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
-    vPass1.setPipeline(visPipeline); vPass1.setBindGroup(0, visBindGroupA); vPass1.drawIndirect(pagePool.cullFeedbackGpu, 0); vPass1.end();
+    vPass1.setPipeline(visPipeline); vPass1.setBindGroup(0, visBindGroupA); vPass1.drawIndirect(pagePool.cullFeedbackGpu, VM_FB_OFFSET.PHASE1_DRAW); vPass1.end();
 
     // 两阶段严密合流：SW Pass A 先写深度 → 合流 HW+SW 建完整 curHiZ → Phase 2 零冗余补画 → SW Pass B 复验最新 hwDepth 写 Vis！
-    swRaster.encodeDepth(enc, effVp, pagePool.cullFeedbackGpu, 32, tsFrame);
+    swRaster.encodeDepth(enc, effVp, pagePool.cullFeedbackGpu, VM_FB_OFFSET.SW_DISPATCH, tsFrame);
     if (hiZEnabled && hiZ) {
       hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       if (useHiZThisFrame) {
-        const cPass2 = enc.beginComputePass(); cPass2.setPipeline(phase2Pipeline); cPass2.setBindGroup(0, phase2BindGroup); cPass2.dispatchWorkgroupsIndirect(pagePool.cullFeedbackGpu, 16); cPass2.end();
+        const cPass2 = enc.beginComputePass(); cPass2.setPipeline(phase2Pipeline); cPass2.setBindGroup(0, phase2BindGroup); cPass2.dispatchWorkgroupsIndirect(pagePool.cullFeedbackGpu, VM_FB_OFFSET.PHASE2_DISPATCH); cPass2.end();
         const vPass2 = enc.beginRenderPass({ colorAttachments: [{ view: visView, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' } });
         vPass2.setPipeline(visPipeline); vPass2.setBindGroup(0, visBindGroupB); vPass2.drawIndirect(indirectArgsBGpu, 0); vPass2.end();
         // 4K 瘦身：仅相机位移/转向时重建第 2 遍 Hi-Z，静态与 TSR Halton 亚像素抖动复用首遍 Hi-Z 直接省半！
         if (camMovedFast) hiZ.buildFromDepth(enc, depthView, rtW, rtH, swRaster.getSwDepthBuffer());
       }
     }
-    swRaster.encodeVis(enc, pagePool.cullFeedbackGpu, 32, tsFrame);
+    swRaster.encodeVis(enc, pagePool.cullFeedbackGpu, VM_FB_OFFSET.SW_DISPATCH, tsFrame);
 
     let csmMats = null;
     if (csmEnabled) {
@@ -306,13 +304,13 @@ export async function createWebGpuVirtualMeshRenderer({
     const didFeedbackCopy = pagePool.recordFeedbackCopy(enc, frameCounter);
     const doReadback = !readbackInFlight && (frameCounter % 20 === 2);
     if (doReadback) {
-      enc.copyBufferToBuffer(pagePool.cullFeedbackGpu, 0, readbackGpu, 0, 128);
-      enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, 128, 16);
-      enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, 144, 16);
+      enc.copyBufferToBuffer(pagePool.cullFeedbackGpu, 0, readbackGpu, 0, VM_FB_OFFSET.HEADER_BYTES);
+      enc.copyBufferToBuffer(indirectArgsBGpu, 0, readbackGpu, VM_FB_OFFSET.HEADER_BYTES, 16);
+      enc.copyBufferToBuffer(tileDispatchGpu, 0, readbackGpu, VM_FB_OFFSET.HEADER_BYTES + 16, 16);
     }
     // Wave C：8×8 Tile Compute 材质分拣延迟着色（合流 HW+SW VisBuffer → Linear HDR）+ 极远距 Impostor → Gamma/UI → Backbuffer Blit！
     tileResolve.encode(enc, rtW, rtH, { hwVisView: visView, swVisBuf: swRaster.getSwVisBuffer(), hdrStorageView: hdrGammaBlit.getHdrView() }, tsFrame);
-    impostorPass.encode(enc, hdrGammaBlit.getHdrView(), depthView, pagePool.cullFeedbackGpu, 48, {
+    impostorPass.encode(enc, hdrGammaBlit.getHdrView(), depthView, pagePool.cullFeedbackGpu, VM_FB_OFFSET.IMPOSTOR_DRAW, {
       vp16: effVp, camPos3, camRight3: camRightScratch, sunDir3: curSunDir, sunColor3: sunColor, sunIntensity: curSunInt, fogDensity: curFog, impostorDist: curImpDist, viewMode: curViewMode, swVisBuf: swRaster.getSwVisBuffer(), width: rtW,
     });
     let finalHdrView = hdrGammaBlit.getHdrView(), finalHdrTex = hdrGammaBlit.getHdrTexture();
@@ -351,10 +349,13 @@ export async function createWebGpuVirtualMeshRenderer({
           lastVisibleChunks = u[19] & 0xffff; lastChunkHiZCulled = u[19] >>> 16;
           lastNearDynInsts = Math.min(65536, u[20]); lastInstSurviving = u[22]; lastInstHiZCulled = u[23];
           lastDagTestedClusters = u[24]; lastOverflowFlags = u[25]; lastPhase2Recovered = u[33]; lastTaskTiles = u[39];
-          // 仅在新鲜 GPU 回读抵达时单次微调防溢出护栏（宽死区 [0.65, 0.96]），彻底杜绝旧值连乘 20 帧引发的 1Hz 全场 LOD 闪跳！
-          const qP = Math.max(lastTaskTiles / maxTaskTiles, lastSwClusters / maxSwDraws, (lastPhase1Visible + lastPhase2Recovered) / maxVisDraws);
-          if (lastOverflowFlags !== 0 || qP > 0.96) autoTauMul = Math.min(3.0, autoTauMul * 1.08);
-          else if (qP < 0.65 && autoTauMul > 1.0) autoTauMul = Math.max(1.0, autoTauMul * 0.96);
+          readbackSeq += 1;
+          budgetGovernor.onReadback({
+            overflowFlags: lastOverflowFlags,
+            taskTiles: lastTaskTiles, maxTaskTiles,
+            swClusters: lastSwClusters, maxSwDraws,
+            hwClusters: lastPhase1Visible + lastPhase2Recovered, maxVisDraws,
+          }, readbackSeq);
           readbackGpu.unmap();
         }
         readbackInFlight = false;
@@ -389,7 +390,7 @@ export async function createWebGpuVirtualMeshRenderer({
   function setTsrMode(mode) { const m = FT_TSR_PRESETS[mode] ? mode : 'native'; if (m !== curTsrMode) { curTsrMode = m; tsrPass.resetHistory(); frameGenPass.reset(); } }
   function setFrameGenEnabled(flag) { curFrameGen = Boolean(flag); hasPendingInterp = false; frameGenPass.reset(); }
 
-  function setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.0)); autoTauMul = 1.0; }
+  function setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.0)); budgetGovernor.reset(); }
   function setHiZEnabled(flag) { hiZEnabled = Boolean(flag && hiZ); }
   function setCsmEnabled(flag) { csmEnabled = Boolean(flag); }
   function setCsmTimeSlicing(flag) { csm.setTimeSlicingEnabled(Boolean(flag)); }
@@ -422,9 +423,9 @@ export async function createWebGpuVirtualMeshRenderer({
       renderedImpostorTris: lastImpostors * 2, renderedTotalTris: lastRenderedHwTris + lastRenderedSwTris + lastImpostors * 2,
       hiZEnabled, hiZSupported: Boolean(hiZ), csmEnabled, csmTimeSlicing: csm.isTimeSlicingEnabled,
       shadowFilterMode: curShadowFilter, shadowDrawCalls: shadowDc, drawCalls: mainDc + shadowDc,
-      sourceSceneLod0Tris, errorThresholdPx: curErrorPx, autoTauMul: Number(autoTauMul.toFixed(3)), inFlightFrames, maxFramesInFlight: maxInFlight,
+      sourceSceneLod0Tris, errorThresholdPx: curErrorPx, autoTauMul: Number(budgetGovernor.getMultiplier().toFixed(3)), inFlightFrames, maxFramesInFlight: maxInFlight,
       completedGpuFrames, generatedGpuFrames, tsrMode: curTsrMode, renderScale: FT_TSR_PRESETS[curTsrMode] ?? 1.0,
-      frameGenEnabled: curFrameGen, renderWidth: rtW, renderHeight: rtH, outputWidth: outW, outputHeight: outH,
+      frameGenEnabled: curFrameGen, renderWidth: rtPool.rtWidth, renderHeight: rtPool.rtHeight, outputWidth: rtPool.outWidth, outputHeight: rtPool.outHeight, rtGeneration: rtPool.rtGeneration,
       gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,
       gpuTiming: tsProf.getStats(), streaming: pagePool.getStats(), deviceLost,
     };
@@ -433,8 +434,8 @@ export async function createWebGpuVirtualMeshRenderer({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose(); tsProf?.dispose(); hdrGammaBlit?.dispose(); chunkCull?.dispose(); clusterBvh?.dispose(); swRaster?.dispose(); impostorPass?.dispose(); tileResolve?.dispose(); tsrPass?.dispose(); frameGenPass?.dispose();
-    visTex?.destroy(); depthTex?.destroy(); dummyHiZTex?.destroy();
+    hiZ?.dispose(); csm?.dispose(); pagePool?.dispose(); pbrTexArrays?.dispose(); tsProf?.dispose(); hdrGammaBlit?.dispose(); chunkCull?.dispose(); clusterBvh?.dispose(); swRaster?.dispose(); impostorPass?.dispose(); tileResolve?.dispose(); tsrPass?.dispose(); frameGenPass?.dispose(); rtPool?.dispose();
+    dummyHiZTex?.destroy();
     [meshMetaGpu, clusterMetaGpu, materialGpu, instanceGpu, taskTilesGpu, tileDispatchGpu, visibleDrawsGpu, occludedCandGpu, indirectArgsBGpu, readbackGpu, cullUniformGpu, camUniformAGpu, camUniformBGpu, resolveUniformGpu].forEach((b) => b?.destroy());
     device?.destroy?.();
   }

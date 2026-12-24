@@ -151,3 +151,15 @@ export {
   WGSL_VIRTUAL_MESH_BVH8_TRAVERSE_COMPUTE,
   createWebGpuClusterBvhSubsystem,
 } from './VirtualMeshClusterBvh.js';
+
+export {
+  VM_FB_OFFSET,
+  WGSL_VM_CULL_UNIFORMS_STRUCT,
+  WGSL_VM_CORE_DATA_STRUCTS,
+  WGSL_VM_FEEDBACK_STRUCT,
+  WGSL_VM_MATH_AND_HIZ_FUNCS,
+  WGSL_VM_DEBUG_PALETTES,
+} from './VmWgslCommon.js';
+
+export { createFrameBudgetGovernor } from './FrameBudgetGovernor.js';
+export { createRenderTargetGenerationPool } from './RenderTargetGenerationPool.js';

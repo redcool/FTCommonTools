@@ -4,6 +4,8 @@
 //   - GPU 逐级剪枝：视锥 6 平面 + 精确保守 maxParentErr <= tau + 精确保守 minSelfErr > tau + 流式 activeMinLod 前沿，
 //     50 万~200 万面真扫描模型 GPU 簇测试数直降 10×~50×，且与全扫描产出 100% 逐比特一致的 DAG 切面！
 
+import { VM_FB_OFFSET, WGSL_VM_CULL_UNIFORMS_STRUCT } from './VmWgslCommon.js';
+
 export const BVH8_NODE_STRIDE_BYTES = 48; // boundSphere(16B) + errBounds(16B) + childRange(16B)
 export const BVH8_LEAF_CLUSTER_CAP = 64;
 export const BVH8_BRANCH_FACTOR = 8;
@@ -151,10 +153,7 @@ export function buildClusterBvh8ForAssets(clusterMetaList, meshRanges) {
 
 /** 8叉 Cluster BVH 零死锁多级间接 Compute 遍历 WGSL（严格 8 Storage Buffer 符合全平台 WebGPU 规范）。 */
 export const WGSL_VIRTUAL_MESH_BVH8_TRAVERSE_COMPUTE = /* wgsl */ `
-struct VmCullUniforms {
-  viewProj : mat4x4<f32>, prevViewProj : mat4x4<f32>, cameraPosAndProjScale : vec4<f32>,
-  errorAndCounts : vec4<f32>, frustumPlanes : array<vec4<f32>, 6>, hiZParams : vec4<f32>, extraParams : vec4<f32>,
-};
+${WGSL_VM_CULL_UNIFORMS_STRUCT}
 struct VmBvhNode {
   boundSphere : vec4<f32>, // xyz, r
   errBounds   : vec4<f32>, // x=maxParentErr, y=minSelfErr, z=maxLod, w=minLod
@@ -314,8 +313,8 @@ export function createWebGpuClusterBvhSubsystem({
       pass.dispatchWorkgroupsIndirect(aToB ? dispAGpu : dispBGpu, 0);
       pass.end();
     }
-    // 将最终叶节点 TaskTile 总数零开销同步至 cullFb.taskTileCount (字节偏移 108) 供 Pass 1 读取
-    encoder.copyBufferToBuffer(leafDispatchGpu, 12, cullFeedbackGpu, 108, 4);
+    // 将最终叶节点 TaskTile 总数零开销同步至 cullFb.taskTileCount (VM_FB_OFFSET.TASK_TILE_COUNT) 供 Pass 1 读取
+    encoder.copyBufferToBuffer(leafDispatchGpu, 12, cullFeedbackGpu, VM_FB_OFFSET.TASK_TILE_COUNT, 4);
   }
 
   function dispose() {

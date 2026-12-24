@@ -3,6 +3,12 @@
 //   1. 真实显式实例模式：自动将任意实例数组按 128m 空间格子分桶重排并紧致打包 ChunkMeta(32B/格)，Pass -1 秒剔 95%+ 视野外格子；
 //   2. 超亿级程序化大陆 Chunk 模式（10B / 38B = 380 亿源面）：每 128m 格子携带 (seed, count, flags=1)，Pass 0 在 GPU 寄存器按需实时展开可见格子的实例，0 CPU 内存爆栈、瞬时秒载 380 亿面！
 
+import {
+  WGSL_VM_CULL_UNIFORMS_STRUCT,
+  WGSL_VM_FEEDBACK_STRUCT,
+  WGSL_VM_MATH_AND_HIZ_FUNCS,
+} from './VmWgslCommon.js';
+
 export const CHUNK_META_STRIDE_BYTES = 32; // boundSphere(4*f32) + instStart(u32) + instCount(u32) + seed(u32) + flags(u32)
 
 /**
@@ -153,29 +159,12 @@ export function buildHybridMegaContinentChunks({
  * 无论世界是 1 亿面还是 380 亿面（700 万建筑），Pass -1 直接在 <0.02ms 内砍掉 95%+ 视野外大陆格子！
  */
 export const WGSL_VIRTUAL_MESH_CHUNK_CULL_COMPUTE = /* wgsl */ `
-struct VmCullUniforms {
-  viewProj : mat4x4<f32>,
-  prevViewProj : mat4x4<f32>,
-  cameraPosAndProjScale : vec4<f32>,
-  errorAndCounts : vec4<f32>,          // x=tau, y=nearP, z=chunkCount, w=maxVisDraws
-  frustumPlanes : array<vec4<f32>, 6>,
-  hiZParams : vec4<f32>,               // x=hiZBaseW, y=hiZBaseH, z=hiZMaxMip, w=maxInstTiles
-  extraParams : vec4<f32>,             // x=impostorDist, y=swThresholdPx, z=pad, w=pad
-};
+${WGSL_VM_CULL_UNIFORMS_STRUCT}
 struct VmChunkMeta { boundSphere : vec4<f32>, chunkInfo : vec4<u32>, };
 struct VmInstTile { chunkId : u32, localStart : u32, localCount : u32, flags : u32, };
 struct VmDispatchCounter { workgroupsX : atomic<u32>, workgroupsY : u32, workgroupsZ : u32, count : atomic<u32>, };
-struct VmCullFeedbackBuf {
-  drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
-  occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
-  swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
-  impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
-  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
-  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
-  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
-  streamingFeedback : array<atomic<u32>>,
-};
+${WGSL_VM_FEEDBACK_STRUCT}
+${WGSL_VM_MATH_AND_HIZ_FUNCS}
 
 @group(0) @binding(0) var<uniform> uCull : VmCullUniforms;
 @group(0) @binding(1) var<storage, read> chunks : array<VmChunkMeta>;
@@ -183,29 +172,6 @@ struct VmCullFeedbackBuf {
 @group(0) @binding(3) var<storage, read_write> instTileDispatch : VmDispatchCounter;
 @group(0) @binding(4) var prevHiZTex : texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> cullFb : VmCullFeedbackBuf;
-
-fn ckTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
-  if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var maxD : f32 = 0.0;
-  for (var m : u32 = 0u; m < 8u; m = m + 1u) {
-    let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
-    let c = vp * vec4<f32>(wp, 1.0);
-    if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5;
-    let dRev = clamp((c.w - c.z) * 0.5 * iw, 0.0, 1.0);
-    if (dRev >= 1.0) { return false; }
-    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); maxD = max(maxD, dRev);
-  }
-  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
-  let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
-  let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
-  let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
-  let x0 = min(mw - 1u, u32(minU * f32(mw))); let x1 = min(mw - 1u, u32(maxU * f32(mw)));
-  let y0 = min(mh - 1u, u32(minV * f32(mh))); let y1 = min(mh - 1u, u32(maxV * f32(mh)));
-  let d0 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
-  let d1 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
-  return maxD < min(d0, d1) * 0.998;
-}
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
@@ -222,7 +188,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
     if (dot(pl.xyz, wc) + pl.w < -wr) { return; }
   }
   if (ck.chunkInfo.w == 1u && length(wc - camPos) > wr * 3.0) {
-    if (ckTestHiZ(wc, wr * 1.15, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.visibleChunks, 0x10000u); return; }
+    if (vmTestSphereHiZOccluded(wc, wr * 1.15, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.visibleChunks, 0x10000u); return; }
   }
   let cnt = ck.chunkInfo.y;
   atomicAdd(&cullFb.inFrustumInsts, cnt);
@@ -250,15 +216,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
  * 严格保持 8 Storage Buffers 以内（WebGPU 核心底线 <= 8）。
  */
 export const WGSL_VIRTUAL_MESH_CHUNK_INST_CULL_COMPUTE = /* wgsl */ `
-struct VmCullUniforms {
-  viewProj : mat4x4<f32>,
-  prevViewProj : mat4x4<f32>,
-  cameraPosAndProjScale : vec4<f32>,
-  errorAndCounts : vec4<f32>,          // x=tau, y=nearP, z=explicitInstCount, w=maxVisDraws
-  frustumPlanes : array<vec4<f32>, 6>,
-  hiZParams : vec4<f32>,               // x=hiZBaseW, y=hiZBaseH, z=hiZMaxMip, w=maxTaskTiles
-  extraParams : vec4<f32>,             // x=impostorDist, y=swThresholdPx, z=pad, w=pad
-};
+${WGSL_VM_CULL_UNIFORMS_STRUCT}
 struct VmChunkMeta { boundSphere : vec4<f32>, chunkInfo : vec4<u32>, };
 struct VmInstTile { chunkId : u32, localStart : u32, localCount : u32, flags : u32, };
 struct VmMeshMeta { rootSphere : vec4<f32>, clusterRange : vec4<u32>, };
@@ -266,17 +224,8 @@ struct VmInstanceTrs { posAndScale : vec4<f32>, rotAndMeta : vec4<f32>, };
 struct VmTaskTile { instanceId : u32, clusterStart : u32, clusterCount : u32, _pad : u32, };
 struct VmPairItem { instanceId : u32, clusterId : u32, };
 struct VmDispatchCounter { workgroupsX : atomic<u32>, workgroupsY : u32, workgroupsZ : u32, count : atomic<u32>, };
-struct VmCullFeedbackBuf {
-  drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
-  occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
-  swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
-  impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
-  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
-  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
-  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
-  streamingFeedback : array<atomic<u32>>,
-};
+${WGSL_VM_FEEDBACK_STRUCT}
+${WGSL_VM_MATH_AND_HIZ_FUNCS}
 
 @group(0) @binding(0) var<uniform> uCull : VmCullUniforms;
 @group(0) @binding(1) var<storage, read> chunks : array<VmChunkMeta>;
@@ -293,29 +242,6 @@ fn ciHash(n : u32) -> f32 {
   var h = n * 747796405u + 2891336453u;
   h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
   return f32(((h >> 22u) ^ h) & 0x00ffffffu) / 16777216.0;
-}
-fn ciRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> { return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
-fn ciTestHiZ(wc : vec3<f32>, wr : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
-  if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1e6; var maxU : f32 = -1e6; var minV : f32 = 1e6; var maxV : f32 = -1e6; var maxD : f32 = 0.0;
-  for (var m : u32 = 0u; m < 8u; m = m + 1u) {
-    let wp = wc + vec3<f32>(select(-1.0, 1.0, (m & 1u) != 0u), select(-1.0, 1.0, (m & 2u) != 0u), select(-1.0, 1.0, (m & 4u) != 0u)) * wr;
-    let c = vp * vec4<f32>(wp, 1.0);
-    if (c.w <= 0.05) { return false; }
-    let iw = 1.0 / c.w; let u = c.x * iw * 0.5 + 0.5; let v = 0.5 - c.y * iw * 0.5;
-    let dRev = clamp((c.w - c.z) * 0.5 * iw, 0.0, 1.0);
-    if (dRev >= 1.0) { return false; }
-    minU = min(minU, u); maxU = max(maxU, u); minV = min(minV, v); maxV = max(maxV, v); maxD = max(maxD, dRev);
-  }
-  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
-  let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
-  let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
-  let mw = max(1u, u32(hiZParams.x) >> mip); let mh = max(1u, u32(hiZParams.y) >> mip);
-  let x0 = min(mw - 1u, u32(minU * f32(mw))); let x1 = min(mw - 1u, u32(maxU * f32(mw)));
-  let y0 = min(mh - 1u, u32(minV * f32(mh))); let y1 = min(mh - 1u, u32(maxV * f32(mh)));
-  let d0 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r);
-  let d1 = min(textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r, textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r);
-  return maxD < min(d0, d1) * 0.9985;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -359,7 +285,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
     let s = max(inst.posAndScale.w, 0.0001);
     let meshId = min(u32(max(0.0, round(inst.rotAndMeta.z))), meshLen - 1u);
     let m = meshes[meshId];
-    let wc = inst.posAndScale.xyz + ciRotY(m.rootSphere.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * s;
+    let wc = inst.posAndScale.xyz + vmRotY(m.rootSphere.xyz, inst.rotAndMeta.x, inst.rotAndMeta.y) * s;
     let wr = m.rootSphere.w * s;
     var frustumOut : bool = false;
     for (var p : u32 = 0u; p < 6u; p = p + 1u) {
@@ -378,7 +304,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       if ((distToCam > thinD1 && (localIdx & 1u) != 0u) || (distToCam > thinD2 && (localIdx & 3u) != 0u)) { continue; }
       let dynCap = arrayLength(&instances) - explicitCount; if (dynCap <= 458752u) { continue; }
       if (isFarImp) {
-        if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); continue; }
+        if (vmTestSphereHiZOccluded(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) { atomicAdd(&cullFb.instHiZCulled, 1u); continue; }
         let farSlot = atomicAdd(&cullFb.impInstanceCount, 1u);
         if (farSlot >= (dynCap - 458752u)) { atomicOr(&cullFb.overflowFlags, 8u); continue; }
         outInstId = explicitCount + 458752u + farSlot; instances[outInstId] = inst; atomicAdd(&cullFb.instSurviving, 1u);
@@ -398,7 +324,7 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
     }
 
     // 显式与程序化 3D 实例统一接入 Two-Phase Hi-Z 恢复（被 prevHiZ 剔除仍入 Phase 2 候选池，0 单帧闪洞！）
-    if (ciTestHiZ(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
+    if (vmTestSphereHiZOccluded(wc, wr, uCull.prevViewProj, prevHiZTex, uCull.hiZParams)) {
       atomicAdd(&cullFb.instHiZCulled, 1u);
       let oSlot = atomicAdd(&cullFb.occlCount, 1u);
       if (oSlot < maxOccl) {

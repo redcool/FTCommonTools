@@ -1,96 +1,16 @@
 // VirtualMeshWgslShaders.js — VirtualMesh 两级 GPU-Driven 调度 + 纯 4B/px r32uint Visibility Buffer WGSL（Pass 0 整栋 Hi-Z → 256 簇 TaskTile → Pass 1 Demand-Paged 流式页表+亚像素剔除+Two-Phase Hi-Z → 纯 4B/px VisBuffer，FTCommonTools v0.2.5.0 · <=345L）。
 
-const WGSL_VM_COMMON_HIZ_AND_MATH = /* wgsl */ `
-struct VmCullUniforms {
-  viewProj : mat4x4<f32>,
-  prevViewProj : mat4x4<f32>,          // 上一帧 VP：Phase 1 查 prevHiZTex 必须用 prevViewProj 重投影，根治转镜头误剔闪烁！
-  cameraPosAndProjScale : vec4<f32>,   // xyz = camPos, w = projScale
-  errorAndCounts : vec4<f32>,          // x = tau, y = nearPlane, z = instanceCount, w = maxVisDraws
-  frustumPlanes : array<vec4<f32>, 6>,
-  hiZParams : vec4<f32>,               // x = hiZBaseW (<=0禁用), y = hiZBaseH, z = hiZMaxMip, w = maxTaskTiles
-  extraParams : vec4<f32>,             // x = impostorDist, y = swThresholdPx, z = pad, w = pad
-};
-struct VmMeshMeta {
-  rootSphere : vec4<f32>,              // cx, cy, cz, radius
-  clusterRange : vec4<u32>,            // x = clusterStart, y = clusterCount, z = defaultMaterialId, w = lod0Tris
-};
-struct VmClusterMeta {
-  boundSphere : vec4<f32>, coneAndCutoff : vec4<f32>, lodErrors : vec4<f32>, // z = globalPageId
-  geomRange : vec4<u32>, selfLodSphere : vec4<f32>, parentLodSphere : vec4<f32>,
-};
-struct VmGpuPageEntry {
-  slotBaseVertex : u32,                // 0xffffffffu = 未驻留
-  slotFirstIndex : u32,
-  activeMinLod : u32,                  // 该资产当前完整驻留的最细 LOD 层（杜绝多层同时回退导致 Z-fighting！）
-  missingChildPage : u32,              // 缺失的下一层细页全局 pageId
-};
-struct VmInstanceTrs {
-  posAndScale : vec4<f32>,             // xyz = worldPos, w = uniformScale
-  rotAndMeta : vec4<f32>,              // x = cosY, y = sinY, z = meshId, w = materialId
-};
-struct VmTaskTile { instanceId : u32, clusterStart : u32, clusterCount : u32, _pad : u32, };
-struct VmPairItem { instanceId : u32, clusterId : u32, }; // clusterId == 0xffffffffu 表示 Pass 0 整栋被挡实例
-struct VmIndirectDrawArgs { vertexCount : u32, instanceCount : atomic<u32>, firstVertex : u32, firstInstance : u32, };
-struct VmDispatchCounter { workgroupsX : atomic<u32>, workgroupsY : u32, workgroupsZ : u32, count : atomic<u32>, };
-struct VmDispatchRead {
-  drawVertexCount : u32, drawInstanceCount : u32, drawFirstVertex : u32, drawFirstInstance : u32,
-  workgroupsX : u32, workgroupsY : u32, workgroupsZ : u32, count : u32,
-};
-// 合并 128B 头部：Phase1/Phase2/SW/Impostor 各 16B + 独立近/中景分配游标与分层遥测/溢出告警 64B + 流式反馈(128B..)！
-struct VmCullFeedbackBuf {
-  drawVertexCount : u32, drawInstanceCount : atomic<u32>, drawFirstVertex : u32, drawFirstInstance : u32,
-  occlWgX : atomic<u32>, occlWgY : u32, occlWgZ : u32, occlCount : atomic<u32>,
-  swWgX : atomic<u32>, swWgY : u32, swWgZ : u32, swCount : atomic<u32>,
-  impVertexCount : u32, impInstanceCount : atomic<u32>, impFirstVertex : u32, impFirstInstance : u32,
-  inFrustumInsts : atomic<u32>, renderedHwTris : atomic<u32>, renderedSwTris : atomic<u32>, visibleChunks : atomic<u32>,
-  nearDynAlloc : atomic<u32>, midDynAlloc : atomic<u32>, instSurviving : atomic<u32>, instHiZCulled : atomic<u32>,
-  dagTestedClusters : atomic<u32>, overflowFlags : atomic<u32>, instTileCount : atomic<u32>, taskTileCount : atomic<u32>,
-  _r0 : u32, _r1 : u32, _r2 : u32, _r3 : u32,
-  streamingFeedback : array<atomic<u32>>,
-};
+import {
+  WGSL_VM_CULL_UNIFORMS_STRUCT,
+  WGSL_VM_CORE_DATA_STRUCTS,
+  WGSL_VM_FEEDBACK_STRUCT,
+  WGSL_VM_MATH_AND_HIZ_FUNCS,
+} from './VmWgslCommon.js';
 
-fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
-  return vec3<f32>(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
-}
-fn vmEvalProjErrPx(worldErr : f32, dist : f32, radius : f32, projScale : f32, nearPlane : f32) -> f32 {
-  if (worldErr <= 0.0) { return 0.0; }
-  if (worldErr >= 1.0e20) { return 1.0e30; }
-  return (worldErr * projScale) / max(nearPlane, dist - radius);
-}
-fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
-  if (hiZParams.x <= 0.0) { return false; }
-  var minU : f32 = 1e6; var maxU : f32 = -1e6;
-  var minV : f32 = 1e6; var maxV : f32 = -1e6;
-  var maxD : f32 = 0.0;
-  for (var mask : u32 = 0u; mask < 8u; mask = mask + 1u) {
-    let sx = select(-1.0, 1.0, (mask & 1u) != 0u);
-    let sy = select(-1.0, 1.0, (mask & 2u) != 0u);
-    let sz = select(-1.0, 1.0, (mask & 4u) != 0u);
-    let wp = worldCenter + vec3<f32>(sx, sy, sz) * worldRadius;
-    let clip = vp * vec4<f32>(wp, 1.0);
-    if (clip.w <= 0.05) { return false; }
-    let invW = 1.0 / clip.w;
-    let u = clip.x * invW * 0.5 + 0.5;
-    let v = 0.5 - clip.y * invW * 0.5;
-    let dRev = clamp((clip.w - clip.z) * 0.5 * invW, 0.0, 1.0);
-    if (dRev >= 1.0) { return false; }
-    minU = min(minU, u); maxU = max(maxU, u);
-    minV = min(minV, v); maxV = max(maxV, v);
-    maxD = max(maxD, dRev);
-  }
-  if (minU < 0.0 || maxU > 1.0 || minV < 0.0 || maxV > 1.0) { return false; }
-  let spanPx = max(1.0, max((maxU - minU) * hiZParams.x, (maxV - minV) * hiZParams.y));
-  let mip = min(u32(hiZParams.z), u32(ceil(log2(spanPx))));
-  let mipW = max(1u, u32(hiZParams.x) >> mip); let mipH = max(1u, u32(hiZParams.y) >> mip);
-  let x0 = min(mipW - 1u, u32(minU * f32(mipW))); let x1 = min(mipW - 1u, u32(maxU * f32(mipW)));
-  let y0 = min(mipH - 1u, u32(minV * f32(mipH))); let y1 = min(mipH - 1u, u32(maxV * f32(mipH)));
-  let d00 = textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y0)), i32(mip)).r;
-  let d10 = textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y0)), i32(mip)).r;
-  let d01 = textureLoad(hiZTex, vec2<i32>(i32(x0), i32(y1)), i32(mip)).r;
-  let d11 = textureLoad(hiZTex, vec2<i32>(i32(x1), i32(y1)), i32(mip)).r;
-  return maxD < min(min(d00, d10), min(d01, d11)) * 0.9985;
-}
-`;
+const WGSL_VM_COMMON_HIZ_AND_MATH = `${WGSL_VM_CULL_UNIFORMS_STRUCT}
+${WGSL_VM_CORE_DATA_STRUCTS}
+${WGSL_VM_FEEDBACK_STRUCT}
+${WGSL_VM_MATH_AND_HIZ_FUNCS}`;
 
 /** 0. Pass 0 GPU 实例级视锥 + 整栋 Prev-Hi-Z 粗剔除：墙后整栋 1 线程秒剔并入 Phase 2 候选，可见实例拆 256 簇 TaskTile。 */
 export const WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE = /* wgsl */ `${WGSL_VM_COMMON_HIZ_AND_MATH}

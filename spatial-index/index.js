@@ -6,3 +6,5 @@ export * from './StaticFlatBvh.js';
 export * from './MultiScaleSpatialGrid.js';
 export * from './ZonePortalGraph.js';
 export * from './UnifiedSceneSpatialIndex.js';
+export * from './BoundingSphereCullingGroup.js';
+export * from './SpatialCullerRegistry.js';

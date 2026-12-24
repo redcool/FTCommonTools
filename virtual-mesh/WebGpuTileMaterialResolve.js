@@ -4,6 +4,8 @@
 //   2. 自动合流 HW VisBuffer 与 Wave B Compute SW 软光栅 VisBuffer（支持 viewMode=6 实时热力图：绿=硬件光栅 / 洋红=Compute 软光栅 / 青=极远距 Impostor！）；
 //   3. 支持 pbr1 全能着色（Standard GGX / GGX Aniso / CharlieD 布料 / ThinFilm 薄膜虹彩 / 3层 4S 皮肤透红）+ 齐次解析重心坐标与 ddx/ddy！
 
+import { WGSL_VM_DEBUG_PALETTES } from './VmWgslCommon.js';
+
 export const VIRTUAL_MESH_MATERIAL_ID_COLORS = Object.freeze([
   '#3b82f6', '#f59e0b', '#10b981', '#ef4444', '#a855f7', '#f97316', '#06b6d4', '#ec4899',
 ]);
@@ -138,26 +140,7 @@ fn vmHashRgb(id : u32) -> vec3<f32> {
   var h : u32 = id * 747796405u + 2891336453u; h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u; h = (h >> 22u) ^ h;
   return mix(vec3<f32>(0.22), vec3<f32>(0.96), vec3<f32>(f32((h >> 16u) & 255u) / 255.0, f32((h >> 8u) & 255u) / 255.0, f32(h & 255u) / 255.0));
 }
-fn vmLodRgb(lod : u32) -> vec3<f32> {
-  if (lod == 0u) { return vec3<f32>(0.22, 0.88, 0.48); }
-  if (lod == 1u) { return vec3<f32>(0.96, 0.78, 0.16); }
-  if (lod == 2u) { return vec3<f32>(0.96, 0.30, 0.32); }
-  if (lod == 3u) { return vec3<f32>(0.20, 0.83, 0.92); }
-  if (lod == 4u) { return vec3<f32>(0.98, 0.45, 0.09); }
-  return vec3<f32>(0.66, 0.33, 0.97);
-}
-fn vmMatIdRgb(mid : u32) -> vec3<f32> {
-  // 严格线性空间 RGB (sRGB^2.2)，经 HDR→Gamma Blit 后与 HUD 图例色块 100% 一致！
-  let k = mid & 7u;
-  if (k == 0u) { return vec3<f32>(0.045, 0.225, 0.915); } // 0 蓝 #3b82f6
-  if (k == 1u) { return vec3<f32>(0.915, 0.340, 0.004); } // 1 金 #f59e0b
-  if (k == 2u) { return vec3<f32>(0.006, 0.490, 0.220); } // 2 绿 #10b981
-  if (k == 3u) { return vec3<f32>(0.865, 0.058, 0.058); } // 3 红 #ef4444
-  if (k == 4u) { return vec3<f32>(0.390, 0.090, 0.925); } // 4 紫 #a855f7
-  if (k == 5u) { return vec3<f32>(0.950, 0.170, 0.010); } // 5 橙 #f97316
-  if (k == 6u) { return vec3<f32>(0.004, 0.470, 0.660); } // 6 青 #06b6d4
-  return vec3<f32>(0.840, 0.068, 0.320);                  // 7 玫 #ec4899
-}
+${WGSL_VM_DEBUG_PALETTES}
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocation_index) lidx : u32) {
