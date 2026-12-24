@@ -223,6 +223,7 @@ fn main() {
     let mut dirty_cz: Option<i32> = None;
     let mut auto_uv = String::from("off");
     let mut norm_height: f32 = 0.0;
+    let mut collider_out: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -240,6 +241,7 @@ fn main() {
             "--dirty-cz" if i + 1 < args.len() => { dirty_cz = args[i + 1].parse().ok(); i += 2; }
             "--auto-uv" if i + 1 < args.len() => { auto_uv = args[i + 1].clone(); i += 2; }
             "--normalize-height" if i + 1 < args.len() => { norm_height = args[i + 1].parse().unwrap_or(0.0); i += 2; }
+            "--export-collider" if i + 1 < args.len() => { collider_out = Some(PathBuf::from(&args[i + 1])); i += 2; }
             _ => { i += 1; }
         }
     }
@@ -289,6 +291,35 @@ fn main() {
     if let Some(ref out_p) = output_path {
         if let Some(parent) = out_p.parent() { let _ = fs::create_dir_all(parent); }
         fs::write(out_p, &encoded.bytes).expect("Failed writing .ftvm");
+    }
+    if let Some(ref col_p) = collider_out {
+        // 同源低模物理碰撞导出：取 DAG 最粗层（若过少则退一级），与渲染几何 100% 同源零偏移
+        let target_lod = if lod_tris[dag_built.max_lod_level as usize] >= 8 || dag_built.max_lod_level == 0 {
+            dag_built.max_lod_level
+        } else {
+            dag_built.max_lod_level - 1
+        };
+        let mut c_pos: Vec<f32> = Vec::new();
+        let mut c_idx: Vec<u32> = Vec::new();
+        let mut mn = [f32::INFINITY; 3];
+        let mut mx = [f32::NEG_INFINITY; 3];
+        for c in &dag_built.clusters {
+            if c.lod_level != target_lod { continue; }
+            let base = (c_pos.len() / 3) as u32;
+            for p in &c.positions {
+                for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
+                c_pos.push((p[0] * 10000.0).round() * 0.0001);
+                c_pos.push((p[1] * 10000.0).round() * 0.0001);
+                c_pos.push((p[2] * 10000.0).round() * 0.0001);
+            }
+            for &li in &c.local_indices { c_idx.push(base + li as u32); }
+        }
+        if let Some(parent) = col_p.parent() { let _ = fs::create_dir_all(parent); }
+        let json = format!(
+            "{{\"schemaVersion\":1,\"sourceLod\":{},\"vertexCount\":{},\"triCount\":{},\"aabbMin\":[{:.4},{:.4},{:.4}],\"aabbMax\":[{:.4},{:.4},{:.4}],\"positions\":{:?},\"indices\":{:?}}}\n",
+            target_lod, c_pos.len() / 3, c_idx.len() / 3, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2], c_pos, c_idx
+        );
+        fs::write(col_p, json).expect("Failed writing .collider.json");
     }
     println!(
         "{{\"ok\":true,\"mode\":\"asset\",\"attrFlags\":{},\"lod0Tris\":{},\"clusterCount\":{},\"groupCount\":{},\"maxLodLevel\":{},\"pageCount\":{},\"ftvmBytes\":{},\"lodClusters\":{:?},\"lodTris\":{:?},\"bakeMs\":{:.2}}}",
