@@ -16,8 +16,10 @@ export function buildSpatialChunksFromInstances(instances, meshRanges, { chunkSi
 
   for (let i = 0; i < instances.length; i += 1) {
     const it = instances[i];
-    const cx = Math.floor((Number(it.x) || 0) / safeSize);
-    const cz = Math.floor((Number(it.z) || 0) / safeSize);
+    const ix = Number(it.x ?? it.position?.[0]) || 0;
+    const iz = Number(it.z ?? it.position?.[2]) || 0;
+    const cx = Math.floor(ix / safeSize);
+    const cz = Math.floor(iz / safeSize);
     const key = `${cx},${cz}`;
     let arr = buckets.get(key);
     if (!arr) { arr = []; buckets.set(key, arr); }
@@ -41,9 +43,12 @@ export function buildSpatialChunksFromInstances(instances, meshRanges, { chunkSi
       const safeIdx = ((Math.trunc(Number(it.assetIndex) || 0) % mrLen) + mrLen) % mrLen;
       const mr = meshRanges[safeIdx];
       const s = Number(it.scale) || 1;
-      const wx = (Number(it.x) || 0) + (mr.rootSphere?.[0] || 0) * s;
-      const wy = (Number(it.y) || 0) + (mr.rootSphere?.[1] || 0) * s;
-      const wz = (Number(it.z) || 0) + (mr.rootSphere?.[2] || 0) * s;
+      const ix = Number(it.x ?? it.position?.[0]) || 0;
+      const iy = Number(it.y ?? it.position?.[1]) || 0;
+      const iz = Number(it.z ?? it.position?.[2]) || 0;
+      const wx = ix + (mr.rootSphere?.[0] || 0) * s;
+      const wy = iy + (mr.rootSphere?.[1] || 0) * s;
+      const wz = iz + (mr.rootSphere?.[2] || 0) * s;
       const wr = Math.max(1, (mr.rootSphere?.[3] || 6) * s);
       if (wx - wr < minX) minX = wx - wr; if (wx + wr > maxX) maxX = wx + wr;
       if (wy - wr < minY) minY = wy - wr; if (wy + wr > maxY) maxY = wy + wr;
@@ -68,8 +73,11 @@ export function buildSpatialChunksFromInstances(instances, meshRanges, { chunkSi
     const it = orderedInstances[i];
     const safeIdx = ((Math.trunc(Number(it.assetIndex) || 0) % mrLen) + mrLen) % mrLen;
     const mr = meshRanges[safeIdx];
-    const o = i * 8, ry = Number(it.rotY) || 0;
-    instF32[o] = it.x || 0; instF32[o + 1] = it.y || 0; instF32[o + 2] = it.z || 0; instF32[o + 3] = it.scale || 1;
+    const o = i * 8, ry = Number(it.rotY ?? it.rotationY) || 0;
+    instF32[o] = Number(it.x ?? it.position?.[0]) || 0;
+    instF32[o + 1] = Number(it.y ?? it.position?.[1]) || 0;
+    instF32[o + 2] = Number(it.z ?? it.position?.[2]) || 0;
+    instF32[o + 3] = it.scale || 1;
     instF32[o + 4] = ry === 0 ? 1 : Math.cos(ry); instF32[o + 5] = ry === 0 ? 0 : Math.sin(ry);
     instF32[o + 6] = mr.assetIndex;
     instF32[o + 7] = it.materialId != null ? it.materialId : (mr.assetIndex % defaultMaterialCount);
@@ -337,9 +345,12 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       let cellS = ckSz / f32(subN);
       let lx = -ckSz * 0.5 + (f32(localIdx % subN) + 0.28 + ciHash(hBase + 1u) * 0.44) * cellS;
       let lz = -ckSz * 0.5 + (f32(min(subN - 1u, localIdx / subN)) + 0.28 + ciHash(hBase + 2u) * 0.44) * cellS;
-      let ang = ciHash(hBase + 3u) * 6.2831853; let sc = 0.88 + ciHash(hBase + 4u) * 0.30;
+      let ang = ciHash(hBase + 3u) * 6.2831853;
       let midRaw = (hBase >> 4u) % meshLen;
       let mid = select(midRaw, midRaw % max(1u, meshLen - 1u), meshes[midRaw].rootSphere.w >= 24.0);
+      // 自动按格子尺寸归一化超大摄影测量悬崖/岩盘的缩放，避免 38m 悬崖每 8m 互相穿透导致 10x 过绘
+      let normSc = min(1.0, (cellS * 0.68) / max(meshes[mid].rootSphere.w, 1.0));
+      let sc = (0.88 + ciHash(hBase + 4u) * 0.30) * normSc;
       let matPick = (hBase >> 8u) % 7u; let baseMat = select(matPick, matPick + 1u, matPick >= 5u);
       let matId = select(baseMat, 5u, mid == 5u || mid == 10u);
       inst = VmInstanceTrs(vec4<f32>(ck.boundSphere.x + lx, 0.0, ck.boundSphere.z + lz, sc), vec4<f32>(cos(ang), sin(ang), f32(mid), f32(matId)));
@@ -403,14 +414,21 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       continue;
     }
 
-    // 远距粗簇保守快路径：900m 必全切 >=LOD4(<=23簇，保底48簇零截断)，1650m 必全切 >=LOD5(<=13簇，保底24簇零截断)，彻底杜绝 450m 高空俯视建筑突现！
-    let rawCount = m.clusterRange.y;
-    let cCount = select(rawCount, select(min(48u, rawCount), min(24u, rawCount), distToCam > 1650.0), distToCam > 900.0 && m.rootSphere.w < 24.0);
+    // 数学严格保守 LOD0..2 前缀快跳：利用 m.clusterRange.w 预烘焙的 (skipCnt<<16 | maxErrRatioU16)，
+    // 当最坏投影误差 <= tau 时 O(1) 直接跳过高模前 60%~75% 细簇，0 视觉偏差、彻底消灭高模远距无效 TaskTile！
+    let rawCount = max(1u, m.clusterRange.y);
+    let packedSkip = m.clusterRange.w;
+    let skipCnt = packedSkip >> 16u;
+    let maxSkipErrWorld = (f32(packedSkip & 0xffffu) / 16384.0) * max(m.rootSphere.w, 0.0001) * s;
+    let dMin = max(distToCam - wr, max(uCull.errorAndCounts.y, 0.05));
+    let maxSkipErrPx = (maxSkipErrWorld / dMin) * uCull.cameraPosAndProjScale.w;
+    let startOff = select(0u, min(skipCnt, rawCount - 1u), skipCnt > 0u && maxSkipErrPx <= uCull.errorAndCounts.x);
+    let cCount = rawCount - startOff;
     let tilesNeeded = (cCount + 255u) >> 8u;
     let baseTile = atomicAdd(&tileDispatch.count, tilesNeeded);
     for (var t : u32 = 0u; t < tilesNeeded; t = t + 1u) {
       let tSlot = baseTile + t;
-      if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + off, min(256u, cCount - off), 0u); }
+      if (tSlot < maxTiles) { let off = t * 256u; taskTiles[tSlot] = VmTaskTile(outInstId, m.clusterRange.x + startOff + off, min(256u, cCount - off), 0u); }
       else { atomicOr(&cullFb.overflowFlags, 16u); }
     }
     let clampedEnd = min(baseTile + tilesNeeded, maxTiles);

@@ -229,17 +229,21 @@ fn main(@builtin(workgroup_id) wgId : vec3<u32>, @builtin(num_workgroups) numWg 
       let triCnt = clu.geomRange.y / 3u;
       let swPx = max(4.0, uCull.extraParams.y);
       if (clusterScreenPx <= swPx) {
-        let swSlot = atomicAdd(&cullFb.swCount, 1u);
-        if (swSlot < maxSwSlots) {
-          visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);
-          atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 4u) + 1u));
-          atomicAdd(&cullFb.renderedSwTris, triCnt);
-          continue;
+        if (atomicLoad(&cullFb.swCount) < maxSwSlots) {
+          let swSlot = atomicAdd(&cullFb.swCount, 1u);
+          if (swSlot < maxSwSlots) {
+            visibleDraws[maxDraws * 2u + swSlot] = VmPairItem(tile.instanceId, cid + 1u);
+            atomicMax(&cullFb.swWgX, min(65535u, (swSlot >> 4u) + 1u));
+            atomicAdd(&cullFb.renderedSwTris, triCnt);
+            continue;
+          }
+          atomicMin(&cullFb.swCount, maxSwSlots);
         }
       }
+      if (atomicLoad(&cullFb.drawInstanceCount) >= maxDraws) { atomicOr(&cullFb.overflowFlags, 32u); continue; }
       let slot = atomicAdd(&cullFb.drawInstanceCount, 1u);
       if (slot < maxDraws) { visibleDraws[slot] = pair; atomicAdd(&cullFb.renderedHwTris, triCnt); }
-      else { atomicOr(&cullFb.overflowFlags, 32u); }
+      else { atomicMin(&cullFb.drawInstanceCount, maxDraws); atomicOr(&cullFb.overflowFlags, 32u); }
     }
   }
 }
@@ -288,16 +292,20 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(num_workgroups)
         if (pErr <= tau || (sErr > tau && cluLod > pEntry.activeMinLod)) { continue; }
         let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
         if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
+        if (atomicLoad(&phase2IndirectArgs.instanceCount) >= maxDraws) { continue; }
         let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
         if (slot < maxDraws) { phase2Draws[maxDraws + slot] = VmPairItem(pair.instanceId, cid); }
+        else { atomicMin(&phase2IndirectArgs.instanceCount, maxDraws); }
       }
       continue;
     }
     let clu = clusters[pair.clusterId];
     let wc = inst.posAndScale.xyz + vmRotY(clu.boundSphere.xyz, cr, sr) * s;
     if (vmTestSphereHiZOccluded(wc, clu.boundSphere.w * s, uCull.viewProj, curHiZTex, uCull.hiZParams)) { continue; }
+    if (atomicLoad(&phase2IndirectArgs.instanceCount) >= maxDraws) { continue; }
     let slot = atomicAdd(&phase2IndirectArgs.instanceCount, 1u);
     if (slot < maxDraws) { phase2Draws[maxDraws + slot] = pair; }
+    else { atomicMin(&phase2IndirectArgs.instanceCount, maxDraws); }
   }
 }
 `;

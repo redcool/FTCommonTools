@@ -104,10 +104,20 @@ export function buildPagedAssetMetadata(ftvmAssets) {
       const d = Math.hypot(sp[0] - rcx, sp[1] - rcy, sp[2] - rcz) + sp[3];
       if (d > rRad) rRad = d;
     }
+    // 预计算保守 LOD0..2 前缀快跳表（packedCoarseSkip = skipCnt<<16 | maxErrRatioU16，0 额外显存/0 视觉误差）
+    let skipCount = 0, maxSkipErr = 0;
+    const skipMaxLod = Math.min(2, Math.max(-1, (header.maxLodLevel ?? 0) - 2));
+    for (let c = clusterStart; skipMaxLod >= 0 && c < clusterMetaList.length && clusterMetaList[c].lod <= skipMaxLod; c += 1) {
+      skipCount += 1;
+      if (clusterMetaList[c].parentErr > maxSkipErr) maxSkipErr = clusterMetaList[c].parentErr;
+    }
+    if (skipCount >= header.clusterCount || !Number.isFinite(maxSkipErr) || maxSkipErr > rRad * 3.9) { skipCount = 0; maxSkipErr = 0; }
+    const skipU16 = Math.min(65535, skipCount);
+    const errU16 = skipU16 > 0 ? Math.min(65535, Math.ceil((maxSkipErr / Math.max(rRad, 1e-4)) * 16384)) : 0;
     meshRanges.push({
-      assetIndex: a, clusterStart, clusterCount: header.clusterCount,
-      pageStart, pageCount: pageTable.length, maxLodLevel: header.maxLodLevel,
-      lod0Tris: header.totalLod0Tris, rootSphere: [rcx, rcy, rcz, rRad],
+      assetIndex: a, clusterStart, clusterCount: header.clusterCount, pageStart, pageCount: pageTable.length,
+      maxLodLevel: header.maxLodLevel, lod0Tris: header.totalLod0Tris, rootSphere: [rcx, rcy, rcz, rRad],
+      packedCoarseSkip: ((skipU16 << 16) | errU16) >>> 0,
     });
   }
 
@@ -116,7 +126,7 @@ export function buildPagedAssetMetadata(ftvmAssets) {
   for (let a = 0; a < meshRanges.length; a += 1) {
     const mr = meshRanges[a], o = a * 8;
     mmF32[o] = mr.rootSphere[0]; mmF32[o + 1] = mr.rootSphere[1]; mmF32[o + 2] = mr.rootSphere[2]; mmF32[o + 3] = mr.rootSphere[3];
-    mmU32[o + 4] = mr.clusterStart; mmU32[o + 5] = mr.clusterCount; mmU32[o + 6] = a % DEFAULT_FT_PBR_MATERIALS.length; mmU32[o + 7] = mr.lod0Tris;
+    mmU32[o + 4] = mr.clusterStart; mmU32[o + 5] = mr.clusterCount; mmU32[o + 6] = a % DEFAULT_FT_PBR_MATERIALS.length; mmU32[o + 7] = mr.packedCoarseSkip || 0;
   }
 
   const clusterMetaBuf = new ArrayBuffer(Math.max(1, clusterMetaList.length) * FTVM_CLUSTER_META_BYTES);

@@ -393,7 +393,8 @@ pub fn build_virtual_mesh_dag(positions: &[[f32; 3]], indices: &[u32]) -> BuiltV
     let mut group_id = 1u32;
     let mut lod_level = 0u32;
 
-    while current_level_indices.len() > 1 && lod_level < 10 {
+    // 允许高达 18 级 DAG（足够将 1,000 万面级真实扫描模型彻底收敛至 1 个根簇 <=128 三角面，保障远景极致轻量化）
+    while current_level_indices.len() > 1 && lod_level < 18 {
         let groups = group_clusters_by_shared_boundary(&all_clusters, &current_level_indices);
         let mut next_level_indices: Vec<usize> = Vec::new();
         let next_lod = lod_level + 1;
