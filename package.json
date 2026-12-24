@@ -4,7 +4,8 @@
   "description": "Reusable, framework-free runtime modules and offline asset/QA toolchains shared across FT Studio game projects.",
   "type": "module",
   "bin": {
-    "ft-vm-bake": "./virtual-mesh/ft-vm-bake.mjs"
+    "ft-vm-bake": "./virtual-mesh/ft-vm-bake.mjs",
+    "ft-fbx-to-ftvm": "./virtual-mesh/fbx-to-ftvm-cli.mjs"
   },
   "scripts": {
     "test": "node --import ./static-dev-server/FtWorkspaceLoader.mjs --test \"*/*.test.mjs\" \"*/tests/*.test.mjs\""

@@ -3,7 +3,7 @@
 // boundary vertices by ~30-40% for smoother QEM simplification and tighter bounding spheres / normal cones.
 
 use std::collections::{HashMap, HashSet};
-use crate::attrs::VertexAttrs;
+use crate::attrs::{FTVM_ATTR_MAT_SLOT, VertexAttrs};
 use crate::qem::{recompute_normals, simplify_boundary_locked};
 
 pub const MAX_TRIS_PER_CLUSTER: usize = 128;
@@ -15,6 +15,7 @@ pub struct DagCluster {
     pub id: u32,
     pub lod_level: u32,
     pub group_id: u32,
+    pub sub_material_id: u16,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub attrs: VertexAttrs,
@@ -132,6 +133,8 @@ pub fn partition_into_clusters_adjacency(
     normals: &[[f32; 3]],
     attrs: &VertexAttrs,
     indices: &[u32],
+    tri_mats: Option<&[u16]>,
+    default_sub_mat: u16,
     lod_level: u32,
     group_id: u32,
     self_error: f32,
@@ -153,7 +156,7 @@ pub fn partition_into_clusters_adjacency(
         let pid = *pos_id_map.entry(pk).or_insert(next_pid);
         pos_ids.push(pid);
     }
-    let mut edge_to_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(t_count * 2);
+    let mut edge_to_tris: HashMap<(u32, u32, u16), Vec<usize>> = HashMap::with_capacity(t_count * 2);
 
     for t in 0..t_count {
         let a = indices[t * 3];
@@ -164,8 +167,9 @@ pub fn partition_into_clusters_adjacency(
         centroids.push(cen);
         morton_order.push((morton3d(cen, root_min, root_inv_ext), t));
         let (wa, wb, wc) = (pos_ids[a as usize], pos_ids[b as usize], pos_ids[c as usize]);
+        let tm = tri_mats.and_then(|m| m.get(t).copied()).unwrap_or(default_sub_mat);
         for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
-            let key = if u < v { (u, v) } else { (v, u) };
+            let key = if u < v { (u, v, tm) } else { (v, u, tm) };
             edge_to_tris.entry(key).or_default().push(t);
         }
     }
@@ -197,6 +201,7 @@ pub fn partition_into_clusters_adjacency(
         if seed_cursor >= t_count { break; }
 
         let seed_t = morton_order[seed_cursor].1;
+        let cluster_sub_mat = tri_mats.and_then(|m| m.get(seed_t).copied()).unwrap_or(default_sub_mat);
         let mut cur_map: HashMap<u32, u8> = HashMap::with_capacity(MAX_VERTS_PER_CLUSTER);
         let mut cur_pos: Vec<[f32; 3]> = Vec::with_capacity(MAX_VERTS_PER_CLUSTER);
         let mut cur_nrm: Vec<[f32; 3]> = Vec::with_capacity(MAX_VERTS_PER_CLUSTER);
@@ -271,6 +276,8 @@ pub fn partition_into_clusters_adjacency(
                 }
                 if seed_cursor < t_count {
                     let nxt = morton_order[seed_cursor].1;
+                    let nxt_mat = tri_mats.and_then(|m| m.get(nxt).copied()).unwrap_or(default_sub_mat);
+                    if nxt_mat != cluster_sub_mat { break; }
                     if !in_frontier[nxt] {
                         frontier.push(nxt);
                         in_frontier[nxt] = true;
@@ -291,6 +298,7 @@ pub fn partition_into_clusters_adjacency(
                 id,
                 lod_level,
                 group_id,
+                sub_material_id: cluster_sub_mat,
                 positions: cur_pos,
                 normals: cur_nrm,
                 attrs: cur_attrs,
@@ -347,12 +355,13 @@ fn group_clusters_by_shared_boundary(clusters: &[DagCluster], level_indices: &[u
         if grouped[seed] { continue; }
         grouped[seed] = true;
         let mut g = vec![seed];
+        let seed_mat = clusters[level_indices[seed]].sub_material_id;
         while g.len() < 4 {
-            // Find ungrouped neighbor with maximum total shared boundary vertices with current group g
+            // Find ungrouped neighbor with maximum total shared boundary vertices (same sub_material_id to keep material slots pure!)
             let mut best_nb: Option<(usize, u32)> = None;
             for &member in &g {
                 for (&nb, &w) in &adj_weight[member] {
-                    if grouped[nb] { continue; }
+                    if grouped[nb] || clusters[level_indices[nb]].sub_material_id != seed_mat { continue; }
                     if best_nb.map_or(true, |(_, bw)| w > bw) {
                         best_nb = Some((nb, w));
                     }
@@ -365,12 +374,12 @@ fn group_clusters_by_shared_boundary(clusters: &[DagCluster], level_indices: &[u
                 // Never merge an unrelated distant cluster across the map just to force group size 4!
                 break;
             } else {
-                // Singleton cluster: pair with nearest ungrouped Euclidean neighbor (NOT arbitrary Morton index!)
+                // Singleton cluster: pair with nearest ungrouped Euclidean neighbor sharing the same sub-material!
                 let sp0 = clusters[level_indices[seed]].bound_sphere;
                 let mut best_d2 = f32::INFINITY;
                 let mut nearest: Option<usize> = None;
                 for &cand in &order {
-                    if grouped[cand] { continue; }
+                    if grouped[cand] || clusters[level_indices[cand]].sub_material_id != seed_mat { continue; }
                     let sp = clusters[level_indices[cand]].bound_sphere;
                     let d2 = (sp[0] - sp0[0]).powi(2) + (sp[1] - sp0[1]).powi(2) + (sp[2] - sp0[2]).powi(2);
                     if d2 < best_d2 {
@@ -440,8 +449,14 @@ fn weld_cluster_group(clusters: &[&DagCluster], preserve_uv_seams: bool) -> (Vec
     (pos, out_attrs, idx)
 }
 
-pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], raw_attrs: &VertexAttrs) -> BuiltVirtualMeshDag {
-    let attr_flags = raw_attrs.flags();
+pub fn build_virtual_mesh_dag(
+    raw_positions: &[[f32; 3]],
+    raw_indices: &[u32],
+    raw_attrs: &VertexAttrs,
+    raw_tri_materials: Option<&[u16]>,
+) -> BuiltVirtualMeshDag {
+    let has_multi_mat = raw_tri_materials.map(|m| m.iter().any(|&id| id > 0)).unwrap_or(false);
+    let attr_flags = raw_attrs.flags() | if has_multi_mat { FTVM_ATTR_MAT_SLOT } else { 0 };
     let has_uv0 = raw_attrs.uv[0].is_some();
     // Spatially weld duplicate vertices while strictly preserving genuine UV0 seams & Color0 boundaries!
     let mut weld_map: HashMap<(i32, i32, i32, i32, i32, u32), u32> = HashMap::with_capacity(raw_positions.len());
@@ -468,7 +483,8 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], r
         remap.push(id);
     }
     let mut welded_idx: Vec<u32> = Vec::with_capacity(raw_indices.len());
-    for tri in raw_indices.chunks_exact(3) {
+    let mut welded_mats: Option<Vec<u16>> = if has_multi_mat { Some(Vec::with_capacity(raw_indices.len() / 3)) } else { None };
+    for (ti, tri) in raw_indices.chunks_exact(3).enumerate() {
         let a = remap[tri[0] as usize];
         let b = remap[tri[1] as usize];
         let c = remap[tri[2] as usize];
@@ -476,6 +492,9 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], r
             welded_idx.push(a);
             welded_idx.push(b);
             welded_idx.push(c);
+            if let (Some(dst), Some(src)) = (welded_mats.as_mut(), raw_tri_materials) {
+                dst.push(src.get(ti).copied().unwrap_or(0));
+            }
         }
     }
     let positions: &[[f32; 3]] = &welded_pos;
@@ -491,7 +510,7 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], r
     let mut next_id = 0u32;
     let mut all_clusters: Vec<DagCluster> = Vec::new();
     let lod0 = partition_into_clusters_adjacency(
-        positions, &normals, &welded_attrs, indices, 0, 0, 0.0, root_min, root_inv_ext, &mut next_id,
+        positions, &normals, &welded_attrs, indices, welded_mats.as_deref(), 0, 0, 0, 0.0, root_min, root_inv_ext, &mut next_id,
     );
     let total_lod0_tris = (indices.len() / 3) as u32;
     let mut current_level_indices: Vec<usize> = (0..lod0.len()).collect();
@@ -551,9 +570,10 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], r
                 all_clusters[ci].parent_lod_sphere = group_sphere;
             }
 
+            let grp_sub_mat = slice.first().map(|&ci| all_clusters[ci].sub_material_id).unwrap_or(0);
             let mut parents = partition_into_clusters_adjacency(
                 &simp.positions, &simp.normals, &simp.attrs, &simp.indices,
-                next_lod, group_id, group_err, root_min, root_inv_ext, &mut next_id,
+                None, grp_sub_mat, next_lod, group_id, group_err, root_min, root_inv_ext, &mut next_id,
             );
             for p in &mut parents {
                 p.self_lod_sphere = group_sphere;

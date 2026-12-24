@@ -11,6 +11,7 @@ pub const FTVM_ATTR_COLOR2: u32 = 1 << 6;
 pub const FTVM_ATTR_COLOR3: u32 = 1 << 7;
 pub const FTVM_ATTR_SKIN4: u32 = 1 << 8;
 pub const FTVM_ATTR_TANGENT: u32 = 1 << 9;
+pub const FTVM_ATTR_MAT_SLOT: u32 = 1 << 10;
 
 #[derive(Clone, Default, Debug)]
 pub struct VertexAttrs {
@@ -375,18 +376,22 @@ pub fn generate_auto_uv0(
         let i0 = indices[t * 3] as usize;
         let i1 = indices[t * 3 + 1] as usize;
         let i2 = indices[t * 3 + 2] as usize;
-        let uvs = attrs.uv[0].as_ref().unwrap();
-        let (u0, u1, u2) = (uvs[i0][0], uvs[i1][0], uvs[i2][0]);
+        let (u0, u1, u2) = match attrs.uv[0].as_ref() {
+            Some(uvs) => (uvs[i0][0], uvs[i1][0], uvs[i2][0]),
+            None => continue,
+        };
         let span = u0.max(u1).max(u2) - u0.min(u1).min(u2);
         if span > 0.5 {
             for k in 0..3 {
                 let vi = indices[t * 3 + k];
-                let u_val = attrs.uv[0].as_ref().unwrap()[vi as usize][0];
-                if u_val < 0.5 {
+                let orig_uv = match attrs.uv[0].as_ref().and_then(|uvs| uvs.get(vi as usize).copied()) {
+                    Some(v) => v,
+                    None => continue,
+                };
+                if orig_uv[0] < 0.5 {
                     let dup_id = *wrap_dup.entry(vi).or_insert_with(|| {
                         let new_id = positions.len() as u32;
                         positions.push(positions[vi as usize]);
-                        let orig_uv = attrs.uv[0].as_ref().unwrap()[vi as usize];
                         attrs.duplicate_vertex(vi as usize);
                         if let Some(arr) = attrs.uv[0].as_mut() {
                             arr[new_id as usize] = [orig_uv[0] + 1.0, orig_uv[1]];

@@ -178,7 +178,7 @@ fn load_wavefront_obj(path: &PathBuf) -> Result<LoadedMesh, String> {
     let mut attrs = VertexAttrs::empty();
     if !raw_uv.is_empty() && out_uv.len() == positions.len() { attrs.uv[0] = Some(out_uv); }
     if has_col && out_col.len() == positions.len() { attrs.color[0] = Some(out_col); }
-    Ok(LoadedMesh { positions, indices, attrs })
+    Ok(LoadedMesh { positions, indices, attrs, tri_materials: None })
 }
 
 fn load_input_mesh(path: &PathBuf) -> Result<LoadedMesh, String> {
@@ -268,7 +268,7 @@ fn main() {
         load_input_mesh(p).expect("Failed to load input mesh")
     } else {
         let (positions, indices) = generate_displaced_icosphere(subdiv, radius, displace, 0.0);
-        LoadedMesh { positions, indices, attrs: VertexAttrs::empty() }
+        LoadedMesh { positions, indices, attrs: VertexAttrs::empty(), tri_materials: None }
     };
     if norm_height > 0.0 {
         normalize_mesh_height(&mut loaded.positions, norm_height);
@@ -276,7 +276,7 @@ fn main() {
     if loaded.attrs.uv[0].is_none() && matches!(auto_uv.as_str(), "box" | "smart" | "cylindrical" | "spherical") {
         generate_auto_uv0(&mut loaded.positions, &mut loaded.indices, &mut loaded.attrs, &auto_uv);
     }
-    let dag_built = dag::build_virtual_mesh_dag(&loaded.positions, &loaded.indices, &loaded.attrs);
+    let dag_built = dag::build_virtual_mesh_dag(&loaded.positions, &loaded.indices, &loaded.attrs, loaded.tri_materials.as_deref());
     let encoded = ftvm::encode_ftvm_binary(&dag_built, page_budget);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 

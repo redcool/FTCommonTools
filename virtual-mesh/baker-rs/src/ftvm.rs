@@ -216,7 +216,8 @@ pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> Enco
         out.extend_from_slice(&pl.page_id.to_le_bytes());
         out.extend_from_slice(&pl.offset_in_page.to_le_bytes());
         out.extend_from_slice(&(c.positions.len() as u32).to_le_bytes());
-        out.extend_from_slice(&((c.local_indices.len() / 3) as u32).to_le_bytes());
+        let packed_tri_and_mat = (((c.local_indices.len() / 3) as u32) & 0xffff) | ((c.sub_material_id as u32) << 16);
+        out.extend_from_slice(&packed_tri_and_mat.to_le_bytes());
         for &f in &c.self_lod_sphere { out.extend_from_slice(&f.to_le_bytes()); }
         for &f in &c.parent_lod_sphere { out.extend_from_slice(&f.to_le_bytes()); }
     }

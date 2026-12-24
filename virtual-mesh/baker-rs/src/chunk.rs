@@ -150,7 +150,7 @@ pub fn bake_scene_chunks_parallel(
                         continue;
                     }
                     let empty_attrs = VertexAttrs::empty();
-                    let dag = build_virtual_mesh_dag(&task.pos, &task.idx, &empty_attrs);
+                    let dag = build_virtual_mesh_dag(&task.pos, &task.idx, &empty_attrs, None);
                     let enc = encode_ftvm_binary(&dag, page_budget);
                     let _ = fs::write(&out_path, &enc.bytes);
                     results.lock().unwrap().push((

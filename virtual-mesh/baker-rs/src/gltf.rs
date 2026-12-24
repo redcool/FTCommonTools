@@ -11,6 +11,90 @@ pub struct LoadedMesh {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     pub attrs: VertexAttrs,
+    pub tri_materials: Option<Vec<u16>>,
+}
+
+fn mat4_identity() -> [f32; 16] {
+    [1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0]
+}
+
+fn mat4_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+        }
+    }
+    o
+}
+
+fn node_local_mat4(n: &JVal) -> [f32; 16] {
+    if let Some(m) = n.get("matrix").and_then(|v| v.as_arr()) {
+        if m.len() == 16 {
+            let mut out = mat4_identity();
+            for i in 0..16 { out[i] = m[i].as_f64().unwrap_or(out[i] as f64) as f32; }
+            return out;
+        }
+    }
+    let t = n.get("translation").and_then(|v| v.as_arr()).map(|a| [
+        a.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+    ]).unwrap_or([0.0, 0.0, 0.0]);
+    let q = n.get("rotation").and_then(|v| v.as_arr()).map(|a| [
+        a.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+    ]).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let s = n.get("scale").and_then(|v| v.as_arr()).map(|a| [
+        a.get(0).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+        a.get(1).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+        a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
+    ]).unwrap_or([1.0, 1.0, 1.0]);
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    let (x2, y2, z2) = (x + x, y + y, z + z);
+    let (xx, xy, xz) = (x * x2, x * y2, x * z2);
+    let (yy, yz, zz) = (y * y2, y * z2, z * z2);
+    let (wx, wy, wz) = (w * x2, w * y2, w * z2);
+    [
+        (1.0 - (yy + zz)) * s[0], (xy + wz) * s[0], (xz - wy) * s[0], 0.0,
+        (xy - wz) * s[1], (1.0 - (xx + zz)) * s[1], (yz + wx) * s[1], 0.0,
+        (xz + wy) * s[2], (yz - wx) * s[2], (1.0 - (xx + yy)) * s[2], 0.0,
+        t[0], t[1], t[2], 1.0,
+    ]
+}
+
+fn mat4_transform_pos(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+fn mat4_transform_dir(m: &[f32; 16], d: [f32; 3]) -> [f32; 3] {
+    let x = m[0] * d[0] + m[4] * d[1] + m[8] * d[2];
+    let y = m[1] * d[0] + m[5] * d[1] + m[9] * d[2];
+    let z = m[2] * d[0] + m[6] * d[1] + m[10] * d[2];
+    let l = (x * x + y * y + z * z).sqrt().max(1e-6);
+    [x / l, y / l, z / l]
+}
+
+fn collect_node_meshes(nodes: &[JVal], idx: usize, parent_m: &[f32; 16], out: &mut Vec<(usize, [f32; 16])>, depth: u32) {
+    if depth > 64 || idx >= nodes.len() { return; }
+    let n = &nodes[idx];
+    let world_m = mat4_mul(parent_m, &node_local_mat4(n));
+    if let Some(mi) = n.get("mesh").and_then(|v| v.as_usize()) {
+        out.push((mi, world_m));
+    }
+    if let Some(children) = n.get("children").and_then(|v| v.as_arr()) {
+        for ch in children {
+            if let Some(ci) = ch.as_usize() {
+                collect_node_meshes(nodes, ci, &world_m, out, depth + 1);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -175,46 +259,52 @@ pub fn load_gltf_or_glb(path: &Path) -> Result<LoadedMesh, String> {
         }
     }
 
-    // Collect node transforms per mesh index (translation + scale)
-    let mut mesh_tr: HashMap<usize, ([f32; 3], [f32; 3])> = HashMap::new();
+    // Recursively resolve glTF scene node hierarchy into world 4x4 matrices (supports nested Armature/parent TRS & matrices!)
+    let mut mesh_instances: Vec<(usize, [f32; 16])> = Vec::new();
+    let meshes = root.get("meshes").and_then(|v| v.as_arr()).ok_or("No meshes in glTF")?;
     if let Some(nodes) = root.get("nodes").and_then(|v| v.as_arr()) {
-        for n in nodes {
-            if let Some(mi) = n.get("mesh").and_then(|v| v.as_usize()) {
-                let tr = n.get("translation").and_then(|v| v.as_arr()).map(|a| [
-                    a.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-                    a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
-                ]).unwrap_or([0.0, 0.0, 0.0]);
-                let sc = n.get("scale").and_then(|v| v.as_arr()).map(|a| [
-                    a.get(0).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                    a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                ]).unwrap_or([1.0, 1.0, 1.0]);
-                mesh_tr.insert(mi, (tr, sc));
+        let mut root_indices: Vec<usize> = Vec::new();
+        if let Some(scenes) = root.get("scenes").and_then(|v| v.as_arr()) {
+            let def_scene = root.get("scene").and_then(|v| v.as_usize()).unwrap_or(0);
+            if let Some(sc_nodes) = scenes.get(def_scene).and_then(|s| s.get("nodes")).and_then(|v| v.as_arr()) {
+                for rn in sc_nodes { if let Some(ri) = rn.as_usize() { root_indices.push(ri); } }
             }
         }
+        if root_indices.is_empty() {
+            let mut is_child = vec![false; nodes.len()];
+            for n in nodes {
+                if let Some(chs) = n.get("children").and_then(|v| v.as_arr()) {
+                    for c in chs { if let Some(ci) = c.as_usize() { if ci < is_child.len() { is_child[ci] = true; } } }
+                }
+            }
+            for (ni, &ch) in is_child.iter().enumerate() { if !ch { root_indices.push(ni); } }
+        }
+        let id_m = mat4_identity();
+        for ri in root_indices { collect_node_meshes(nodes, ri, &id_m, &mut mesh_instances, 0); }
+    }
+    if mesh_instances.is_empty() {
+        for mi in 0..meshes.len() { mesh_instances.push((mi, mat4_identity())); }
     }
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut tri_mats_raw: Vec<u16> = Vec::new();
+    let mut max_mat_id: u16 = 0;
     let mut attrs = VertexAttrs::empty();
-    let meshes = root.get("meshes").and_then(|v| v.as_arr()).ok_or("No meshes in glTF")?;
 
-    for (mi, mesh) in meshes.iter().enumerate() {
-        let (tr, sc) = mesh_tr.get(&mi).copied().unwrap_or(([0.0; 3], [1.0; 3]));
+    for (mi, world_m) in mesh_instances {
+        let Some(mesh) = meshes.get(mi) else { continue; };
         let Some(prims) = mesh.get("primitives").and_then(|v| v.as_arr()) else { continue; };
         for prim in prims {
+            let mat_id = prim.get("material").and_then(|v| v.as_usize()).unwrap_or(0).min(65535) as u16;
+            if mat_id > max_mat_id { max_mat_id = mat_id; }
             let Some(attr_obj) = prim.get("attributes") else { continue; };
             let Some(pos_acc) = attr_obj.get("POSITION").and_then(|v| v.as_usize()) else { continue; };
             let (p_raw, v_cnt, p_stride, p_ct, _) = accessor_slice(&root, &bins, pos_acc)?;
             let p_vals = read_vec_f32(p_raw, v_cnt, p_stride, p_ct, 3);
             let base_v = positions.len() as u32;
             for vi in 0..v_cnt {
-                positions.push([
-                    p_vals[vi * 3] * sc[0] + tr[0],
-                    p_vals[vi * 3 + 1] * sc[1] + tr[1],
-                    p_vals[vi * 3 + 2] * sc[2] + tr[2],
-                ]);
+                positions.push(mat4_transform_pos(&world_m, [p_vals[vi * 3], p_vals[vi * 3 + 1], p_vals[vi * 3 + 2]]));
             }
 
             // Read TEXCOORD_0..3
@@ -286,22 +376,26 @@ pub fn load_gltf_or_glb(path: &Path) -> Result<LoadedMesh, String> {
                 }
             }
 
-            // Read TANGENT (VEC4 f32 -> 4×i8 MikkT)
+            // Read TANGENT (VEC4 f32 -> 4×i8 MikkT rotated by node world_m)
             if let Some(t_acc) = attr_obj.get("TANGENT").and_then(|v| v.as_usize()) {
                 let (t_raw, tc, ts, tct, _) = accessor_slice(&root, &bins, t_acc)?;
                 let tf = read_vec_f32(t_raw, tc, ts, tct, 4);
                 let dst_t = attrs.tangent.get_or_insert_with(|| vec![[127, 0, 0, 127]; base_v as usize]);
                 for vi in 0..v_cnt {
+                    let td = mat4_transform_dir(&world_m, [tf[vi * 4], tf[vi * 4 + 1], tf[vi * 4 + 2]]);
                     dst_t.push([
-                        (tf[vi * 4].clamp(-1.0, 1.0) * 127.0).round() as i8,
-                        (tf[vi * 4 + 1].clamp(-1.0, 1.0) * 127.0).round() as i8,
-                        (tf[vi * 4 + 2].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        (td[0].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        (td[1].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        (td[2].clamp(-1.0, 1.0) * 127.0).round() as i8,
                         if tf[vi * 4 + 3] < 0.0 { -127 } else { 127 },
                     ]);
                 }
+            } else if let Some(dst_t) = attrs.tangent.as_mut() {
+                dst_t.resize(positions.len(), [127, 0, 0, 127]);
             }
 
-            // Read indices
+            // Read indices & record per-triangle material slot
+            let idx_before = indices.len();
             if let Some(idx_acc) = prim.get("indices").and_then(|v| v.as_usize()) {
                 let (i_raw, ic, is, ict, _) = accessor_slice(&root, &bins, idx_acc)?;
                 for k in 0..ic {
@@ -316,8 +410,15 @@ pub fn load_gltf_or_glb(path: &Path) -> Result<LoadedMesh, String> {
             } else {
                 for vi in 0..v_cnt { indices.push(base_v + vi as u32); }
             }
+            let added_tris = (indices.len() - idx_before) / 3;
+            for _ in 0..added_tris { tri_mats_raw.push(mat_id); }
         }
     }
 
-    Ok(LoadedMesh { positions, indices, attrs })
+    let tri_materials = if max_mat_id > 0 && tri_mats_raw.len() == indices.len() / 3 {
+        Some(tri_mats_raw)
+    } else {
+        None
+    };
+    Ok(LoadedMesh { positions, indices, attrs, tri_materials })
 }
