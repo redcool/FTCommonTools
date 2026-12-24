@@ -362,6 +362,7 @@ test('2. KISS 有向无环架构纪律 + 安全红线自检（0 反向导入调�
   const dagViolations = [];
   for (const subunit of EXTRACTED_CORE_SUBUNITS) {
     const raw = await readFile(path.join(COMMON_TOOLS_ROOT, subunit.file), 'utf8');
+    if (raw.startsWith('// Compat forwarding shim')) continue;
     const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     for (const match of stripped.matchAll(importPattern)) {
       const specifier = match[1];

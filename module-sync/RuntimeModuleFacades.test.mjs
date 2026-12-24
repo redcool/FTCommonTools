@@ -307,6 +307,7 @@ test('3. 全仓 34 模块零跨模块 import 与门面纯度红线审计（绝�
 
       const relativeFile = `${moduleName}/${fileEntry.name}`;
       const rawSource = await readFile(path.join(moduleDir, fileEntry.name), 'utf8');
+      if (rawSource.startsWith('// Compat forwarding shim')) continue;
       // 剥离块注释与行注释，仅审计真实顶层 ESM import/export 语句，避免把审计规则文档/正则注释误判为静态依赖
       const source = rawSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 

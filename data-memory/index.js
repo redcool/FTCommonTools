@@ -1,5 +1,2 @@
-// index.js — data-memory 统一聚合导出入口。
-
-export * from './AlignedStructLayout.js';
-export * from './AlignedStructBuffer.js';
-export * from './ResourceRegistry.js';
+// Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/data-memory)
+export * from '../../FTEngine/foundation/data-memory/index.js';
