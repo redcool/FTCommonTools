@@ -4,6 +4,10 @@
 //   2. 自动合流 HW VisBuffer 与 Wave B Compute SW 软光栅 VisBuffer（支持 viewMode=6 实时热力图：绿=硬件光栅 / 洋红=Compute 软光栅 / 青=极远距 Impostor！）；
 //   3. 支持 pbr1 全能着色（Standard GGX / GGX Aniso / CharlieD 布料 / ThinFilm 薄膜虹彩 / 3层 4S 皮肤透红）+ 齐次解析重心坐标与 ddx/ddy！
 
+export const VIRTUAL_MESH_MATERIAL_ID_COLORS = Object.freeze([
+  '#3b82f6', '#f59e0b', '#10b981', '#ef4444', '#a855f7', '#f97316', '#06b6d4', '#ec4899',
+]);
+
 export const WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE = /* wgsl */ `
 struct VmPbrResolveUniforms {
   viewProj : mat4x4<f32>,
@@ -142,6 +146,18 @@ fn vmLodRgb(lod : u32) -> vec3<f32> {
   if (lod == 4u) { return vec3<f32>(0.98, 0.45, 0.09); }
   return vec3<f32>(0.66, 0.33, 0.97);
 }
+fn vmMatIdRgb(mid : u32) -> vec3<f32> {
+  // 严格线性空间 RGB (sRGB^2.2)，经 HDR→Gamma Blit 后与 HUD 图例色块 100% 一致！
+  let k = mid & 7u;
+  if (k == 0u) { return vec3<f32>(0.045, 0.225, 0.915); } // 0 蓝 #3b82f6
+  if (k == 1u) { return vec3<f32>(0.915, 0.340, 0.004); } // 1 金 #f59e0b
+  if (k == 2u) { return vec3<f32>(0.006, 0.490, 0.220); } // 2 绿 #10b981
+  if (k == 3u) { return vec3<f32>(0.865, 0.058, 0.058); } // 3 红 #ef4444
+  if (k == 4u) { return vec3<f32>(0.390, 0.090, 0.925); } // 4 紫 #a855f7
+  if (k == 5u) { return vec3<f32>(0.950, 0.170, 0.010); } // 5 橙 #f97316
+  if (k == 6u) { return vec3<f32>(0.004, 0.470, 0.660); } // 6 青 #06b6d4
+  return vec3<f32>(0.840, 0.068, 0.320);                  // 7 玫 #ec4899
+}
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocation_index) lidx : u32) {
@@ -274,6 +290,9 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>, @builtin(local_invocatio
     let baseH = select(vec3<f32>(0.18, 0.86, 0.44), vec3<f32>(0.98, 0.16, 0.82), isSw);
     let colH = select(mix(baseH, vec3<f32>(1.0, 0.86, 0.2), select(0.20, 0.0, isPureTile)), baseH, isSw);
     textureStore(hdrOutTex, coord, vec4<f32>(colH * (0.42 + 0.58 * ndl), 1.0)); return;
+  }
+  if (mode == 7u) {
+    textureStore(hdrOutTex, coord, vec4<f32>(vmMatIdRgb(matIdx) * (0.38 + 0.62 * ndl), 1.0)); return;
   }
 
   // 3. FT_PBR pbr1 全能着色（Standard GGX / CharlieD / ThinFilm / 3层 4S）+ SH9 GI + 天地 IBL + Power 3-Tap CSM

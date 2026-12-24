@@ -18,6 +18,7 @@ struct ImpVsOut {
   @location(1) @interpolate(flat) layerIdx : u32,
   @location(2) viewDist : f32,
   @location(3) @interpolate(flat) matTint : vec3<f32>,
+  @location(4) @interpolate(flat) matId : u32,
 };
 
 struct VmPairItem { instanceId : u32, clusterId : u32, };
@@ -65,7 +66,20 @@ fn vsMain(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) 
   let mt = materials[matId];
   let linAlb = mt.albedoAndRough.rgb * mt.albedoAndRough.rgb;
   o.matTint = linAlb * 0.85 + mt.emissiveAndDetail.rgb * mt.metalAndPattern.z * 0.45;
+  o.matId = matId;
   return o;
+}
+
+fn impMatIdRgb(mid : u32) -> vec3<f32> {
+  let k = mid & 7u;
+  if (k == 0u) { return vec3<f32>(0.045, 0.225, 0.915); }
+  if (k == 1u) { return vec3<f32>(0.915, 0.340, 0.004); }
+  if (k == 2u) { return vec3<f32>(0.006, 0.490, 0.220); }
+  if (k == 3u) { return vec3<f32>(0.865, 0.058, 0.058); }
+  if (k == 4u) { return vec3<f32>(0.390, 0.090, 0.925); }
+  if (k == 5u) { return vec3<f32>(0.950, 0.170, 0.010); }
+  if (k == 6u) { return vec3<f32>(0.004, 0.470, 0.660); }
+  return vec3<f32>(0.840, 0.068, 0.320);
 }
 
 @fragment
@@ -76,6 +90,7 @@ fn fsMain(in : ImpVsOut) -> @location(0) vec4<f32> {
   if (alb.a < 0.45) { discard; }
   if (uImp.modeAndPad.x == 6u) { return vec4<f32>(0.15, 0.88, 0.96, 1.0); }
   if (uImp.modeAndPad.x == 2u) { return vec4<f32>(0.66, 0.33, 0.97, 1.0); }
+  if (uImp.modeAndPad.x == 7u) { return vec4<f32>(impMatIdRgb(in.matId) * 0.85, 1.0); }
   let nTex = textureSample(impNormalArr, impSampler, in.uv, i32(in.layerIdx)).xyz * 2.0 - vec3<f32>(1.0);
   let n = normalize(nTex);
   let sunDir = normalize(uImp.sunDirAndInt.xyz);

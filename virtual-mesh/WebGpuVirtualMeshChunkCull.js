@@ -114,7 +114,7 @@ export function buildHybridMegaContinentChunks({
   const procChunkCount = Math.min(65536, Math.max(1, Math.ceil(needInsts / dynDensity)));
   const instsPerRealChunk = Math.ceil(needInsts / procChunkCount);
   let maxExpHalf = chunkSize;
-  for (let i = 0; i < explicitInstances.length; i += 1) { const m = Math.max(Math.abs(Number(explicitInstances[i].x) || 0), Math.abs(Number(explicitInstances[i].z) || 0)); if (m > maxExpHalf) maxExpHalf = m; }
+  for (let i = 0; i < explicitInstances.length; i += 1) { const ix = Number(explicitInstances[i].x ?? explicitInstances[i].position?.[0]) || 0, iz = Number(explicitInstances[i].z ?? explicitInstances[i].position?.[2]) || 0; const m = Math.max(Math.abs(ix), Math.abs(iz)); if (m > maxExpHalf) maxExpHalf = m; }
   const innerHalf = Math.ceil(maxExpHalf / chunkSize) * chunkSize, innerCells = Math.round((innerHalf * 2) / chunkSize);
   const gridSide = Math.ceil(Math.sqrt(procChunkCount + innerCells * innerCells)) + 2;
   const halfGrid = gridSide * 0.5, totalChunks = base.chunkCount + procChunkCount;

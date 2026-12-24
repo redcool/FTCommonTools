@@ -138,6 +138,7 @@ export {
 } from './WebGpuVirtualMeshImpostorPass.js';
 
 export {
+  VIRTUAL_MESH_MATERIAL_ID_COLORS,
   WGSL_VIRTUAL_MESH_TILE_MATERIAL_COMPUTE,
   createWebGpuTileMaterialResolve,
 } from './WebGpuTileMaterialResolve.js';

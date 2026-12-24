@@ -55,7 +55,7 @@ fn vmRotY(v : vec3<f32>, c : f32, s : f32) -> vec3<f32> {
 fn vmEvalProjErrPx(worldErr : f32, dist : f32, radius : f32, projScale : f32, nearPlane : f32) -> f32 {
   if (worldErr <= 0.0) { return 0.0; }
   if (worldErr >= 1.0e20) { return 1.0e30; }
-  return (worldErr * projScale) / max(nearPlane, dist - min(radius, 8.0));
+  return (worldErr * projScale) / max(nearPlane, dist - radius);
 }
 fn vmTestSphereHiZOccluded(worldCenter : vec3<f32>, worldRadius : f32, vp : mat4x4<f32>, hiZTex : texture_2d<f32>, hiZParams : vec4<f32>) -> bool {
   if (hiZParams.x <= 0.0) { return false; }

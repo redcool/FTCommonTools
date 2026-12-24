@@ -234,10 +234,6 @@ export async function createWebGpuVirtualMeshRenderer({
 
     const hiZDims = hiZ?.getDims();
     const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth && hasPrevVp);
-    // 4K/100B 确定性防溢出自动误差护栏（宽滞回 [50%, 90%] 防震荡）：绝不允许队列满溢导致随机丢簇闪烁！
-    const queuePressure = Math.max(lastTaskTiles / maxTaskTiles, lastSwClusters / maxSwDraws, (lastPhase1Visible + lastPhase2Recovered) / maxVisDraws);
-    if (lastOverflowFlags !== 0 || queuePressure > 0.90) autoTauMul = Math.min(4.0, autoTauMul * 1.15);
-    else if (queuePressure < 0.50 && autoTauMul > 1.0) autoTauMul = Math.max(1.0, autoTauMul * 0.97);
     const effErrorPx = curErrorPx * autoTauMul;
     const effSwPx = rtH >= 1800 ? Math.min(curSwPx, 12.0) : curSwPx;
     cullUniformCpu.set(effVp, 0);
@@ -355,6 +351,10 @@ export async function createWebGpuVirtualMeshRenderer({
           lastVisibleChunks = u[19] & 0xffff; lastChunkHiZCulled = u[19] >>> 16;
           lastNearDynInsts = Math.min(65536, u[20]); lastInstSurviving = u[22]; lastInstHiZCulled = u[23];
           lastDagTestedClusters = u[24]; lastOverflowFlags = u[25]; lastPhase2Recovered = u[33]; lastTaskTiles = u[39];
+          // 仅在新鲜 GPU 回读抵达时单次微调防溢出护栏（宽死区 [0.65, 0.96]），彻底杜绝旧值连乘 20 帧引发的 1Hz 全场 LOD 闪跳！
+          const qP = Math.max(lastTaskTiles / maxTaskTiles, lastSwClusters / maxSwDraws, (lastPhase1Visible + lastPhase2Recovered) / maxVisDraws);
+          if (lastOverflowFlags !== 0 || qP > 0.96) autoTauMul = Math.min(3.0, autoTauMul * 1.08);
+          else if (qP < 0.65 && autoTauMul > 1.0) autoTauMul = Math.max(1.0, autoTauMul * 0.96);
           readbackGpu.unmap();
         }
         readbackInFlight = false;
@@ -401,7 +401,7 @@ export async function createWebGpuVirtualMeshRenderer({
   function setPcfRadius(px) { curPcfRad = Math.max(0.5, Math.min(6, Number(px) || 1.15)); }
   function setShCoeffs9(f32) { if (f32 && f32.length >= 36) resolveF32.set(f32.subarray(0, 36), 84); }
   function resetHiZ() { if (!hiZ || disposed || deviceLost) return; const enc = device.createCommandEncoder(); hiZ.clearToFar(enc); device.queue.submit([enc.finish()]); }
-  function setViewMode(modeName) { const map = { lit: 0, meshlet: 1, lod: 2, normals: 3, csm: 4, uv: 5, hybrid: 6 }; curViewMode = typeof modeName === 'number' ? modeName : (map[modeName] ?? 0); }
+  function setViewMode(modeName) { const map = { lit: 0, meshlet: 1, lod: 2, normals: 3, csm: 4, uv: 5, hybrid: 6, material: 7 }; curViewMode = typeof modeName === 'number' ? modeName : (map[modeName] ?? 0); }
 
   function getStats() {
     const totalRendered = lastPhase1Visible + lastPhase2Recovered + lastSwClusters;
@@ -422,7 +422,7 @@ export async function createWebGpuVirtualMeshRenderer({
       renderedImpostorTris: lastImpostors * 2, renderedTotalTris: lastRenderedHwTris + lastRenderedSwTris + lastImpostors * 2,
       hiZEnabled, hiZSupported: Boolean(hiZ), csmEnabled, csmTimeSlicing: csm.isTimeSlicingEnabled,
       shadowFilterMode: curShadowFilter, shadowDrawCalls: shadowDc, drawCalls: mainDc + shadowDc,
-      sourceSceneLod0Tris, errorThresholdPx: curErrorPx, inFlightFrames, maxFramesInFlight: maxInFlight,
+      sourceSceneLod0Tris, errorThresholdPx: curErrorPx, autoTauMul: Number(autoTauMul.toFixed(3)), inFlightFrames, maxFramesInFlight: maxInFlight,
       completedGpuFrames, generatedGpuFrames, tsrMode: curTsrMode, renderScale: FT_TSR_PRESETS[curTsrMode] ?? 1.0,
       frameGenEnabled: curFrameGen, renderWidth: rtW, renderHeight: rtH, outputWidth: outW, outputHeight: outH,
       gpuLatencyMs: Number(lastGpuLatencyMs.toFixed(2)), backpressureSkips,

@@ -225,7 +225,19 @@ export function createWebGpuVirtualMeshPbrTextureArrays(device, { size = 256, la
       dispose() {},
     };
   }
-  const data = generateDefaultWastelandPbrTextureArrayData({ size, layerCount });
+  let data;
+  if (Array.isArray(customTextures?.layers) && customTextures.layers.length > 0 && customTextures.size >= 32) {
+    const s = 1 << Math.round(Math.log2(Math.max(32, Math.min(1024, customTextures.size))));
+    const mipLevels = Math.round(Math.log2(s)) + 1;
+    const layers = customTextures.layers.map((L) => ({
+      albedoMips: buildMipChain(L.albedoRgba, s, false),
+      ormMips: buildMipChain(L.ormRgba, s, false),
+      normalMips: buildMipChain(L.normalRgba, s, true),
+    }));
+    data = { size: s, layerCount: layers.length, mipLevels, layers };
+  } else {
+    data = generateDefaultWastelandPbrTextureArrayData({ size, layerCount });
+  }
   const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
   const desc = { size: [data.size, data.size, data.layerCount], mipLevelCount: data.mipLevels, format: 'rgba8unorm', usage };
   const albedoArrayTex = device.createTexture(desc);
