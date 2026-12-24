@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/gpu-hiz)
-export * from '../../FTEngine/foundation/gpu-hiz/HiZPyramidCore.js';
+export * from '@ft/engine/foundation/gpu-hiz/HiZPyramidCore.js';

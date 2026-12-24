@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/spatial-index)
-export * from '../../FTEngine/foundation/spatial-index/ZonePortalGraph.js';
+export * from '@ft/engine/foundation/spatial-index/ZonePortalGraph.js';

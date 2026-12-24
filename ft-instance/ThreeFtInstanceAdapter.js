@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/ft-instance)
-export * from '../../FTEngine/foundation/ft-instance/ThreeFtInstanceAdapter.js';
+export * from '@ft/engine/foundation/ft-instance/ThreeFtInstanceAdapter.js';

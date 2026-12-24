@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/audio-mixer)
-export * from '../../FTEngine/foundation/audio-mixer/WebAudioMixer.js';
+export * from '@ft/engine/foundation/audio-mixer/WebAudioMixer.js';

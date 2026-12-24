@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/virtual-mesh)
-export * from '../../FTEngine/foundation/virtual-mesh/VirtualMeshWgslShaders.js';
+export * from '@ft/engine/foundation/virtual-mesh/VirtualMeshWgslShaders.js';

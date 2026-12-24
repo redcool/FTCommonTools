@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/compute-shader)
-export * from '../../FTEngine/foundation/compute-shader/ShaderLibTools.js';
+export * from '@ft/engine/foundation/compute-shader/ShaderLibTools.js';

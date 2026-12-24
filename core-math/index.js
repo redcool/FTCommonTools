@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/core-math)
-export * from '../../FTEngine/foundation/core-math/index.js';
+export * from '@ft/engine/foundation/core-math/index.js';

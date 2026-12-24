@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/core-math)
-export * from '../../FTEngine/foundation/core-math/VectorMath.js';
+export * from '@ft/engine/foundation/core-math/VectorMath.js';

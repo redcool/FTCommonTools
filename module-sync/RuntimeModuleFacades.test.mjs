@@ -1,6 +1,7 @@
 // RuntimeModuleFacades.test.mjs — 验证 FTCommonTools 全部 16 个统一 index.js 门面（原 7 + 新 9）、
 // 细粒度旧路径 100% 向后兼容、全仓零跨模块依赖纪律与 module-sync 无损同步兼容性。
 
+import '../static-dev-server/FtWorkspaceLoader.mjs';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';

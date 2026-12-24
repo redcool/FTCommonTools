@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/net-sync)
-export * from '../../FTEngine/foundation/net-sync/ParallelWorldProtocol.js';
+export * from '@ft/engine/foundation/net-sync/ParallelWorldProtocol.js';

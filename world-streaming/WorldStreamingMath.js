@@ -1,2 +1,2 @@
 // Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/world-streaming)
-export * from '../../FTEngine/foundation/world-streaming/WorldStreamingMath.js';
+export * from '@ft/engine/foundation/world-streaming/WorldStreamingMath.js';
