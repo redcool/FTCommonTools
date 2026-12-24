@@ -24,7 +24,7 @@ node ..\FTCommonTools\unitypackage-fbx-glb-pipeline\run-shared-pipeline.mjs `
   --manifest ..\SharedAssets\manifests\seed-wasteland-shared.manifest.json `
   --shared-root ..\SharedAssets
 ```
-- 首次运行：从 `F:\Assets` 精准解包至 `SharedAssets/raw/<pack>/`，无头 Blender 转去贴图 GLB 至 `SharedAssets/glb/<pack>/`，拷贝原始 PNG 并用 `ffmpeg` 生成优化 JPG/WebP 至 `SharedAssets/textures/<pack>/`，自动更新 `SharedAssets/catalog.json` 与 `CATALOG.md`。
+- 首次运行：从 `<ASSETS_ROOT>` 精准解包至 `SharedAssets/raw/<pack>/`，无头 Blender 转去贴图 GLB 至 `SharedAssets/glb/<pack>/`，拷贝原始 PNG 并用 `ffmpeg` 生成优化 JPG/WebP 至 `SharedAssets/textures/<pack>/`，自动更新 `SharedAssets/catalog.json` 与 `CATALOG.md`。
 - 二次运行：查 `catalog.json` 命中且文件完整，**零解包、零启动 Blender 直接跳过**。
 
 ### 2. 开发服务器零拷贝挂载 `/shared-assets/*`
@@ -51,7 +51,7 @@ node ..\FTCommonTools\unitypackage-fbx-glb-pipeline\sync-project-shared-assets.m
 ### 4. 查看 UnityPackage 内资产列表与经典单文件/清单模式（100% 向下兼容）
 ```powershell
 python ..\FTCommonTools\unitypackage-fbx-glb-pipeline\unitypackage_extractor.py `
-  --package "F:\Assets\Assets\Synty Studios\Polygon\POLYGON - APOCALYPSE PACK.unitypackage" `
+  --package "<ASSETS_ROOT>\Assets\Synty Studios\Polygon\POLYGON - APOCALYPSE PACK.unitypackage" `
   --list --filter SM_Wep_
 
 blender --background --python ..\FTCommonTools\unitypackage-fbx-glb-pipeline\fbx_to_glb_exporter.py -- `

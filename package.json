@@ -6,6 +6,9 @@
   "bin": {
     "ft-vm-bake": "./virtual-mesh/ft-vm-bake.mjs"
   },
+  "scripts": {
+    "test": "node --import ./static-dev-server/FtWorkspaceLoader.mjs --test \"*/*.test.mjs\" \"*/tests/*.test.mjs\""
+  },
   "private": true,
   "license": "MIT",
   "engines": {

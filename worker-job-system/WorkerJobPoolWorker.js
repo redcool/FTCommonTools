@@ -1,2 +1,2 @@
-// Compat forwarding shim (L0 runtime foundation moved to FTEngine/foundation/worker-job-system)
-export * from '@ft/engine/foundation/worker-job-system/WorkerJobPoolWorker.js';
+// Compat forwarding shim (zero-bare-specifier Module Worker: browser Workers do not inherit HTML importmap)
+export * from '../../FTEngine/foundation/worker-job-system/WorkerJobPoolWorker.js';
