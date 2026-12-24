@@ -1,5 +1,9 @@
 // ftvm.rs — .ftvm (FT VirtualMesh) Binary Page Container Encoder (v2, 96B ClusterMeta with selfLodSphere + parentLodSphere).
 
+use crate::attrs::{
+    FTVM_ATTR_COLOR0, FTVM_ATTR_COLOR1, FTVM_ATTR_COLOR2, FTVM_ATTR_COLOR3,
+    FTVM_ATTR_SKIN4, FTVM_ATTR_TANGENT, FTVM_ATTR_UV0, FTVM_ATTR_UV1, FTVM_ATTR_UV2, FTVM_ATTR_UV3,
+};
 use crate::dag::{BuiltVirtualMeshDag, DagCluster};
 
 pub const FTVM_MAGIC: &[u8; 4] = b"FTVM";
@@ -21,11 +25,16 @@ fn encode_oct_i8(n: [f32; 3]) -> [i8; 2] {
     [(ox.clamp(-1.0, 1.0) * 127.0).round() as i8, (oy.clamp(-1.0, 1.0) * 127.0).round() as i8]
 }
 
-fn encode_cluster_payload(c: &DagCluster) -> Vec<u8> {
+fn quant_uv_i16(v: f32) -> i16 {
+    (v * 2048.0).round().clamp(-32767.0, 32767.0) as i16
+}
+
+fn encode_cluster_payload(c: &DagCluster, attr_flags: u32) -> Vec<u8> {
     let v_count = c.positions.len();
     let i_count = c.local_indices.len();
+    let has_uv0 = (attr_flags & FTVM_ATTR_UV0) != 0;
     let idx_padded = (i_count + 3) & !3;
-    let mut buf = Vec::with_capacity(24 + v_count * 8 + idx_padded);
+    let mut buf = Vec::with_capacity(24 + v_count * 16 + idx_padded);
 
     let ext = [
         (c.aabb_max[0] - c.aabb_min[0]).max(1e-5),
@@ -35,6 +44,7 @@ fn encode_cluster_payload(c: &DagCluster) -> Vec<u8> {
     for &v in &c.aabb_min { buf.extend_from_slice(&v.to_le_bytes()); }
     for &v in &ext { buf.extend_from_slice(&v.to_le_bytes()); }
 
+    let uv0_slice = c.attrs.uv[0].as_deref();
     for i in 0..v_count {
         let p = c.positions[i];
         let qx = (((p[0] - c.aabb_min[0]) / ext[0]).clamp(0.0, 1.0) * 65535.0).round() as u16;
@@ -46,6 +56,49 @@ fn encode_cluster_payload(c: &DagCluster) -> Vec<u8> {
         buf.extend_from_slice(&qz.to_le_bytes());
         buf.push(oct[0] as u8);
         buf.push(oct[1] as u8);
+        if has_uv0 {
+            let uv = uv0_slice.and_then(|s| s.get(i).copied()).unwrap_or([0.0, 0.0]);
+            buf.extend_from_slice(&quant_uv_i16(uv[0]).to_le_bytes());
+            buf.extend_from_slice(&quant_uv_i16(uv[1]).to_le_bytes());
+        }
+    }
+
+    // Extended SoA attribute streams (4-byte aligned, strictly ordered by ascending attr_flags bit!)
+    for (k, bit) in [(1, FTVM_ATTR_UV1), (2, FTVM_ATTR_UV2), (3, FTVM_ATTR_UV3)] {
+        if (attr_flags & bit) != 0 {
+            let src = c.attrs.uv[k].as_deref();
+            for i in 0..v_count {
+                let uv = src.and_then(|s| s.get(i).copied()).unwrap_or([0.0, 0.0]);
+                buf.extend_from_slice(&quant_uv_i16(uv[0]).to_le_bytes());
+                buf.extend_from_slice(&quant_uv_i16(uv[1]).to_le_bytes());
+            }
+        }
+    }
+    for (k, bit) in [(0, FTVM_ATTR_COLOR0), (1, FTVM_ATTR_COLOR1), (2, FTVM_ATTR_COLOR2), (3, FTVM_ATTR_COLOR3)] {
+        if (attr_flags & bit) != 0 {
+            let src = c.attrs.color[k].as_deref();
+            for i in 0..v_count {
+                let col = src.and_then(|s| s.get(i).copied()).unwrap_or([255, 255, 255, 255]);
+                buf.extend_from_slice(&col);
+            }
+        }
+    }
+    if (attr_flags & FTVM_ATTR_SKIN4) != 0 {
+        let si = c.attrs.skin_indices.as_deref();
+        let sw = c.attrs.skin_weights.as_deref();
+        for i in 0..v_count {
+            buf.extend_from_slice(&si.and_then(|s| s.get(i).copied()).unwrap_or([0, 0, 0, 0]));
+        }
+        for i in 0..v_count {
+            buf.extend_from_slice(&sw.and_then(|s| s.get(i).copied()).unwrap_or([255, 0, 0, 0]));
+        }
+    }
+    if (attr_flags & FTVM_ATTR_TANGENT) != 0 {
+        let tn = c.attrs.tangent.as_deref();
+        for i in 0..v_count {
+            let t = tn.and_then(|s| s.get(i).copied()).unwrap_or([127, 0, 0, 127]);
+            for &b in &t { buf.push(b as u8); }
+        }
     }
 
     buf.extend_from_slice(&c.local_indices);
@@ -86,7 +139,7 @@ pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> Enco
 
     for (out_idx, &orig_idx) in sorted_order.iter().enumerate() {
         let c = &dag.clusters[orig_idx];
-        let payload = encode_cluster_payload(c);
+        let payload = encode_cluster_payload(c, dag.attr_flags);
         if cur_count > 0 && (cur_data.len() + payload.len() > budget) {
             pages.push(PageEntry {
                 data: std::mem::take(&mut cur_data),
@@ -136,7 +189,7 @@ pub fn encode_ftvm_binary(dag: &BuiltVirtualMeshDag, page_budget: usize) -> Enco
     out.extend_from_slice(&page_table_offset.to_le_bytes());
     out.extend_from_slice(&cluster_meta_offset.to_le_bytes());
     out.extend_from_slice(&pages_data_offset.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&dag.attr_flags.to_le_bytes());
 
     let mut running_offset = pages_data_offset;
     for p in &pages {

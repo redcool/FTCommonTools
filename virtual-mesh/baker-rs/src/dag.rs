@@ -3,6 +3,7 @@
 // boundary vertices by ~30-40% for smoother QEM simplification and tighter bounding spheres / normal cones.
 
 use std::collections::{HashMap, HashSet};
+use crate::attrs::VertexAttrs;
 use crate::qem::{recompute_normals, simplify_boundary_locked};
 
 pub const MAX_TRIS_PER_CLUSTER: usize = 128;
@@ -16,6 +17,7 @@ pub struct DagCluster {
     pub group_id: u32,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub attrs: VertexAttrs,
     pub local_indices: Vec<u8>,
     pub aabb_min: [f32; 3],
     pub aabb_max: [f32; 3],
@@ -47,6 +49,7 @@ pub struct BuiltVirtualMeshDag {
     pub max_lod_level: u32,
     pub total_lod0_tris: u32,
     pub root_sphere: [f32; 4],
+    pub attr_flags: u32,
 }
 
 fn expand_bits_10(mut v: u32) -> u32 {
@@ -127,6 +130,7 @@ fn compute_normal_cone(positions: &[[f32; 3]], local_indices: &[u8]) -> [f32; 4]
 pub fn partition_into_clusters_adjacency(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
+    attrs: &VertexAttrs,
     indices: &[u32],
     lod_level: u32,
     group_id: u32,
@@ -186,6 +190,7 @@ pub fn partition_into_clusters_adjacency(
         let mut cur_map: HashMap<u32, u8> = HashMap::with_capacity(MAX_VERTS_PER_CLUSTER);
         let mut cur_pos: Vec<[f32; 3]> = Vec::with_capacity(MAX_VERTS_PER_CLUSTER);
         let mut cur_nrm: Vec<[f32; 3]> = Vec::with_capacity(MAX_VERTS_PER_CLUSTER);
+        let mut cur_attrs = VertexAttrs::with_capacity_like(attrs, MAX_VERTS_PER_CLUSTER);
         let mut cur_idx: Vec<u8> = Vec::with_capacity(MAX_TRIS_PER_CLUSTER * 3);
         let mut sum_c = [0.0f32; 3];
         let mut tri_in_cluster = 0usize;
@@ -234,6 +239,7 @@ pub fn partition_into_clusters_adjacency(
                     let idx = cur_pos.len() as u8;
                     cur_pos.push(positions[vi as usize]);
                     cur_nrm.push(normals[vi as usize]);
+                    cur_attrs.push_from(attrs, vi as usize);
                     idx
                 });
                 cur_idx.push(li);
@@ -277,6 +283,7 @@ pub fn partition_into_clusters_adjacency(
                 group_id,
                 positions: cur_pos,
                 normals: cur_nrm,
+                attrs: cur_attrs,
                 local_indices: cur_idx,
                 aabb_min,
                 aabb_max,
@@ -374,36 +381,59 @@ fn group_clusters_by_shared_boundary(clusters: &[DagCluster], level_indices: &[u
     groups
 }
 
-fn weld_cluster_group(clusters: &[&DagCluster]) -> (Vec<[f32; 3]>, Vec<u32>) {
-    let mut weld_map: HashMap<(i32, i32, i32), u32> = HashMap::new();
+fn weld_cluster_group(clusters: &[&DagCluster], preserve_uv_seams: bool) -> (Vec<[f32; 3]>, VertexAttrs, Vec<u32>) {
+    let mut weld_map: HashMap<(i32, i32, i32, i32, i32), u32> = HashMap::new();
     let mut pos: Vec<[f32; 3]> = Vec::new();
+    let template = clusters.first().map(|c| &c.attrs);
+    let mut out_attrs = template.map(|t| VertexAttrs::with_capacity_like(t, 256)).unwrap_or_else(VertexAttrs::empty);
     let mut idx: Vec<u32> = Vec::new();
     for c in clusters {
         for &li in &c.local_indices {
-            let p = c.positions[li as usize];
-            let key = ((p[0] * 10000.0).round() as i32, (p[1] * 10000.0).round() as i32, (p[2] * 10000.0).round() as i32);
+            let l = li as usize;
+            let p = c.positions[l];
+            let (uk, vk) = if preserve_uv_seams { c.attrs.uv0_key(l) } else { (0, 0) };
+            let key = (
+                (p[0] * 10000.0).round() as i32,
+                (p[1] * 10000.0).round() as i32,
+                (p[2] * 10000.0).round() as i32,
+                uk >> 4,
+                vk >> 4,
+            );
             let vi = *weld_map.entry(key).or_insert_with(|| {
                 let id = pos.len() as u32;
                 pos.push(p);
+                out_attrs.push_from(&c.attrs, l);
                 id
             });
             idx.push(vi);
         }
     }
-    (pos, idx)
+    (pos, out_attrs, idx)
 }
 
-pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -> BuiltVirtualMeshDag {
-    // Spatially weld duplicate vertices (e.g. OBJ UV-seam splits) BEFORE LOD0 partitioning so
-    // photogrammetry scans like ph_gothic_statue form a watertight manifold without fake boundary cracks!
-    let mut weld_map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(raw_positions.len());
+pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], raw_attrs: &VertexAttrs) -> BuiltVirtualMeshDag {
+    let attr_flags = raw_attrs.flags();
+    let has_uv0 = raw_attrs.uv[0].is_some();
+    // Spatially weld duplicate vertices while strictly preserving genuine UV0 seams & Color0 boundaries!
+    let mut weld_map: HashMap<(i32, i32, i32, i32, i32, u32), u32> = HashMap::with_capacity(raw_positions.len());
     let mut welded_pos: Vec<[f32; 3]> = Vec::with_capacity(raw_positions.len());
+    let mut welded_attrs = VertexAttrs::with_capacity_like(raw_attrs, raw_positions.len());
     let mut remap: Vec<u32> = Vec::with_capacity(raw_positions.len());
-    for &p in raw_positions {
-        let key = ((p[0] * 10000.0).round() as i32, (p[1] * 10000.0).round() as i32, (p[2] * 10000.0).round() as i32);
+    for (i, &p) in raw_positions.iter().enumerate() {
+        let (uk, vk) = if has_uv0 { raw_attrs.uv0_key(i) } else { (0, 0) };
+        let ck = raw_attrs.color0_key(i);
+        let key = (
+            (p[0] * 10000.0).round() as i32,
+            (p[1] * 10000.0).round() as i32,
+            (p[2] * 10000.0).round() as i32,
+            uk,
+            vk,
+            ck,
+        );
         let id = *weld_map.entry(key).or_insert_with(|| {
             let nid = welded_pos.len() as u32;
             welded_pos.push(p);
+            welded_attrs.push_from(raw_attrs, i);
             nid
         });
         remap.push(id);
@@ -432,7 +462,7 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -
     let mut next_id = 0u32;
     let mut all_clusters: Vec<DagCluster> = Vec::new();
     let lod0 = partition_into_clusters_adjacency(
-        positions, &normals, indices, 0, 0, 0.0, root_min, root_inv_ext, &mut next_id,
+        positions, &normals, &welded_attrs, indices, 0, 0, 0.0, root_min, root_inv_ext, &mut next_id,
     );
     let total_lod0_tris = (indices.len() / 3) as u32;
     let mut current_level_indices: Vec<usize> = (0..lod0.len()).collect();
@@ -451,7 +481,8 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -
 
         for slice in groups {
             let refs: Vec<&DagCluster> = slice.iter().map(|&ci| &all_clusters[ci]).collect();
-            let (merged_pos, merged_idx) = weld_cluster_group(&refs);
+            let preserve_seams = has_uv0 && next_lod <= 2 && !is_final_merge;
+            let (merged_pos, merged_attrs, merged_idx) = weld_cluster_group(&refs, preserve_seams);
             let merged_tris = merged_idx.len() / 3;
             let target_tris = if is_final_merge {
                 (merged_tris / 2).clamp(16, MAX_TRIS_PER_CLUSTER)
@@ -459,9 +490,9 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -
                 (merged_tris / 2).max(24)
             };
 
-            let mut simp = simplify_boundary_locked(&merged_pos, &merged_idx, target_tris, is_final_merge);
+            let mut simp = simplify_boundary_locked(&merged_pos, &merged_idx, &merged_attrs, target_tris, is_final_merge);
             if (simp.indices.len() / 3) >= (merged_tris * 85 / 100) && next_lod >= 2 {
-                simp = simplify_boundary_locked(&merged_pos, &merged_idx, target_tris, true);
+                simp = simplify_boundary_locked(&merged_pos, &merged_idx, &merged_attrs, target_tris, true);
             }
 
             let max_child_err = slice.iter().map(|&ci| all_clusters[ci].self_error).fold(0.0f32, f32::max);
@@ -486,7 +517,7 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -
             }
 
             let mut parents = partition_into_clusters_adjacency(
-                &simp.positions, &simp.normals, &simp.indices,
+                &simp.positions, &simp.normals, &simp.attrs, &simp.indices,
                 next_lod, group_id, group_err, root_min, root_inv_ext, &mut next_id,
             );
             for p in &mut parents {
@@ -520,5 +551,6 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -
         max_lod_level: lod_level,
         total_lod0_tris,
         root_sphere,
+        attr_flags,
     }
 }

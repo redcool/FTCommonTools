@@ -4,9 +4,11 @@
 //   --mode scene       : Multi-core 64m spatial chunk grid full-scene bake -> out-dir/chunk_*.ftvm + chunk-manifest.json
 //   --mode incremental : Content-hash dirty check, re-baking ONLY modified 64m chunk(s)!
 
+mod attrs;
 mod chunk;
 mod dag;
 mod ftvm;
+mod gltf;
 mod qem;
 
 use std::collections::HashMap;
@@ -14,6 +16,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
+
+use crate::attrs::{generate_auto_uv0, VertexAttrs};
+use crate::gltf::{load_gltf_or_glb, LoadedMesh};
 
 fn generate_displaced_icosphere(subdiv: u32, radius: f32, displace: f32, seed_offset: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
     let t = (1.0 + 5.0f32.sqrt()) * 0.5;
@@ -92,29 +97,75 @@ fn generate_procedural_chunked_scene(subdiv: u32, dirty_chunk_cx: Option<i32>, d
     (all_pos, all_idx)
 }
 
-fn load_wavefront_obj(path: &PathBuf) -> Result<(Vec<[f32; 3]>, Vec<u32>), String> {
+fn load_wavefront_obj(path: &PathBuf) -> Result<LoadedMesh, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("Failed reading OBJ: {e}"))?;
+    let mut raw_pos: Vec<[f32; 3]> = Vec::new();
+    let mut raw_col: Vec<[u8; 4]> = Vec::new();
+    let mut has_col = false;
+    let mut raw_uv: Vec<[f32; 2]> = Vec::new();
     let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut out_uv: Vec<[f32; 2]> = Vec::new();
+    let mut out_col: Vec<[u8; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut v_cache: HashMap<(u32, i32), u32> = HashMap::new();
+
     for line in text.lines() {
         let l = line.trim();
         if l.starts_with("v ") {
             let parts: Vec<&str> = l.split_whitespace().collect();
             if parts.len() >= 4 {
-                positions.push([
+                raw_pos.push([
                     parts[1].parse().unwrap_or(0.0),
                     parts[2].parse().unwrap_or(0.0),
                     parts[3].parse().unwrap_or(0.0),
                 ]);
+                if parts.len() >= 7 {
+                    has_col = true;
+                    raw_col.push([
+                        (parts[4].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (parts[5].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (parts[6].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        255,
+                    ]);
+                } else {
+                    raw_col.push([255, 255, 255, 255]);
+                }
+            }
+        } else if l.starts_with("vt ") {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            if parts.len() >= 3 {
+                // OBJ UV origin is bottom-left; flip V to match WebGPU/glTF top-left!
+                raw_uv.push([parts[1].parse().unwrap_or(0.0), 1.0 - parts[2].parse::<f32>().unwrap_or(0.0)]);
             }
         } else if l.starts_with("f ") {
             let parts: Vec<&str> = l.split_whitespace().skip(1).collect();
             if parts.len() >= 3 {
                 let mut face_v: Vec<u32> = Vec::with_capacity(parts.len());
                 for tok in parts {
-                    let raw: i64 = tok.split('/').next().unwrap_or("1").parse().unwrap_or(1);
-                    let idx = if raw < 0 { (positions.len() as i64 + raw) as u32 } else { (raw - 1).max(0) as u32 };
-                    face_v.push(idx);
+                    let mut segs = tok.split('/');
+                    let raw_v: i64 = segs.next().unwrap_or("1").parse().unwrap_or(1);
+                    let vi = if raw_v < 0 { (raw_pos.len() as i64 + raw_v) as u32 } else { (raw_v - 1).max(0) as u32 };
+                    let ti: i32 = match segs.next() {
+                        Some(s) if !s.is_empty() => {
+                            let rt: i64 = s.parse().unwrap_or(0);
+                            if rt < 0 { (raw_uv.len() as i64 + rt) as i32 } else { (rt - 1) as i32 }
+                        }
+                        _ => -1,
+                    };
+                    let id = *v_cache.entry((vi, ti)).or_insert_with(|| {
+                        let nid = positions.len() as u32;
+                        positions.push(raw_pos.get(vi as usize).copied().unwrap_or([0.0; 3]));
+                        if ti >= 0 {
+                            out_uv.push(raw_uv.get(ti as usize).copied().unwrap_or([0.0, 0.0]));
+                        } else if !raw_uv.is_empty() {
+                            out_uv.push([0.0, 0.0]);
+                        }
+                        if has_col {
+                            out_col.push(raw_col.get(vi as usize).copied().unwrap_or([255, 255, 255, 255]));
+                        }
+                        nid
+                    });
+                    face_v.push(id);
                 }
                 for k in 1..(face_v.len() - 1) {
                     indices.push(face_v[0]);
@@ -124,13 +175,43 @@ fn load_wavefront_obj(path: &PathBuf) -> Result<(Vec<[f32; 3]>, Vec<u32>), Strin
             }
         }
     }
-    Ok((positions, indices))
+    let mut attrs = VertexAttrs::empty();
+    if !raw_uv.is_empty() && out_uv.len() == positions.len() { attrs.uv[0] = Some(out_uv); }
+    if has_col && out_col.len() == positions.len() { attrs.color[0] = Some(out_col); }
+    Ok(LoadedMesh { positions, indices, attrs })
+}
+
+fn load_input_mesh(path: &PathBuf) -> Result<LoadedMesh, String> {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "gltf" || ext == "glb" {
+        load_gltf_or_glb(path)
+    } else {
+        load_wavefront_obj(path)
+    }
+}
+
+fn normalize_mesh_height(positions: &mut [[f32; 3]], target_height: f32) {
+    if positions.is_empty() || target_height <= 0.0 { return; }
+    let mut mn = [f32::INFINITY; 3];
+    let mut mx = [f32::NEG_INFINITY; 3];
+    for p in positions.iter() {
+        for k in 0..3 { mn[k] = mn[k].min(p[k]); mx[k] = mx[k].max(p[k]); }
+    }
+    let cx = 0.5 * (mn[0] + mx[0]);
+    let cz = 0.5 * (mn[2] + mx[2]);
+    let h = (mx[1] - mn[1]).max(1e-5);
+    let sc = target_height / h;
+    for p in positions.iter_mut() {
+        p[0] = (p[0] - cx) * sc;
+        p[1] = (p[1] - mn[1]) * sc;
+        p[2] = (p[2] - cz) * sc;
+    }
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     let mut mode = String::from("asset");
-    let mut input_obj: Option<PathBuf> = None;
+    let mut input_path: Option<PathBuf> = None;
     let mut output_path: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut subdiv: u32 = 4;
@@ -140,12 +221,14 @@ fn main() {
     let mut page_budget: usize = ftvm::DEFAULT_PAGE_BUDGET_BYTES;
     let mut dirty_cx: Option<i32> = None;
     let mut dirty_cz: Option<i32> = None;
+    let mut auto_uv = String::from("off");
+    let mut norm_height: f32 = 0.0;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--mode" if i + 1 < args.len() => { mode = args[i + 1].clone(); i += 2; }
-            "--input" if i + 1 < args.len() => { input_obj = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--input" if i + 1 < args.len() => { input_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--output" if i + 1 < args.len() => { output_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--out-dir" if i + 1 < args.len() => { out_dir = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--subdiv" if i + 1 < args.len() => { subdiv = args[i + 1].parse().unwrap_or(4); i += 2; }
@@ -155,14 +238,17 @@ fn main() {
             "--page-bytes" if i + 1 < args.len() => { page_budget = args[i + 1].parse().unwrap_or(65536); i += 2; }
             "--dirty-cx" if i + 1 < args.len() => { dirty_cx = args[i + 1].parse().ok(); i += 2; }
             "--dirty-cz" if i + 1 < args.len() => { dirty_cz = args[i + 1].parse().ok(); i += 2; }
+            "--auto-uv" if i + 1 < args.len() => { auto_uv = args[i + 1].clone(); i += 2; }
+            "--normalize-height" if i + 1 < args.len() => { norm_height = args[i + 1].parse().unwrap_or(0.0); i += 2; }
             _ => { i += 1; }
         }
     }
 
     if mode == "scene" || mode == "incremental" {
         let dir = out_dir.expect("--out-dir required for scene/incremental mode");
-        let (positions, indices) = if let Some(ref obj_path) = input_obj {
-            load_wavefront_obj(obj_path).expect("Failed to load scene OBJ")
+        let (positions, indices) = if let Some(ref p) = input_path {
+            let m = load_input_mesh(p).expect("Failed to load scene mesh");
+            (m.positions, m.indices)
         } else {
             generate_procedural_chunked_scene(subdiv, dirty_cx, dirty_cz)
         };
@@ -178,12 +264,19 @@ fn main() {
     }
 
     let t0 = Instant::now();
-    let (positions, indices) = if let Some(ref obj_path) = input_obj {
-        load_wavefront_obj(obj_path).expect("Failed to load OBJ")
+    let mut loaded = if let Some(ref p) = input_path {
+        load_input_mesh(p).expect("Failed to load input mesh")
     } else {
-        generate_displaced_icosphere(subdiv, radius, displace, 0.0)
+        let (positions, indices) = generate_displaced_icosphere(subdiv, radius, displace, 0.0);
+        LoadedMesh { positions, indices, attrs: VertexAttrs::empty() }
     };
-    let dag_built = dag::build_virtual_mesh_dag(&positions, &indices);
+    if norm_height > 0.0 {
+        normalize_mesh_height(&mut loaded.positions, norm_height);
+    }
+    if loaded.attrs.uv[0].is_none() && (auto_uv == "cylindrical" || auto_uv == "spherical") {
+        generate_auto_uv0(&mut loaded.positions, &mut loaded.indices, &mut loaded.attrs, &auto_uv);
+    }
+    let dag_built = dag::build_virtual_mesh_dag(&loaded.positions, &loaded.indices, &loaded.attrs);
     let encoded = ftvm::encode_ftvm_binary(&dag_built, page_budget);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -198,8 +291,8 @@ fn main() {
         fs::write(out_p, &encoded.bytes).expect("Failed writing .ftvm");
     }
     println!(
-        "{{\"ok\":true,\"mode\":\"asset\",\"lod0Tris\":{},\"clusterCount\":{},\"groupCount\":{},\"maxLodLevel\":{},\"pageCount\":{},\"ftvmBytes\":{},\"lodClusters\":{:?},\"lodTris\":{:?},\"bakeMs\":{:.2}}}",
-        dag_built.total_lod0_tris, dag_built.clusters.len(), dag_built.group_count,
+        "{{\"ok\":true,\"mode\":\"asset\",\"attrFlags\":{},\"lod0Tris\":{},\"clusterCount\":{},\"groupCount\":{},\"maxLodLevel\":{},\"pageCount\":{},\"ftvmBytes\":{},\"lodClusters\":{:?},\"lodTris\":{:?},\"bakeMs\":{:.2}}}",
+        dag_built.attr_flags, dag_built.total_lod0_tris, dag_built.clusters.len(), dag_built.group_count,
         dag_built.max_lod_level, encoded.page_count, encoded.bytes.len(), lod_counts, lod_tris, elapsed_ms
     );
 }

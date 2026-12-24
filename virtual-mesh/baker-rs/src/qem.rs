@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use crate::attrs::VertexAttrs;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Quadric {
@@ -125,17 +126,19 @@ impl Ord for CollapseCand {
 pub struct SimplifyResult {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub attrs: VertexAttrs,
     pub indices: Vec<u32>,
     pub geometric_error: f32,
     #[allow(dead_code)]
     pub locked_boundary_verts: usize,
 }
 
-/// Boundary-locked Garland-Heckbert QEM simplifier.
-/// Any edge belonging to only 1 triangle in this group is locked so adjacent DAG groups remain 100% watertight.
+/// Boundary-locked Garland-Heckbert QEM simplifier with full multi-attribute interpolation (UV0..3, Color0..3, Skin4, Tangent).
+/// Any edge belonging to only 1 triangle in this group is locked so adjacent DAG groups & UV seams remain 100% watertight.
 pub fn simplify_boundary_locked(
     in_positions: &[[f32; 3]],
     in_indices: &[u32],
+    in_attrs: &VertexAttrs,
     target_tris: usize,
     allow_unlock_boundary: bool,
 ) -> SimplifyResult {
@@ -146,6 +149,7 @@ pub fn simplify_boundary_locked(
         return SimplifyResult {
             positions: in_positions.to_vec(),
             normals: norms,
+            attrs: in_attrs.clone(),
             indices: in_indices.to_vec(),
             geometric_error: 0.0,
             locked_boundary_verts: 0,
@@ -153,6 +157,7 @@ pub fn simplify_boundary_locked(
     }
 
     let mut pos: Vec<[f64; 3]> = in_positions.iter().map(|p| [p[0] as f64, p[1] as f64, p[2] as f64]).collect();
+    let mut cur_attrs = in_attrs.clone();
     let mut tris: Vec<[usize; 3]> = (0..t_count)
         .map(|t| [in_indices[t * 3] as usize, in_indices[t * 3 + 1] as usize, in_indices[t * 3 + 2] as usize])
         .collect();
@@ -318,6 +323,24 @@ pub fn simplify_boundary_locked(
         if flips_normal {
             continue;
         }
+        // Interpolate all vertex attributes along segment pos[u] -> pos[v] matching target_pos!
+        let blend_t = if locked[u] {
+            0.0f32
+        } else if locked[v] {
+            1.0f32
+        } else {
+            let ex = pos[v][0] - pos[u][0];
+            let ey = pos[v][1] - pos[u][1];
+            let ez = pos[v][2] - pos[u][2];
+            let len2 = ex * ex + ey * ey + ez * ez;
+            if len2 > 1e-12 {
+                let proj = ((target_pos[0] - pos[u][0]) * ex + (target_pos[1] - pos[u][1]) * ey + (target_pos[2] - pos[u][2]) * ez) / len2;
+                proj.clamp(0.0, 1.0) as f32
+            } else {
+                0.5f32
+            }
+        };
+        cur_attrs.blend_into(u, v, blend_t);
         pos[u] = target_pos;
         locked[u] = locked[u] || locked[v];
         quadrics[u] = quadrics[u].add(&quadrics[v]);
@@ -410,9 +433,10 @@ pub fn simplify_boundary_locked(
         max_world_err = (max_err_sq / 6.0).sqrt();
     }
 
-    // 5. Compact surviving vertices and triangles.
+    // 5. Compact surviving vertices, attributes, and triangles.
     let mut remap: HashMap<usize, u32> = HashMap::new();
     let mut out_pos: Vec<[f32; 3]> = Vec::new();
+    let mut out_attrs = VertexAttrs::with_capacity_like(&cur_attrs, v_count);
     let mut out_idx: Vec<u32> = Vec::with_capacity(alive_tris * 3);
     for (ti, &alive) in tri_alive.iter().enumerate() {
         if !alive { continue; }
@@ -422,6 +446,7 @@ pub fn simplify_boundary_locked(
             let next_id = *remap.entry(vi).or_insert_with(|| {
                 let id = out_pos.len() as u32;
                 out_pos.push([pos[vi][0] as f32, pos[vi][1] as f32, pos[vi][2] as f32]);
+                out_attrs.push_from(&cur_attrs, vi);
                 id
             });
             out_idx.push(next_id);
@@ -431,6 +456,7 @@ pub fn simplify_boundary_locked(
     SimplifyResult {
         positions: out_pos,
         normals: out_normals,
+        attrs: out_attrs,
         indices: out_idx,
         geometric_error: max_world_err as f32,
         locked_boundary_verts,

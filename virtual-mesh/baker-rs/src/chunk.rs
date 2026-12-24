@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
 
+use crate::attrs::VertexAttrs;
 use crate::dag::build_virtual_mesh_dag;
 use crate::ftvm::encode_ftvm_binary;
 
@@ -148,7 +149,8 @@ pub fn bake_scene_chunks_parallel(
                         ));
                         continue;
                     }
-                    let dag = build_virtual_mesh_dag(&task.pos, &task.idx);
+                    let empty_attrs = VertexAttrs::empty();
+                    let dag = build_virtual_mesh_dag(&task.pos, &task.idx, &empty_attrs);
                     let enc = encode_ftvm_binary(&dag, page_budget);
                     let _ = fs::write(&out_path, &enc.bytes);
                     results.lock().unwrap().push((
