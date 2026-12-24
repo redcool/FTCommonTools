@@ -179,9 +179,12 @@ pub fn simplify_boundary_locked(
     }
     let locked_boundary_verts = locked.iter().filter(|&&b| b).count();
 
-    // 2. Build vertex quadrics & adjacency (keep initial per-vertex quadrics for true world-space deviation).
+    // 2. Build area-weighted vertex quadrics, adjacency & per-vertex normal-divergence (curvature) for accurate silhouette error.
     let mut quadrics = vec![Quadric::default(); v_count];
     let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); v_count];
+    let mut vert_area = vec![0.0f64; v_count];
+    let mut vert_norm_sum = vec![[0.0f64; 3]; v_count];
+    let mut tri_norms: Vec<[f64; 3]> = vec![[0.0, 1.0, 0.0]; t_count];
     for (ti, tri) in tris.iter().enumerate() {
         let (p0, p1, p2) = (pos[tri[0]], pos[tri[1]], pos[tri[2]]);
         let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
@@ -195,17 +198,43 @@ pub fn simplify_boundary_locked(
             let b = ny / len;
             let c = nz / len;
             let d = -(a * p0[0] + b * p0[1] + c * p0[2]);
-            let q = Quadric::from_plane(a, b, c, d);
+            let area = 0.5 * len;
+            tri_norms[ti] = [a, b, c];
+            let mut q = Quadric::from_plane(a, b, c, d);
+            for m_val in &mut q.m { *m_val *= area; }
             for &vi in tri {
                 quadrics[vi] = quadrics[vi].add(&q);
+                vert_area[vi] += area;
+                vert_norm_sum[vi][0] += nx;
+                vert_norm_sum[vi][1] += ny;
+                vert_norm_sum[vi][2] += nz;
             }
         }
         for &vi in tri {
             vert_tris[vi].push(ti);
         }
     }
+    let init_pos = pos.clone();
     let init_quadrics = quadrics.clone();
-    let init_tri_counts: Vec<usize> = vert_tris.iter().map(|v| v.len().max(1)).collect();
+    // Compute per-vertex normal divergence (0 on flat terrain, ~1.0 on sharp statue folds/creases/thin silhouettes).
+    let mut vert_curvature = vec![0.0f64; v_count];
+    for vi in 0..v_count {
+        let s = vert_norm_sum[vi];
+        let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if sl > 1e-12 {
+            let avg = [s[0] / sl, s[1] / sl, s[2] / sl];
+            let mut min_dot = 1.0f64;
+            for &ti in &vert_tris[vi] {
+                let tn = tri_norms[ti];
+                let d = avg[0] * tn[0] + avg[1] * tn[1] + avg[2] * tn[2];
+                if d < min_dot { min_dot = d; }
+            }
+            vert_curvature[vi] = (1.0 - min_dot).clamp(0.0, 1.5);
+        }
+        if locked[vi] {
+            vert_curvature[vi] = vert_curvature[vi].max(0.5);
+        }
+    }
 
     // Union-Find redirect + version stamps
     let mut parent: Vec<usize> = (0..v_count).collect();
@@ -248,8 +277,47 @@ pub fn simplify_boundary_locked(
             continue;
         }
 
-        // Collapse v -> u
+        // Collapse v -> u (reject collapses that fold/invert any surviving incident triangle normal!)
         let target_pos = if locked[u] { pos[u] } else if locked[v] { pos[v] } else { cand.pos };
+        let mut flips_normal = false;
+        'flip_check: for &root_v in &[u, v] {
+            for &ti in &vert_tris[root_v] {
+                if !tri_alive[ti] { continue; }
+                let a = find(&mut parent, tris[ti][0]);
+                let b = find(&mut parent, tris[ti][1]);
+                let c = find(&mut parent, tris[ti][2]);
+                if a == b || b == c || c == a { continue; }
+                let has_u = a == u || b == u || c == u;
+                let has_v = a == v || b == v || c == v;
+                if has_u && has_v { continue; } // triangle collapses to degenerate
+                let p0 = pos[a]; let p1 = pos[b]; let p2 = pos[c];
+                let n0 = if a == u || a == v { target_pos } else { p0 };
+                let n1 = if b == u || b == v { target_pos } else { p1 };
+                let n2 = if c == u || c == v { target_pos } else { p2 };
+                let oe1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                let oe2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+                let onx = oe1[1] * oe2[2] - oe1[2] * oe2[1];
+                let ony = oe1[2] * oe2[0] - oe1[0] * oe2[2];
+                let onz = oe1[0] * oe2[1] - oe1[1] * oe2[0];
+                let olen = (onx * onx + ony * ony + onz * onz).sqrt();
+                let ne1 = [n1[0] - n0[0], n1[1] - n0[1], n1[2] - n0[2]];
+                let ne2 = [n2[0] - n0[0], n2[1] - n0[1], n2[2] - n0[2]];
+                let nnx = ne1[1] * ne2[2] - ne1[2] * ne2[1];
+                let nny = ne1[2] * ne2[0] - ne1[0] * ne2[2];
+                let nnz = ne1[0] * ne2[1] - ne1[1] * ne2[0];
+                let nlen = (nnx * nnx + nny * nny + nnz * nnz).sqrt();
+                if olen > 1e-12 && nlen > 1e-12 {
+                    let dot = (onx * nnx + ony * nny + onz * nnz) / (olen * nlen);
+                    if dot < 0.25 {
+                        flips_normal = true;
+                        break 'flip_check;
+                    }
+                }
+            }
+        }
+        if flips_normal {
+            continue;
+        }
         pos[u] = target_pos;
         locked[u] = locked[u] || locked[v];
         quadrics[u] = quadrics[u].add(&quadrics[v]);
@@ -310,18 +378,34 @@ pub fn simplify_boundary_locked(
         }
     }
 
-    // 4. Measure true normal-direction world-space geometric error (exact per-vertex RMS point-to-plane distance in meters,
-    // zero tangential edge-slide inflation & zero incident-plane-count bias) so DAG switches strictly at <= tau pixels!
-    let mut max_world_err = 0.0f64;
+    // 4. Measure true world-space geometric error across ALL moved vertices (including survivors!):
+    // combine area-normalized point-to-plane RMS with curvature-weighted silhouette displacement, and use
+    // the 95th-percentile moved-vertex deviation so single degenerate sliver spikes never lock a whole patch at LOD 0!
+    let mut vert_errs: Vec<f64> = Vec::with_capacity(v_count);
     for vi in 0..v_count {
         let surv = find(&mut parent, vi);
-        if surv == vi { continue; }
         let p_new = pos[surv];
-        let plane_rms = (init_quadrics[vi].eval(p_new) / (init_tri_counts[vi] as f64)).sqrt();
-        if plane_rms > max_world_err {
-            max_world_err = plane_rms;
-        }
+        let p_old = init_pos[vi];
+        let dx = p_new[0] - p_old[0];
+        let dy = p_new[1] - p_old[1];
+        let dz = p_new[2] - p_old[2];
+        let disp = (dx * dx + dy * dy + dz * dz).sqrt();
+        if disp <= 1e-9 { continue; }
+        let plane_rms = if vert_area[vi] > 1e-12 {
+            (init_quadrics[vi].eval(p_new) / vert_area[vi]).sqrt()
+        } else {
+            0.0
+        };
+        let silhouette_err = disp * (0.28 * vert_curvature[vi]);
+        vert_errs.push(plane_rms.max(silhouette_err));
     }
+    let mut max_world_err = if !vert_errs.is_empty() {
+        vert_errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+        let idx95 = ((vert_errs.len() - 1) * 95) / 100;
+        vert_errs[idx95]
+    } else {
+        0.0
+    };
     if max_world_err <= 1e-6 {
         max_world_err = (max_err_sq / 6.0).sqrt();
     }

@@ -245,8 +245,11 @@ pub fn partition_into_clusters_adjacency(
                     in_frontier[nb] = true;
                 }
             }
-            // If connected component ended early while cluster still has capacity, pull next Morton-adjacent triangle
-            if frontier.is_empty() && tri_in_cluster < MAX_TRIS_PER_CLUSTER && cur_pos.len() + 3 <= MAX_VERTS_PER_CLUSTER {
+            // Keep every cluster spatially compact: never bridge across disconnected geometry once we have a real patch!
+            if frontier.is_empty() {
+                if lod_level == 0 || tri_in_cluster >= 32 || cur_pos.len() + 3 > MAX_VERTS_PER_CLUSTER {
+                    break;
+                }
                 while seed_cursor < t_count && used[morton_order[seed_cursor].1] {
                     seed_cursor += 1;
                 }
@@ -341,11 +344,29 @@ fn group_clusters_by_shared_boundary(clusters: &[DagCluster], level_indices: &[u
             if let Some((nb, _)) = best_nb {
                 grouped[nb] = true;
                 g.push(nb);
-            } else if let Some(&fallback_nb) = order.iter().find(|&&cand| !grouped[cand]) {
-                grouped[fallback_nb] = true;
-                g.push(fallback_nb);
-            } else {
+            } else if g.len() >= 2 {
+                // Never merge an unrelated distant cluster across the map just to force group size 4!
                 break;
+            } else {
+                // Singleton cluster: pair with nearest ungrouped Euclidean neighbor (NOT arbitrary Morton index!)
+                let sp0 = clusters[level_indices[seed]].bound_sphere;
+                let mut best_d2 = f32::INFINITY;
+                let mut nearest: Option<usize> = None;
+                for &cand in &order {
+                    if grouped[cand] { continue; }
+                    let sp = clusters[level_indices[cand]].bound_sphere;
+                    let d2 = (sp[0] - sp0[0]).powi(2) + (sp[1] - sp0[1]).powi(2) + (sp[2] - sp0[2]).powi(2);
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        nearest = Some(cand);
+                    }
+                }
+                if let Some(nb) = nearest {
+                    grouped[nb] = true;
+                    g.push(nb);
+                } else {
+                    break;
+                }
             }
         }
         groups.push(g.into_iter().map(|li| level_indices[li]).collect());
@@ -372,7 +393,34 @@ fn weld_cluster_group(clusters: &[&DagCluster]) -> (Vec<[f32; 3]>, Vec<u32>) {
     (pos, idx)
 }
 
-pub fn build_virtual_mesh_dag(positions: &[[f32; 3]], indices: &[u32]) -> BuiltVirtualMeshDag {
+pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32]) -> BuiltVirtualMeshDag {
+    // Spatially weld duplicate vertices (e.g. OBJ UV-seam splits) BEFORE LOD0 partitioning so
+    // photogrammetry scans like ph_gothic_statue form a watertight manifold without fake boundary cracks!
+    let mut weld_map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(raw_positions.len());
+    let mut welded_pos: Vec<[f32; 3]> = Vec::with_capacity(raw_positions.len());
+    let mut remap: Vec<u32> = Vec::with_capacity(raw_positions.len());
+    for &p in raw_positions {
+        let key = ((p[0] * 10000.0).round() as i32, (p[1] * 10000.0).round() as i32, (p[2] * 10000.0).round() as i32);
+        let id = *weld_map.entry(key).or_insert_with(|| {
+            let nid = welded_pos.len() as u32;
+            welded_pos.push(p);
+            nid
+        });
+        remap.push(id);
+    }
+    let mut welded_idx: Vec<u32> = Vec::with_capacity(raw_indices.len());
+    for tri in raw_indices.chunks_exact(3) {
+        let a = remap[tri[0] as usize];
+        let b = remap[tri[1] as usize];
+        let c = remap[tri[2] as usize];
+        if a != b && b != c && c != a {
+            welded_idx.push(a);
+            welded_idx.push(b);
+            welded_idx.push(c);
+        }
+    }
+    let positions: &[[f32; 3]] = &welded_pos;
+    let indices: &[u32] = &welded_idx;
     let normals = recompute_normals(positions, indices);
     let (root_min, root_max, root_sphere) = compute_bounds(positions);
     let root_inv_ext = [
@@ -417,15 +465,19 @@ pub fn build_virtual_mesh_dag(positions: &[[f32; 3]], indices: &[u32]) -> BuiltV
             }
 
             let max_child_err = slice.iter().map(|&ci| all_clusters[ci].self_error).fold(0.0f32, f32::max);
-            let real_qem_err = simp.geometric_error.max(root_sphere[3] * 0.002);
-            let group_err = (max_child_err + real_qem_err).max(max_child_err + 1e-4);
 
-            // Compute strict enclosing group LOD sphere: group_sphere ⊇ union(child.self_lod_sphere) ∪ parent_geom
+            // Compute strict enclosing group LOD sphere FIRST: group_sphere ⊇ union(child.self_lod_sphere) ∪ parent_geom
             let (_, _, simp_sphere) = compute_bounds(&simp.positions);
             let mut group_sphere = simp_sphere;
             for &ci in &slice {
                 group_sphere = merge_spheres(group_sphere, all_clusters[ci].self_lod_sphere);
             }
+
+            // Floor by LOCAL cluster-group radius (NOT root_sphere!), so large 260m terrains transition LOD cleanly per local patch
+            // instead of locking the entire horizon at LOD 0!
+            let local_err_floor = (group_sphere[3] * 0.0008).max(1e-4);
+            let real_qem_err = simp.geometric_error.max(local_err_floor);
+            let group_err = (max_child_err + real_qem_err).max(max_child_err + 1e-4);
 
             // Guarantee bit-identical parent error & sphere on every child AND every parent in this group!
             for &ci in &slice {
