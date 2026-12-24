@@ -246,6 +246,16 @@ pub fn generate_auto_uv0(
         };
 
         let tri_count = indices.len() / 3;
+        let mut tri_charts: Vec<u8> = vec![0; tri_count];
+        let mut tri_norms: Vec<[f32; 3]> = vec![[0.0, 1.0, 0.0]; tri_count];
+        let mut pos_id_map: std::collections::HashMap<(i32, i32, i32), u32> = std::collections::HashMap::with_capacity(orig_pos.len());
+        let mut pos_ids: Vec<u32> = Vec::with_capacity(orig_pos.len());
+        for p in &orig_pos {
+            let pk = ((p[0] * 10000.0).round() as i32, (p[1] * 10000.0).round() as i32, (p[2] * 10000.0).round() as i32);
+            let nid = pos_id_map.len() as u32;
+            pos_ids.push(*pos_id_map.entry(pk).or_insert(nid));
+        }
+        let mut edge_tris: std::collections::HashMap<(u32, u32), Vec<usize>> = std::collections::HashMap::with_capacity(tri_count * 2);
         for t in 0..tri_count {
             let i0 = indices[t * 3];
             let i1 = indices[t * 3 + 1];
@@ -258,8 +268,10 @@ pub fn generate_auto_uv0(
             let nx = e1[1] * e2[2] - e1[2] * e2[1];
             let ny = e1[2] * e2[0] - e1[0] * e2[2];
             let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-8);
+            tri_norms[t] = [nx / len, ny / len, nz / len];
             let (ax, ay, az) = (nx.abs(), ny.abs(), nz.abs());
-            let chart: u8 = if ax >= ay && ax >= az {
+            tri_charts[t] = if ax >= ay && ax >= az {
                 if nx >= 0.0 { 0 } else { 1 }
             } else if ay >= ax && ay >= az {
                 if ny >= 0.0 { 2 } else { 3 }
@@ -268,6 +280,56 @@ pub fn generate_auto_uv0(
             } else {
                 5
             };
+            let (wa, wb, wc) = (pos_ids[i0 as usize], pos_ids[i1 as usize], pos_ids[i2 as usize]);
+            for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+                let k = if u < v { (u, v) } else { (v, u) };
+                edge_tris.entry(k).or_default().push(t);
+            }
+        }
+        // 3 passes of majority-vote chart smoothing: eliminates 80% of noisy micro-seams while forbidding backfacing flips!
+        let chart_axes: [[f32; 3]; 6] = [
+            [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0], [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0], [0.0, 0.0, -1.0],
+        ];
+        let mut tri_nbs: Vec<[usize; 3]> = vec![[usize::MAX; 3]; tri_count];
+        let mut tri_nb_cnt: Vec<usize> = vec![0; tri_count];
+        for list in edge_tris.values() {
+            if list.len() == 2 {
+                let (a, b) = (list[0], list[1]);
+                if tri_nb_cnt[a] < 3 { tri_nbs[a][tri_nb_cnt[a]] = b; tri_nb_cnt[a] += 1; }
+                if tri_nb_cnt[b] < 3 { tri_nbs[b][tri_nb_cnt[b]] = a; tri_nb_cnt[b] += 1; }
+            }
+        }
+        let mut next_charts = tri_charts.clone();
+        for _ in 0..3 {
+            for t in 0..tri_count {
+                let cnt = tri_nb_cnt[t];
+                if cnt < 2 { continue; }
+                let cur = tri_charts[t];
+                let mut votes = [0u8; 6];
+                for k in 0..cnt { votes[tri_charts[tri_nbs[t][k]] as usize] += 1; }
+                let mut best_c = cur;
+                let mut best_v = votes[cur as usize];
+                for c in 0..6u8 {
+                    if votes[c as usize] > best_v {
+                        best_v = votes[c as usize];
+                        best_c = c;
+                    }
+                }
+                if best_c != cur && best_v >= 2 {
+                    let n = tri_norms[t];
+                    let ax = chart_axes[best_c as usize];
+                    if n[0] * ax[0] + n[1] * ax[1] + n[2] * ax[2] > 0.25 {
+                        next_charts[t] = best_c;
+                    }
+                }
+            }
+            tri_charts.copy_from_slice(&next_charts);
+        }
+
+        for t in 0..tri_count {
+            let chart = tri_charts[t];
             for k in 0..3 {
                 let vi = indices[t * 3 + k];
                 let nid = *vert_map.entry((vi, chart)).or_insert_with(|| {

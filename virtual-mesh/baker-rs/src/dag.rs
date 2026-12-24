@@ -392,29 +392,48 @@ fn group_clusters_by_shared_boundary(clusters: &[DagCluster], level_indices: &[u
 }
 
 fn weld_cluster_group(clusters: &[&DagCluster], preserve_uv_seams: bool) -> (Vec<[f32; 3]>, VertexAttrs, Vec<u32>) {
-    let mut weld_map: HashMap<(i32, i32, i32, i32, i32), u32> = HashMap::new();
+    // Bucket by exact 3D position FIRST so bucket-edge quantization jitter NEVER splits smooth UV islands!
+    let mut pos_buckets: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
     let mut pos: Vec<[f32; 3]> = Vec::new();
     let template = clusters.first().map(|c| &c.attrs);
     let mut out_attrs = template.map(|t| VertexAttrs::with_capacity_like(t, 256)).unwrap_or_else(VertexAttrs::empty);
     let mut idx: Vec<u32> = Vec::new();
     for c in clusters {
+        let uv0_opt = c.attrs.uv[0].as_deref();
         for &li in &c.local_indices {
             let l = li as usize;
             let p = c.positions[l];
-            let (uk, vk) = if preserve_uv_seams { c.attrs.uv0_key(l) } else { (0, 0) };
-            let key = (
+            let pk = (
                 (p[0] * 10000.0).round() as i32,
                 (p[1] * 10000.0).round() as i32,
                 (p[2] * 10000.0).round() as i32,
-                uk >> 4,
-                vk >> 4,
             );
-            let vi = *weld_map.entry(key).or_insert_with(|| {
-                let id = pos.len() as u32;
-                pos.push(p);
-                out_attrs.push_from(&c.attrs, l);
-                id
-            });
+            let cur_uv = uv0_opt.map(|arr| arr[l]).unwrap_or([0.0, 0.0]);
+            let bucket = pos_buckets.entry(pk).or_default();
+            let mut found: Option<u32> = None;
+            if !preserve_uv_seams {
+                if let Some(&first_id) = bucket.first() { found = Some(first_id); }
+            } else if let Some(out_uv0) = out_attrs.uv[0].as_deref() {
+                for &cand_id in bucket.iter() {
+                    let ouv = out_uv0[cand_id as usize];
+                    if (ouv[0] - cur_uv[0]).abs() < 0.04 && (ouv[1] - cur_uv[1]).abs() < 0.04 {
+                        found = Some(cand_id);
+                        break;
+                    }
+                }
+            } else if let Some(&first_id) = bucket.first() {
+                found = Some(first_id);
+            }
+            let vi = match found {
+                Some(id) => id,
+                None => {
+                    let id = pos.len() as u32;
+                    pos.push(p);
+                    out_attrs.push_from(&c.attrs, l);
+                    bucket.push(id);
+                    id
+                }
+            };
             idx.push(vi);
         }
     }
@@ -500,9 +519,15 @@ pub fn build_virtual_mesh_dag(raw_positions: &[[f32; 3]], raw_indices: &[u32], r
                 (merged_tris / 2).max(24)
             };
 
+            // MANDATORY exterior 3D group boundary lock! NEVER unlock exterior boundaries on non-root LODs!
+            // If interior UV seams over-constrain a group (>85% tris left), weld interior UV seams only while keeping exterior 3D boundaries 100% locked!
             let mut simp = simplify_boundary_locked(&merged_pos, &merged_idx, &merged_attrs, target_tris, is_final_merge);
-            if (simp.indices.len() / 3) >= (merged_tris * 85 / 100) && next_lod >= 2 {
-                simp = simplify_boundary_locked(&merged_pos, &merged_idx, &merged_attrs, target_tris, true);
+            if preserve_seams && (simp.indices.len() / 3) >= (merged_tris * 85 / 100) {
+                let (w_pos, w_attrs, w_idx) = weld_cluster_group(&refs, false);
+                let simp2 = simplify_boundary_locked(&w_pos, &w_idx, &w_attrs, target_tris, false);
+                if simp2.indices.len() < simp.indices.len() {
+                    simp = simp2;
+                }
             }
 
             let max_child_err = slice.iter().map(|&ci| all_clusters[ci].self_error).fold(0.0f32, f32::max);
