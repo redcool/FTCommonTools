@@ -144,6 +144,15 @@ pub fn partition_into_clusters_adjacency(
 
     let mut centroids: Vec<[f32; 3]> = Vec::with_capacity(t_count);
     let mut morton_order: Vec<(u32, usize)> = Vec::with_capacity(t_count);
+    // Use welded 3D position IDs for triangle adjacency so clusters stay full (64-128 tris) across UV/attribute seams!
+    let mut pos_id_map: HashMap<(i32, i32, i32), u32> = HashMap::with_capacity(positions.len());
+    let mut pos_ids: Vec<u32> = Vec::with_capacity(positions.len());
+    for p in positions {
+        let pk = ((p[0] * 10000.0).round() as i32, (p[1] * 10000.0).round() as i32, (p[2] * 10000.0).round() as i32);
+        let next_pid = pos_id_map.len() as u32;
+        let pid = *pos_id_map.entry(pk).or_insert(next_pid);
+        pos_ids.push(pid);
+    }
     let mut edge_to_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(t_count * 2);
 
     for t in 0..t_count {
@@ -154,7 +163,8 @@ pub fn partition_into_clusters_adjacency(
         let cen = [(pa[0] + pb[0] + pc[0]) / 3.0, (pa[1] + pb[1] + pc[1]) / 3.0, (pa[2] + pb[2] + pc[2]) / 3.0];
         centroids.push(cen);
         morton_order.push((morton3d(cen, root_min, root_inv_ext), t));
-        for (u, v) in [(a, b), (b, c), (c, a)] {
+        let (wa, wb, wc) = (pos_ids[a as usize], pos_ids[b as usize], pos_ids[c as usize]);
+        for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
             let key = if u < v { (u, v) } else { (v, u) };
             edge_to_tris.entry(key).or_default().push(t);
         }

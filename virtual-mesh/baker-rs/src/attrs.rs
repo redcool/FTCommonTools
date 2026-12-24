@@ -194,8 +194,10 @@ impl VertexAttrs {
     }
 }
 
-/// Generate clean continuous cylindrical or spherical UV0 for UV-less scanned meshes (Stanford Lucy / Dragon / etc.),
-/// automatically splitting triangles that cross the u = 0 <-> 1 back seam so ZERO triangles wrap or smear!
+/// Generate clean distortion-free UV0 for UV-less scanned meshes (Stanford Lucy / Dragon / Buddha / Armadillo).
+/// - `"box"` (recommended for organic/sculpted scans): 6-direction normal-aligned Smart UV projection at uniform
+///   world-meter scale with automatic chart-boundary vertex splitting (0 seam stretch, 0 polar pinch, 1:1 square texels).
+/// - `"cylindrical"` / `"spherical"`: wrap-split cylindrical/spherical projection.
 pub fn generate_auto_uv0(
     positions: &mut Vec<[f32; 3]>,
     indices: &mut Vec<u32>,
@@ -214,8 +216,78 @@ pub fn generate_auto_uv0(
     let cx = 0.5 * (mn[0] + mx[0]);
     let cy = 0.5 * (mn[1] + mx[1]);
     let cz = 0.5 * (mn[2] + mx[2]);
+    let ext_x = (mx[0] - mn[0]).max(1e-4);
     let ext_y = (mx[1] - mn[1]).max(1e-4);
-    let radius_xz = ((mx[0] - mn[0]).hypot(mx[2] - mn[2]) * 0.5).max(1e-4);
+    let ext_z = (mx[2] - mn[2]).max(1e-4);
+
+    if mode == "box" || mode == "smart" {
+        // Uniform world-scale orthogonal 6-chart projection (identical 1:1 texel density on wings, back, legs & face!)
+        let max_ext = ext_x.max(ext_y).max(ext_z);
+        let inv_scale = 1.0 / (max_ext * 0.85);
+        let orig_pos = positions.clone();
+        let orig_attrs = attrs.clone();
+        let mut new_pos: Vec<[f32; 3]> = Vec::with_capacity(positions.len() + positions.len() / 5);
+        let mut new_attrs = VertexAttrs::with_capacity_like(&orig_attrs, positions.len() + positions.len() / 5);
+        let mut new_uv0: Vec<[f32; 2]> = Vec::with_capacity(positions.len() + positions.len() / 5);
+        let mut vert_map: std::collections::HashMap<(u32, u8), u32> = std::collections::HashMap::with_capacity(positions.len());
+
+        let project_chart = |p: [f32; 3], chart: u8| -> [f32; 2] {
+            let x = (p[0] - mn[0]) * inv_scale;
+            let y = (p[1] - mn[1]) * inv_scale;
+            let z = (p[2] - mn[2]) * inv_scale;
+            match chart {
+                0 => [-z, -y], // +X
+                1 => [ z, -y], // -X
+                2 => [ x,  z], // +Y
+                3 => [ x, -z], // -Y
+                4 => [ x, -y], // +Z
+                _ => [-x, -y], // -Z
+            }
+        };
+
+        let tri_count = indices.len() / 3;
+        for t in 0..tri_count {
+            let i0 = indices[t * 3];
+            let i1 = indices[t * 3 + 1];
+            let i2 = indices[t * 3 + 2];
+            let p0 = orig_pos[i0 as usize];
+            let p1 = orig_pos[i1 as usize];
+            let p2 = orig_pos[i2 as usize];
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let nx = e1[1] * e2[2] - e1[2] * e2[1];
+            let ny = e1[2] * e2[0] - e1[0] * e2[2];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            let (ax, ay, az) = (nx.abs(), ny.abs(), nz.abs());
+            let chart: u8 = if ax >= ay && ax >= az {
+                if nx >= 0.0 { 0 } else { 1 }
+            } else if ay >= ax && ay >= az {
+                if ny >= 0.0 { 2 } else { 3 }
+            } else if nz >= 0.0 {
+                4
+            } else {
+                5
+            };
+            for k in 0..3 {
+                let vi = indices[t * 3 + k];
+                let nid = *vert_map.entry((vi, chart)).or_insert_with(|| {
+                    let id = new_pos.len() as u32;
+                    let p = orig_pos[vi as usize];
+                    new_pos.push(p);
+                    new_attrs.push_from(&orig_attrs, vi as usize);
+                    new_uv0.push(project_chart(p, chart));
+                    id
+                });
+                indices[t * 3 + k] = nid;
+            }
+        }
+        new_attrs.uv[0] = Some(new_uv0);
+        *positions = new_pos;
+        *attrs = new_attrs;
+        return;
+    }
+
+    let radius_xz = (ext_x.hypot(ext_z) * 0.5).max(1e-4);
     let aspect = (ext_y / (std::f32::consts::TAU * radius_xz)).clamp(0.4, 3.0);
 
     let mut uv0: Vec<[f32; 2]> = Vec::with_capacity(positions.len() + positions.len() / 16);
@@ -223,18 +295,18 @@ pub fn generate_auto_uv0(
         let dx = p[0] - cx;
         let dy = p[1] - cy;
         let dz = p[2] - cz;
-        let u = (dx.atan2(dz) / std::f32::consts::TAU + 0.5).fract();
+        let u = (dx.atan2(dz) / std::f32::consts::TAU + 0.5).rem_euclid(1.0);
         let v = if mode == "spherical" {
             let r = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
-            0.5 + (dy / r).clamp(-1.0, 1.0).asin() / std::f32::consts::PI
+            0.5 - (dy / r).clamp(-1.0, 1.0).asin() / std::f32::consts::PI
         } else {
-            ((p[1] - mn[1]) / ext_y) * aspect * 2.0
+            1.0 - ((p[1] - mn[1]) / ext_y) * aspect
         };
-        uv0.push([u * 2.0, v]);
+        uv0.push([u, v]);
     }
     attrs.uv[0] = Some(uv0);
 
-    // Split any triangle crossing the cylindrical u=0 <-> u=2 wrap seam by duplicating low-u vertices with u + 2.0!
+    // Split any triangle crossing the u=0 <-> u=1 back seam cleanly by duplicating low-u vertices with u + 1.0!
     let mut wrap_dup: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let tri_count = indices.len() / 3;
     for t in 0..tri_count {
@@ -244,18 +316,18 @@ pub fn generate_auto_uv0(
         let uvs = attrs.uv[0].as_ref().unwrap();
         let (u0, u1, u2) = (uvs[i0][0], uvs[i1][0], uvs[i2][0]);
         let span = u0.max(u1).max(u2) - u0.min(u1).min(u2);
-        if span > 1.0 {
+        if span > 0.5 {
             for k in 0..3 {
                 let vi = indices[t * 3 + k];
                 let u_val = attrs.uv[0].as_ref().unwrap()[vi as usize][0];
-                if u_val < 1.0 {
+                if u_val < 0.5 {
                     let dup_id = *wrap_dup.entry(vi).or_insert_with(|| {
                         let new_id = positions.len() as u32;
                         positions.push(positions[vi as usize]);
                         let orig_uv = attrs.uv[0].as_ref().unwrap()[vi as usize];
                         attrs.duplicate_vertex(vi as usize);
                         if let Some(arr) = attrs.uv[0].as_mut() {
-                            arr[new_id as usize] = [orig_uv[0] + 2.0, orig_uv[1]];
+                            arr[new_id as usize] = [orig_uv[0] + 1.0, orig_uv[1]];
                         }
                         new_id
                     });

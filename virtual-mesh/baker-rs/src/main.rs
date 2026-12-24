@@ -273,7 +273,7 @@ fn main() {
     if norm_height > 0.0 {
         normalize_mesh_height(&mut loaded.positions, norm_height);
     }
-    if loaded.attrs.uv[0].is_none() && (auto_uv == "cylindrical" || auto_uv == "spherical") {
+    if loaded.attrs.uv[0].is_none() && matches!(auto_uv.as_str(), "box" | "smart" | "cylindrical" | "spherical") {
         generate_auto_uv0(&mut loaded.positions, &mut loaded.indices, &mut loaded.attrs, &auto_uv);
     }
     let dag_built = dag::build_virtual_mesh_dag(&loaded.positions, &loaded.indices, &loaded.attrs);
