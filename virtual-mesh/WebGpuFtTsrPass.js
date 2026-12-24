@@ -129,18 +129,15 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let renSize = vec2<f32>(f32(rw), f32(rh));
   let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / outSize;
 
-  // 1. 极速 5-Tap Cross 邻域深度膨胀 + YCoCg 方差（比 9-Tap 降 2.7× 4K 带宽，且单输出零冗余 66MB 写回！）
-  let unjitUv = clamp(uv - vec2<f32>(uTsr.params.x, uTsr.params.y) / renSize, vec2<f32>(0.0), vec2<f32>(1.0));
-  let cp = vec2<i32>(clamp(floor(uv * renSize), vec2<f32>(0.0), renSize - vec2<f32>(1.0)));
+  // 1. 修正抖动符号：VP 叠加 (+jx, +jy) 渲染像素偏移，故反抖动采样当前帧必须用 uv + jitter/renSize（彻底根治 2× 抖动与糊屏！）
+  let jitUv = clamp(uv + vec2<f32>(uTsr.params.x, uTsr.params.y) / renSize, vec2<f32>(0.0), vec2<f32>(1.0));
+  let cp = vec2<i32>(clamp(floor(jitUv * renSize), vec2<f32>(0.0), renSize - vec2<f32>(1.0)));
   let pN = clamp(cp + vec2<i32>(0, -1), vec2<i32>(0), vec2<i32>(rw - 1, rh - 1));
   let pS = clamp(cp + vec2<i32>(0, 1), vec2<i32>(0), vec2<i32>(rw - 1, rh - 1));
   let pW = clamp(cp + vec2<i32>(-1, 0), vec2<i32>(0), vec2<i32>(rw - 1, rh - 1));
   let pE = clamp(cp + vec2<i32>(1, 0), vec2<i32>(0), vec2<i32>(rw - 1, rh - 1));
-  var bestD = loadMergedDepth(cp, rw, rh); var bestPix = cp;
-  let dN = textureLoad(hwDepthTex, pN, 0); if (dN > bestD) { bestD = dN; bestPix = pN; }
-  let dS = textureLoad(hwDepthTex, pS, 0); if (dS > bestD) { bestD = dS; bestPix = pS; }
-  let dW = textureLoad(hwDepthTex, pW, 0); if (dW > bestD) { bestD = dW; bestPix = pW; }
-  let dE = textureLoad(hwDepthTex, pE, 0); if (dE > bestD) { bestD = dE; bestPix = pE; }
+  var bestD = loadMergedDepth(cp, rw, rh);
+  bestD = max(bestD, max(max(loadMergedDepth(pN, rw, rh), loadMergedDepth(pS, rw, rh)), max(loadMergedDepth(pW, rw, rh), loadMergedDepth(pE, rw, rh))));
 
   let cC = max(textureLoad(currHdrTex, cp, 0).rgb, vec3<f32>(0.0));
   let cN = max(textureLoad(currHdrTex, pN, 0).rgb, vec3<f32>(0.0));
@@ -152,13 +149,13 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   let meanYcc = (yC + yN + yS + yW + yE) * 0.2;
   let m2 = (yC * yC + yN * yN + yS * yS + yW * yW + yE * yE) * 0.2;
   let stdYcc = sqrt(max(m2 - meanYcc * meanYcc, vec3<f32>(0.0)));
-  let boxMin = meanYcc - stdYcc * 1.25;
-  let boxMax = meanYcc + stdYcc * 1.25;
-  let currRgb = max(textureSampleLevel(currHdrTex, linSamp, unjitUv, 0.0).rgb, vec3<f32>(0.0));
+  // 当前帧采用反抖动双线性 + 微锐化（消除低分直采发糊）
+  let currLin = max(textureSampleLevel(currHdrTex, linSamp, jitUv, 0.0).rgb, vec3<f32>(0.0));
+  let nbAvg = (cN + cS + cW + cE) * 0.25;
+  let currRgb = max(currLin + (currLin - nbAvg) * 0.18, vec3<f32>(0.0));
 
-  // 2. 精确 Reversed-Z 解析重投影 → 上一帧历史 UV
-  let velUv = (vec2<f32>(bestPix) + 0.5) / renSize;
-  let ndcCurr = vec4<f32>(velUv.x * 2.0 - 1.0, 1.0 - velUv.y * 2.0, 1.0 - 2.0 * bestD, 1.0);
+  // 2. 用连续输出分辨率 uv（严禁整数截断到低分格子！）做精确 Reversed-Z 解析重投影 → 彻底消除 2×2 块化！
+  let ndcCurr = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0 - 2.0 * bestD, 1.0);
   let prevClip = uTsr.currToPrev * ndcCurr;
   let validW = prevClip.w > 1e-4;
   let prevUv = select(vec2<f32>(-1.0), vec2<f32>(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5), validW);
@@ -166,11 +163,13 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
 
   var resolved = currRgb;
   if (inHist) {
+    let mvPx = length((prevUv - uv) * outSize);
     let histRgb = sampleHistoryCatmullRom(prevUv, outSize);
-    let histYcc = clamp(rgbToYCoCg(tonemapWt(histRgb)), boxMin, boxMax);
+    let clampGamma = mix(1.65, 1.05, clamp(mvPx * 0.18, 0.0, 1.0));
+    let histYcc = clamp(rgbToYCoCg(tonemapWt(histRgb)), meanYcc - stdYcc * clampGamma, meanYcc + stdYcc * clampGamma);
     let clampedHist = invTonemapWt(yCoCgToRgb(histYcc));
-    let mvPx = length((prevUv - velUv) * outSize);
-    let alpha = clamp(uTsr.params.z + min(mvPx * 0.014, 0.24), 0.06, 0.45);
+    // 静态/慢移时 8% 新帧融合充分累积 16 相超分细节；快速甩镜平滑抬高防鬼影
+    let alpha = clamp(mix(0.08, 0.34, clamp(mvPx * 0.08, 0.0, 1.0)), 0.07, 0.38);
     resolved = mix(clampedHist, currRgb, alpha);
   }
   textureStore(outHistTex, vec2<i32>(gid.xy), vec4<f32>(resolved, 1.0));

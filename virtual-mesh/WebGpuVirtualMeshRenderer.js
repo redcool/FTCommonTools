@@ -84,7 +84,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const totalPairs = chunkData.totalPairs, sourceSceneLod0Tris = chunkData.sourceSceneLod0Tris;
   const avgInstLod0Tris = chunkData.avgLod0Tris || (sourceSceneLod0Tris / Math.max(1, chunkData.instanceCount));
 
-  const maxTaskTiles = 524288;
+  const maxTaskTiles = 1048576;
   const maxVisDraws = Math.min(Math.max(256, totalPairs), Math.max(1024, Math.trunc(maxVisibleClusters)));
   const maxSwDraws = 1048560, maxImpostors = 589824;
   const instanceGpu = makeBuf(new Uint8Array(instData), GPUBufferUsage.STORAGE);
@@ -100,14 +100,8 @@ export async function createWebGpuVirtualMeshRenderer({
   const resolveUniformGpu = device.createBuffer({ size: 480, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const pbrTexArrays = createWebGpuVirtualMeshPbrTextureArrays(device, { size: pbrTextureSize, customTextures: customPbrTextures });
   const hdrGammaBlit = createWebGpuHdrGammaBlitPass(device, format);
-  const clusterBvh = createWebGpuClusterBvhSubsystem({
-    device, bvhNodeBytes: pagedMeta.bvhNodeBytes, cullUniformGpu, instanceGpu, pageTableGpu: pagePool.pageTableGpu,
-    leafTaskTilesGpu: taskTilesGpu, leafDispatchGpu: tileDispatchGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu,
-    maxQueueItems: maxTaskTiles, maxLeafTiles: maxTaskTiles, maxPasses: Math.max(5, Math.min(8, pagedMeta.bvhMaxDepth || 5)),
-  });
-  const chunkCull = createWebGpuChunkCullSubsystem({
-    device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu: clusterBvh.rootQueueGpu, tileDispatchGpu: clusterBvh.rootDispatchGpu, occludedCandGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu,
-  });
+  const clusterBvh = createWebGpuClusterBvhSubsystem({ device, bvhNodeBytes: pagedMeta.bvhNodeBytes, cullUniformGpu, instanceGpu, pageTableGpu: pagePool.pageTableGpu, leafTaskTilesGpu: taskTilesGpu, leafDispatchGpu: tileDispatchGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu, maxQueueItems: maxTaskTiles, maxLeafTiles: maxTaskTiles, maxPasses: Math.max(5, Math.min(8, pagedMeta.bvhMaxDepth || 5)) });
+  const chunkCull = createWebGpuChunkCullSubsystem({ device, chunkData, cullUniformGpu, meshMetaGpu, instanceGpu, taskTilesGpu: clusterBvh.rootQueueGpu, tileDispatchGpu: clusterBvh.rootDispatchGpu, occludedCandGpu, cullFeedbackGpu: pagePool.cullFeedbackGpu });
 
   const instanceCullPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_INSTANCE_CULL_COMPUTE }), entryPoint: 'main' } });
   const cullPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: WGSL_VIRTUAL_MESH_DAG_CULL_COMPUTE }), entryPoint: 'main' } });
@@ -181,9 +175,9 @@ export async function createWebGpuVirtualMeshRenderer({
       depthTex = device.createTexture({ size: [nrw, nrh], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
       depthView = depthTex.createView();
       swRaster.ensureSize(nrw, nrh, depthView);
-      if (hiZ) hiZ.ensureSize(nrw, nrh);
+      if (hiZ) { hiZ.ensureSize(nrw, nrh); const clrEnc = device.createCommandEncoder(); hiZ.clearToFar(clrEnc); device.queue.submit([clrEnc.finish()]); }
       rebuildHiZBindGroups(hiZ?.getTextureView() || dummyHiZView);
-      tsrPass.resetHistory(); frameGenPass.reset();
+      hasPrevVp = false; tsrPass.resetHistory(); frameGenPass.reset();
     }
     hdrGammaBlit.ensureSize(rtW, rtH, outW, outH);
   }
@@ -202,7 +196,7 @@ export async function createWebGpuVirtualMeshRenderer({
   const resolveF32 = new Float32Array(resolveBuf), resolveU32 = new Uint32Array(resolveBuf);
   resolveF32.set(DEFAULT_DAYLIGHT_SH9, 84);
 
-  let curErrorPx = Math.max(0.25, Number(errorThresholdPx) || 1.0);
+  let curErrorPx = Math.max(0.25, Number(errorThresholdPx) || 1.0), autoTauMul = 1.0;
   let curViewMode = 0, hiZEnabled = Boolean(enableHiZ && hiZ), csmEnabled = Boolean(enableCsm);
   let curShadowFilter = SHADOW_FILTER_MAP[shadowFilterMode] ?? 2; // 默认 Power 3-Tap
   let curSunDir = [sunDirection[0], sunDirection[1], sunDirection[2]];
@@ -240,11 +234,16 @@ export async function createWebGpuVirtualMeshRenderer({
 
     const hiZDims = hiZ?.getDims();
     const useHiZThisFrame = Boolean(hiZEnabled && hiZ && hiZDims?.hasValidDepth && hasPrevVp);
+    // 4K/100B 确定性防溢出自动误差护栏（宽滞回 [50%, 90%] 防震荡）：绝不允许队列满溢导致随机丢簇闪烁！
+    const queuePressure = Math.max(lastTaskTiles / maxTaskTiles, lastSwClusters / maxSwDraws, (lastPhase1Visible + lastPhase2Recovered) / maxVisDraws);
+    if (lastOverflowFlags !== 0 || queuePressure > 0.90) autoTauMul = Math.min(4.0, autoTauMul * 1.15);
+    else if (queuePressure < 0.50 && autoTauMul > 1.0) autoTauMul = Math.max(1.0, autoTauMul * 0.97);
+    const effErrorPx = curErrorPx * autoTauMul;
     const effSwPx = rtH >= 1800 ? Math.min(curSwPx, 12.0) : curSwPx;
     cullUniformCpu.set(effVp, 0);
     cullUniformCpu.set(hasPrevVp ? prevHiZVpCpu : effVp, 16);
     cullUniformCpu[32] = camPos3[0]; cullUniformCpu[33] = camPos3[1]; cullUniformCpu[34] = camPos3[2]; cullUniformCpu[35] = effProjScale;
-    cullUniformCpu[36] = curErrorPx; cullUniformCpu[37] = nearPlane; cullUniformCpu[38] = explicitInstCount; cullUniformCpu[39] = maxVisDraws;
+    cullUniformCpu[36] = effErrorPx; cullUniformCpu[37] = nearPlane; cullUniformCpu[38] = explicitInstCount; cullUniformCpu[39] = maxVisDraws;
     extractFrustumPlanes6Into(effVp, frustumScratch);
     cullUniformCpu.set(frustumScratch, 40);
     cullUniformCpu[64] = useHiZThisFrame ? hiZDims.width : 0; cullUniformCpu[65] = useHiZThisFrame ? hiZDims.height : 0;
@@ -390,7 +389,7 @@ export async function createWebGpuVirtualMeshRenderer({
   function setTsrMode(mode) { const m = FT_TSR_PRESETS[mode] ? mode : 'native'; if (m !== curTsrMode) { curTsrMode = m; tsrPass.resetHistory(); frameGenPass.reset(); } }
   function setFrameGenEnabled(flag) { curFrameGen = Boolean(flag); hasPendingInterp = false; frameGenPass.reset(); }
 
-  function setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.0)); }
+  function setErrorThresholdPx(px) { curErrorPx = Math.max(0.25, Math.min(16, Number(px) || 1.0)); autoTauMul = 1.0; }
   function setHiZEnabled(flag) { hiZEnabled = Boolean(flag && hiZ); }
   function setCsmEnabled(flag) { csmEnabled = Boolean(flag); }
   function setCsmTimeSlicing(flag) { csm.setTimeSlicingEnabled(Boolean(flag)); }

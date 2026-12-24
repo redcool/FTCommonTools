@@ -329,12 +329,12 @@ export function createWebGpuTileMaterialResolve({
       { binding: 6, resource: { buffer: pageTableGpu } }, { binding: 7, resource: { buffer: materialGpu } },
     ],
   });
-  let bg1 = null, lastKey = null, disposed = false;
+  let bg1 = null, lastKey = null, lastHw = null, lastSw = null, disposed = false;
 
   function encode(encoder, width, height, { hwVisView, swVisBuf, hdrStorageView }, tsFrame = null) {
     if (disposed || !hwVisView || !swVisBuf || !hdrStorageView) return;
-    if (lastKey !== hdrStorageView || !bg1) {
-      lastKey = hdrStorageView;
+    if (lastKey !== hdrStorageView || lastHw !== hwVisView || lastSw !== swVisBuf || !bg1) {
+      lastKey = hdrStorageView; lastHw = hwVisView; lastSw = swVisBuf;
       bg1 = device.createBindGroup({
         layout: pipe.getBindGroupLayout(1),
         entries: [
