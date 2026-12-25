@@ -86,7 +86,9 @@ fn collect_node_meshes(nodes: &[JVal], idx: usize, parent_m: &[f32; 16], out: &m
     let n = &nodes[idx];
     let world_m = mat4_mul(parent_m, &node_local_mat4(n));
     if let Some(mi) = n.get("mesh").and_then(|v| v.as_usize()) {
-        out.push((mi, world_m));
+        // Per glTF 2.0 spec §3.7.3.1: skinned mesh vertices are transformed by skin joints, NOT the parent Armature/node transform!
+        let m_use = if n.get("skin").is_some() { mat4_identity() } else { world_m };
+        out.push((mi, m_use));
     }
     if let Some(children) = n.get("children").and_then(|v| v.as_arr()) {
         for ch in children {
