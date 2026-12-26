@@ -11,7 +11,7 @@ import process from 'node:process';
 export const EDITOR_SAVE_ENDPOINT_PATH = '/__ft-editor/save';
 export const EDITOR_HEALTH_ENDPOINT_PATH = '/__ft-editor/health';
 
-/** 默认允许写入的 9 类运行期声明式 JSON 目录前缀白名单（正式包完整保留）。 */
+/** 默认允许写入的 10 类运行期声明式 JSON 目录前缀白名单（正式包完整保留，含引擎数据驱动配置目录）。 */
 export const DEFAULT_RUNTIME_JSON_SAVE_PREFIXES = Object.freeze([
   'content/data/worlds/',
   'content/data/scenes/',
@@ -22,6 +22,7 @@ export const DEFAULT_RUNTIME_JSON_SAVE_PREFIXES = Object.freeze([
   'content/data/weather/',
   'content/data/daytime/',
   'content/data/audio/',
+  'content/data/engine-config/',
 ]);
 
 /** 仅开发态允许写入的编辑器布局目录前缀（正式包 0 KB 强制剥离）。 */
@@ -29,7 +30,7 @@ export const DEFAULT_DEV_ONLY_SAVE_PREFIXES = Object.freeze([
   'content/data/editor-layouts/',
 ]);
 
-/** 默认允许写入的项目相对目录前缀白名单（全 10 前缀：9 类运行期声明式 JSON + 1 类开发期布局预设）。 */
+/** 默认允许写入的项目相对目录前缀白名单（全 11 前缀：10 类运行期声明式 JSON + 1 类开发期布局预设）。 */
 export const DEFAULT_EDITOR_SAVE_PREFIXES = Object.freeze([
   ...DEFAULT_RUNTIME_JSON_SAVE_PREFIXES,
   ...DEFAULT_DEV_ONLY_SAVE_PREFIXES,

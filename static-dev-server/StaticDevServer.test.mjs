@@ -150,6 +150,7 @@ test('POST /__ft-editor/save 正常原子写入 prefabs/scenes JSON，支持字�
       'content/data/weather/',
       'content/data/daytime/',
       'content/data/audio/',
+      'content/data/engine-config/',
       'content/data/editor-layouts/',
     ]);
 
@@ -439,6 +440,8 @@ test('POST /__ft-editor/save 全 10 目录白名单（9 类运行期 JSON + edit
     { path: 'content/data/weather/ash_rain.weather.json', kind: 'weather', payload: { weatherId: 'ash_rain', wind: 0.7 } },
     { path: 'content/data/daytime/wasteland_cycle.daytime.json', kind: 'daytime', payload: { presetId: 'wasteland_cycle', hours: 24 } },
     { path: 'content/data/audio/camp_ambience.audio.json', kind: 'audio', payload: { bankId: 'camp_ambience', bus: 'ambient' } },
+    { path: 'content/data/engine-config/quality.json', kind: 'engineConfig', payload: { domain: 'quality', defaultLevel: { value: 'high' } } },
+    { path: 'content/data/worlds/engine-config/quality.json', kind: 'engineConfig', payload: { domain: 'quality', defaultLevel: { value: 'ultra' } } },
     { path: 'content/data/editor-layouts/unreal_dual.layout.json', kind: 'editor-layout', payload: { layoutId: 'unreal_dual', docks: 4 } },
   ];
 
