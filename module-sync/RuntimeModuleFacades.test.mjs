@@ -281,14 +281,14 @@ test('2. 新增 9 个薄 index.js 门面与既有细粒度子文件导入保持 
   }
 });
 
-test('3. 全仓 34 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
+test('3. 全仓 35 模块零跨模块 import 与门面纯度红线审计（绝不重导出测试文件、零 Three.js/DOM 静态依赖）', async () => {
   const rootEntries = await readdir(COMMON_TOOLS_ROOT, { withFileTypes: true });
   const moduleDirectories = rootEntries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'examples' && entry.name !== 'tmp' && entry.name !== 'docs')
     .map((entry) => entry.name)
     .sort();
 
-  assert.equal(moduleDirectories.length, 34, `预期 34 个模块目录，实际为 ${moduleDirectories.length}`);
+  assert.equal(moduleDirectories.length, 35, `预期 35 个模块目录，实际为 ${moduleDirectories.length}`);
 
   const offlineSet = new Set(OFFLINE_ONLY_MODULE_NAMES);
   const crossModuleImportPattern = /^\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]\.\.\/([^/'"]+)/gm;

@@ -19,6 +19,7 @@ export const OFFLINE_ONLY_MODULE_NAMES = Object.freeze([
   'fracture-bake-pipeline',
   'ktx2-pipeline',
   'hlod-bake-pipeline',
+  'ft-shader-compiler',
   'qa-automation-toolkit',
   'asset-vault-mcp',
   'cross-platform-shell',
