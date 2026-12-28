@@ -2,7 +2,7 @@
 // 用法：node --import ../FTCommonTools/static-dev-server/FtWorkspaceLoader.mjs --test ...
 // 实时解析 @ft/common/* -> FTCommonTools/*、@ft/engine/* -> FTEngine/*，零 node_modules 拷贝。
 
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -16,13 +16,13 @@ const WORKSPACE_PACKAGE_MAP = Object.freeze([
   { scope: '@ft/engine', repoName: 'FTEngine', defaultEntry: 'index.js' },
 ]);
 
-/** 已归位至 FTEngine/foundation/* 的 L0 运行时基础模块：@ft/common/<mod>/* 直接零拷贝指向 FTEngine/foundation/<mod>/*（=== 单例等价）！ */
-export const FT_ENGINE_FOUNDATION_MODULES = Object.freeze(new Set([
-  'anim-texture', 'audio-mixer', 'compute-shader', 'core-math', 'data-memory',
-  'ft-instance', 'gpu-hiz', 'input-actions', 'net-sync', 'physics-core',
-  'procedural-audio', 'scene-graph', 'spatial-index', 'virtual-mesh',
-  'worker-job-system', 'world-streaming',
-]));
+/** 已归位至 FTEngine/foundation/* 的 L0 运行时基础模块：动态同步目录列表，@ft/common/<mod>/* 优先零拷贝指向 FTEngine/foundation/<mod>/*（=== 单例等价）！ */
+const DEFAULT_FOUNDATION_ROOT = path.join(DEFAULT_WORKSPACE_ROOT, 'FTEngine', 'foundation');
+export const FT_ENGINE_FOUNDATION_MODULES = Object.freeze(new Set(
+  existsSync(DEFAULT_FOUNDATION_ROOT) && statSync(DEFAULT_FOUNDATION_ROOT).isDirectory()
+    ? readdirSync(DEFAULT_FOUNDATION_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+    : ['anim-texture', 'audio-mixer', 'compute-shader', 'core-math', 'data-memory', 'ft-instance', 'gpu-hiz', 'input-actions', 'net-sync', 'physics-core', 'procedural-audio', 'scene-graph', 'spatial-index', 'virtual-mesh', 'worker-job-system', 'world-streaming']
+));
 
 let hooksRegistered = false;
 let activeWorkspaceRoot = '';
@@ -64,15 +64,12 @@ export function resolveWorkspaceBareSpecifier(specifier, options = {}) {
   }
 
   const subPath = raw === matchedPkg.scope ? '' : raw.slice(matchedPkg.scope.length + 1);
-  // 兼容重定向：@ft/common/<foundation-mod>/* 优先直连 FTEngine/foundation/<foundation-mod>/*，保证单一模块实例 (===)
+  // 兼容重定向：@ft/common/<foundation-mod>/* 优先直连 FTEngine/foundation/<foundation-mod>/*，保证单一模块实例 (===)；未命中再回退 FTCommonTools
   if (matchedPkg.scope === '@ft/common' && subPath) {
-    const firstSeg = subPath.split('/')[0];
-    if (FT_ENGINE_FOUNDATION_MODULES.has(firstSeg)) {
-      const foundationRoot = path.join(workspaceRoot, 'FTEngine', 'foundation');
-      if (existsSync(foundationRoot) && statSync(foundationRoot).isDirectory()) {
-        const redirected = resolveFileWithinRepo(foundationRoot, subPath, matchedPkg.defaultEntry);
-        if (redirected) return { url: pathToFileURL(redirected).href, filePath: redirected, repoName: 'FTEngine' };
-      }
+    const foundationRoot = path.join(workspaceRoot, 'FTEngine', 'foundation');
+    if (existsSync(foundationRoot) && statSync(foundationRoot).isDirectory()) {
+      const redirected = resolveFileWithinRepo(foundationRoot, subPath, matchedPkg.defaultEntry);
+      if (redirected) return { url: pathToFileURL(redirected).href, filePath: redirected, repoName: 'FTEngine' };
     }
   }
   const resolvedFile = resolveFileWithinRepo(repoRoot, subPath, matchedPkg.defaultEntry);

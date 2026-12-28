@@ -282,10 +282,36 @@ pub fn simplify_boundary_locked(
             continue;
         }
 
-        // Collapse v -> u (reject collapses that fold/invert any surviving incident triangle normal!)
+        // Collapse v -> u (reject collapses that violate link condition, create degenerate slivers, or fold/invert any incident triangle normal!)
         let target_pos = if locked[u] { pos[u] } else if locked[v] { pos[v] } else { cand.pos };
         let mut flips_normal = false;
+        let mut nb_u: Vec<usize> = Vec::new();
+        let mut shared_tris = 0usize;
+        for &ti in &vert_tris[u] {
+            if !tri_alive[ti] { continue; }
+            let a = find(&mut parent, tris[ti][0]);
+            let b = find(&mut parent, tris[ti][1]);
+            let c = find(&mut parent, tris[ti][2]);
+            if a == v || b == v || c == v { shared_tris += 1; }
+            for &w in &[a, b, c] {
+                if w != u && w != v && !nb_u.contains(&w) { nb_u.push(w); }
+            }
+        }
+        let mut common_nb: Vec<usize> = Vec::new();
+        for &ti in &vert_tris[v] {
+            if !tri_alive[ti] { continue; }
+            let a = find(&mut parent, tris[ti][0]);
+            let b = find(&mut parent, tris[ti][1]);
+            let c = find(&mut parent, tris[ti][2]);
+            for &w in &[a, b, c] {
+                if w != u && w != v && nb_u.contains(&w) && !common_nb.contains(&w) { common_nb.push(w); }
+            }
+        }
+        if shared_tris == 0 || common_nb.len() != shared_tris {
+            flips_normal = true;
+        }
         'flip_check: for &root_v in &[u, v] {
+            if flips_normal { break; }
             for &ti in &vert_tris[root_v] {
                 if !tri_alive[ti] { continue; }
                 let a = find(&mut parent, tris[ti][0]);
@@ -307,16 +333,24 @@ pub fn simplify_boundary_locked(
                 let olen = (onx * onx + ony * ony + onz * onz).sqrt();
                 let ne1 = [n1[0] - n0[0], n1[1] - n0[1], n1[2] - n0[2]];
                 let ne2 = [n2[0] - n0[0], n2[1] - n0[1], n2[2] - n0[2]];
+                let ne3 = [n2[0] - n1[0], n2[1] - n1[1], n2[2] - n1[2]];
                 let nnx = ne1[1] * ne2[2] - ne1[2] * ne2[1];
                 let nny = ne1[2] * ne2[0] - ne1[0] * ne2[2];
                 let nnz = ne1[0] * ne2[1] - ne1[1] * ne2[0];
                 let nlen = (nnx * nnx + nny * nny + nnz * nnz).sqrt();
-                if olen > 1e-12 && nlen > 1e-12 {
-                    let dot = (onx * nnx + ony * nny + onz * nnz) / (olen * nlen);
-                    if dot < 0.25 {
-                        flips_normal = true;
-                        break 'flip_check;
-                    }
+                let perim_sq = ne1[0]*ne1[0] + ne1[1]*ne1[1] + ne1[2]*ne1[2]
+                    + ne2[0]*ne2[0] + ne2[1]*ne2[1] + ne2[2]*ne2[2]
+                    + ne3[0]*ne3[0] + ne3[1]*ne3[1] + ne3[2]*ne3[2];
+                if nlen < (perim_sq * 0.0025).max(1e-6) {
+                    flips_normal = true;
+                    break 'flip_check;
+                }
+                let init_n = tri_norms[ti];
+                let dot_init = (init_n[0] * nnx + init_n[1] * nny + init_n[2] * nnz) / nlen;
+                let dot_cur = if olen > 1e-12 { (onx * nnx + ony * nny + onz * nnz) / (olen * nlen) } else { 1.0 };
+                if dot_init < 0.45 || dot_cur < 0.35 {
+                    flips_normal = true;
+                    break 'flip_check;
                 }
             }
         }
