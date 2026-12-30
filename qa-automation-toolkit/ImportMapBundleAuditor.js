@@ -10,15 +10,40 @@ import path from 'node:path';
 const IMPORT_MAP_TAG_PATTERN =
   /<script\b[^>]*\btype\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi;
 const MODULE_SPECIFIER_PATTERN =
-  /(?:^|[\r\n;])\s*(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"\r\n]+)['"]|\bimport\s*\(\s*['"]([^'"\r\n]+)['"]\s*\)/g;
+  /\bimport\s+(?:type\s+)?[\w*{}\s,$]+\s+from\s*['"]([^'"\r\n]+)['"]|(?:^|[;\r\n>}]\s*)import\s*['"]([^'"\r\n]+)['"]|\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"\r\n]+)['"]|\bimport\s*\(\s*['"]([^'"\r\n]+)['"](?:\s*,[\s\S]*?)?\)/g;
 const DEV_WORKSPACE_MOUNT_PATTERN = /^\/@ft-(?:engine|common)(?:\/|$)/i;
 const EXTERNAL_URL_PATTERN = /^https?:\/\//i;
 const NON_BARE_PREFIX_PATTERN = /^(?:\.\.?\/|\/|https?:\/\/|data:|blob:|node:)/i;
 
 function stripJsComments(sourceText) {
-  return String(sourceText || '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:])\/\/[^\r\n]*/g, '$1');
+  const s = String(sourceText || '');
+  let out = '';
+  for (let i = 0; i < s.length; ) {
+    const ch = s[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      out += s[i++];
+      while (i < s.length) {
+        const c = s[i++];
+        out += c;
+        if (c === '\\' && i < s.length) out += s[i++];
+        else if (c === q) break;
+      }
+    } else if (ch === '/' && s[i + 1] === '/') {
+      i += 2;
+      while (i < s.length && s[i] !== '\n' && s[i] !== '\r') i += 1;
+    } else if (ch === '/' && s[i + 1] === '*') {
+      i += 2;
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) {
+        if (s[i] === '\n' || s[i] === '\r') out += s[i];
+        i += 1;
+      }
+      i += 2;
+    } else {
+      out += s[i++];
+    }
+  }
+  return out;
 }
 
 function resolveTargetInsideBundle(bundleRoot, htmlRelativePath, rawTarget) {
@@ -163,7 +188,7 @@ export function auditImportMapAndBareSpecifiers(bundleDirectory, htmlEntries, sc
     MODULE_SPECIFIER_PATTERN.lastIndex = 0;
     let match;
     while ((match = MODULE_SPECIFIER_PATTERN.exec(stripped)) !== null) {
-      const specifier = String(match[1] || match[2] || '').trim();
+      const specifier = String(match[1] || match[2] || match[3] || match[4] || '').trim();
       if (!specifier) continue;
 
       if (DEV_WORKSPACE_MOUNT_PATTERN.test(specifier)) {

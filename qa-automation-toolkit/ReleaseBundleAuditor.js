@@ -11,6 +11,8 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
   { id: 'simplefilebrain-leftover', label: 'SimpleFileBrain 内部记忆大脑目录残留', matcher: /(^|\/)simplefilebrain(?:_[^/]+)?(\/|$)/i },
   { id: 'editor-leftover', label: 'FTEditor 新版开发态编辑器目录残留（editor/）', matcher: /(^|\/)editor(\/|$)/i },
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor(\/|$)/i },
+  { id: 'build-deploy-leftover', label: '跨端打包发布面板组件残留（build-deploy/）', matcher: /(^|\/)build-deploy(\/|$)/i },
+  { id: 'remote-debugger-leftover', label: '远程设备调试组件残留（remote-debugger/）', matcher: /(^|\/)remote-debugger(\/|$)/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts(\/|$)/i },
   { id: 'ai-debug-gizmos-leftover', label: 'AI Debug Gizmos 开发态调试残留（AiDebugGizmosOverlay/_debug_ai）', matcher: /(?:^|\/)(?:_debug_ai(?:\/|$)|(?:.*\/)?aidebuggizmos(?:overlay)?[^/]*\.(?:js|mjs|cjs|ts)$|(?:.*\/)?editor\/aidebug[^/]*)/i },
   { id: 'static-dev-server-leftover', label: 'Node 开发服务器模块残留（static-dev-server/）', matcher: /(^|\/)static-dev-server(\/|$)/i },
@@ -27,6 +29,8 @@ const FORBIDDEN_BUNDLE_PATTERNS = Object.freeze([
 const FORBIDDEN_DIRECTORY_PATTERNS = Object.freeze([
   { id: 'editor-leftover', label: 'FTEditor 新版开发态编辑器目录残留（editor/）', matcher: /(^|\/)editor$/i },
   { id: 'ft-editor-leftover', label: 'FTEditor 开发态编辑器目录残留', matcher: /(^|\/)ft-editor$/i },
+  { id: 'build-deploy-leftover', label: '跨端打包发布目录残留（build-deploy/）', matcher: /(^|\/)build-deploy$/i },
+  { id: 'remote-debugger-leftover', label: '远程设备调试目录残留（remote-debugger/）', matcher: /(^|\/)remote-debugger$/i },
   { id: 'editor-layouts-leftover', label: 'FTEditor 开发态布局预设目录残留（editor-layouts）', matcher: /(^|\/)editor-layouts$/i },
   { id: 'ai-debug-gizmos-leftover', label: 'AI Debug Gizmos 调试目录残留（_debug_ai/）', matcher: /(^|\/)_debug_ai$/i },
   { id: 'static-dev-server-leftover', label: 'Node 开发服务器目录残留（static-dev-server/）', matcher: /(^|\/)static-dev-server$/i },

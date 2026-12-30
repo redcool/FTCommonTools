@@ -82,6 +82,11 @@ export function validateAndNormalizeShellConfig(rawConfig) {
   const desktop = rawConfig.desktop && typeof rawConfig.desktop === 'object' ? rawConfig.desktop : {};
   const mobile = rawConfig.mobile && typeof rawConfig.mobile === 'object' ? rawConfig.mobile : {};
   const save = rawConfig.save && typeof rawConfig.save === 'object' ? rawConfig.save : {};
+  const rawRemoteDebug =
+    rawConfig.remoteDebugConfig && typeof rawConfig.remoteDebugConfig === 'object'
+      ? rawConfig.remoteDebugConfig
+      : {};
+  const developmentBuild = Boolean(rawConfig.developmentBuild);
 
   const orientation = String(mobile.orientation || 'landscape').trim().toLowerCase();
   if (!VALID_ORIENTATIONS.has(orientation)) {
@@ -118,6 +123,13 @@ export function validateAndNormalizeShellConfig(rawConfig) {
       enabledPlugins: Array.isArray(rawConfig.enabledPlugins)
         ? rawConfig.enabledPlugins.map((p) => String(p || '').trim()).filter(Boolean)
         : [],
+      developmentBuild,
+      remoteDebugConfig: {
+        enabled: Boolean(rawRemoteDebug.enabled ?? developmentBuild),
+        hostUrl: String(rawRemoteDebug.hostUrl || '').trim(),
+        token: String(rawRemoteDebug.token || '').trim(),
+        autoconnect: rawRemoteDebug.autoconnect !== false,
+      },
       desktop: {
         width: Math.round(windowWidth),
         height: Math.round(windowHeight),

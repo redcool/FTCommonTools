@@ -10,11 +10,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { buildDefaultShellConfigTemplate } from './ShellConfigContract.js';
 import { runCrossPlatformShellOrchestrator } from './ShellOrchestrator.js';
+import { createFtBuildDeployService } from './FtBuildDeployService.js';
 
 function parseArguments(argv) {
   const action = String(argv[0] || '').trim().toLowerCase();
   const parsed = {
     action,
+    profile: 'web_static',
+    developmentBuild: false,
     projectRootDirectory: '',
     configPath: '',
     outputRootDirectory: '',
@@ -27,6 +30,8 @@ function parseArguments(argv) {
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === '--project' && argv[index + 1]) parsed.projectRootDirectory = path.resolve(argv[++index]);
+    else if (token === '--profile' && argv[index + 1]) parsed.profile = argv[++index].trim();
+    else if (token === '--dev-build') parsed.developmentBuild = true;
     else if (token === '--config' && argv[index + 1]) parsed.configPath = path.resolve(argv[++index]);
     else if (token === '--out' && argv[index + 1]) parsed.outputRootDirectory = path.resolve(argv[++index]);
     else if (token === '--shared-root' && argv[index + 1]) parsed.sharedAssetsDirectory = path.resolve(argv[++index]);
@@ -40,12 +45,29 @@ function parseArguments(argv) {
 
 async function main() {
   const opts = parseArguments(process.argv.slice(2));
-  const validActions = ['init-config', 'package-web', 'scaffold-tauri', 'scaffold-capacitor', 'build-all'];
+  const validActions = ['init-config', 'package-web', 'scaffold-tauri', 'scaffold-capacitor', 'build-all', 'build-profile'];
   if (!validActions.includes(opts.action) || !opts.projectRootDirectory) {
     process.stderr.write(
-      '用法：node build-cross-platform-shell.mjs <init-config|package-web|scaffold-tauri|scaffold-capacitor|build-all> --project <游戏目录> [--config <path>] [--out <输出目录>] [--commercial-mode procedural-only|commercial-bundled] [--shared-root <SharedAssets>] [--version <x.y.z.w>]\n'
+      '用法：node build-cross-platform-shell.mjs <init-config|package-web|scaffold-tauri|scaffold-capacitor|build-all|build-profile> --project <游戏目录> [--profile <5平台>] [--dev-build]\n'
     );
     process.exitCode = 2;
+    return;
+  }
+
+  if (opts.action === 'build-profile') {
+    const service = createFtBuildDeployService({
+      allowedWorkspaceRoot: path.resolve(opts.projectRootDirectory, '..'),
+      defaultProjectRoot: opts.projectRootDirectory,
+      sharedAssetsDirectory: opts.sharedAssetsDirectory || undefined,
+    });
+    const report = await service.buildProfile({
+      profile: opts.profile,
+      projectRootDirectory: opts.projectRootDirectory,
+      developmentBuild: opts.developmentBuild,
+      commercialMode: opts.commercialModeOverride || undefined,
+      version: opts.versionOverride || undefined,
+    });
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return;
   }
 

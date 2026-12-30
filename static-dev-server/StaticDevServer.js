@@ -8,99 +8,37 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import {
-  atomicWriteJsonFile,
-  createEditorSaveHandler,
-  DEFAULT_EDITOR_SAVE_MAX_BYTES,
-  DEFAULT_EDITOR_SAVE_PREFIXES,
-  EDITOR_HEALTH_ENDPOINT_PATH,
-  EDITOR_SAVE_ENDPOINT_PATH,
-  isAllowedLoopbackOrigin,
-  isCrossSiteFetchRequest,
-  isLoopbackRemoteAddress,
-  validateEditorSaveRelativePath,
-} from './EditorSaveEndpoint.js';
-import {
-  createEditorSyncRouter,
-  EDITOR_SAVE_JSON_ENDPOINT_PATH,
-  EDITOR_SYNC_ENDPOINT_PATH,
-  isAllowedLoopbackReferer,
-  isLoopbackBindHost,
-  validateEditorSaveJsonPath,
-} from './EditorSyncRouter.js';
+import { createEditorSaveHandler } from './EditorSaveEndpoint.js';
+import { createEditorSyncRouter } from './EditorSyncRouter.js';
 import {
   buildInjectedImportMapEntries,
-  DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
   injectOrMergeImportMapIntoHtml,
   normalizeVirtualMounts,
   resolveVirtualMountFilePath,
 } from './VirtualMountAndImportMap.js';
+import { createFtRemoteDebugHub } from './FtRemoteDebugHub.js';
 
-export {
-  atomicWriteJsonFile,
-  buildInjectedImportMapEntries,
-  createEditorSaveHandler,
-  createEditorSyncRouter,
-  DEFAULT_EDITOR_SAVE_MAX_BYTES,
-  DEFAULT_EDITOR_SAVE_PREFIXES,
-  DEFAULT_VIRTUAL_MOUNT_IMPORT_MAP,
-  EDITOR_HEALTH_ENDPOINT_PATH,
-  EDITOR_SAVE_ENDPOINT_PATH,
-  EDITOR_SAVE_JSON_ENDPOINT_PATH,
-  EDITOR_SYNC_ENDPOINT_PATH,
-  injectOrMergeImportMapIntoHtml,
-  isAllowedLoopbackOrigin,
-  isAllowedLoopbackReferer,
-  isCrossSiteFetchRequest,
-  isLoopbackBindHost,
-  isLoopbackRemoteAddress,
-  normalizeVirtualMounts,
-  resolveVirtualMountFilePath,
-  validateEditorSaveJsonPath,
-  validateEditorSaveRelativePath,
-};
+export * from './EditorSaveEndpoint.js';
+export * from './EditorSyncRouter.js';
+export * from './VirtualMountAndImportMap.js';
+export * from './FtWebSocketCodec.js';
+export * from './FtRemoteDebugHub.js';
 
 /** 常见静态资源的 Content-Type。游戏工程至少需要 js/mjs/glb/bin 这几类。 */
 export const MIME_TYPE_BY_EXTENSION = Object.freeze({
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.wgsl': 'text/plain; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ktx2': 'image/ktx2',
-  '.svg': 'image/svg+xml',
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.bin': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.wav': 'audio/wav',
+  '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.ktx2': 'image/ktx2', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.wasm': 'application/wasm',
+  '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav',
 });
 
 const DEFAULT_ENTRY_FILE = 'index.html';
 const PORT_ATTEMPT_LIMIT = 20;
 
-/**
- * 启动静态服务器。
- * @param {object} options
- * @param {string} options.rootDirectory 站点根目录（不允许访问其外部）
- * @param {number} [options.port] 首选端口，默认 4180
- * @param {boolean} [options.openBrowser] 启动后是否打开默认浏览器
- * @param {string} [options.host] 监听地址，默认 127.0.0.1
- * @param {boolean} [options.enableEditorSave] 是否开启开发态本机 JSON 保存端点 POST /__ft-editor/save（默认关闭；只读或生产环境强制关闭）
- * @param {boolean} [options.readOnly] 只读模式开关，为 true 时强制关闭编辑保存端点
- * @param {readonly string[]} [options.editorSaveAllowedPrefixes] 可选自定义保存路径白名单前缀
- * @param {number} [options.editorSaveMaxBytes] 可选保存请求体大小上限（默认 2 MB）
- * @param {(request: import('node:http').IncomingMessage) => string} [options.resolveRemoteAddress] 可选远端地址解析器（供单测使用）
- * @param {(message: string) => void} [options.onReady] 启动成功回调
- * @returns {Promise<{port:number, url:string, editorSaveEnabled:boolean, close:() => Promise<void>}>}
- */
+/** 启动零依赖静态开发服务器（内置 FTEditor 保存端点、远程设备 Debugger 中继 Hub 与按需跨端打包路由）。 */
 export async function startStaticDevServer(options) {
   const rootDirectory = path.resolve(options.rootDirectory);
   const host = options.host ?? '127.0.0.1';
@@ -108,6 +46,29 @@ export async function startStaticDevServer(options) {
   const isProductionOrReadOnly =
     options.readOnly === true || String(process.env.NODE_ENV || '').toLowerCase() === 'production';
   const editorSaveEnabled = !isProductionOrReadOnly && Boolean(options.enableEditorSave);
+  const remoteDebugHub =
+    options.enableRemoteDebug === false ? null : createFtRemoteDebugHub(options.remoteDebugOptions || {});
+  let boundPort = preferredPort;
+  let buildServicePromise = options.buildDeployService ? Promise.resolve(options.buildDeployService) : null;
+
+  async function resolveBuildDeployService() {
+    if (!buildServicePromise) {
+      const modUrl = new URL('../cross-platform-shell/FtBuildDeployService.js', import.meta.url);
+      buildServicePromise = import(modUrl.href)
+        .then((mod) =>
+          mod.createFtBuildDeployService({
+            allowedWorkspaceRoot: options.allowedWorkspaceRoot || path.resolve(rootDirectory, '..'),
+            defaultProjectRoot: rootDirectory,
+            port: boundPort,
+            debugSessionToken: remoteDebugHub?.sessionToken || '',
+          })
+        )
+        .catch(() => null);
+    }
+    const svc = await buildServicePromise;
+    if (svc) svc.setServerEndpointInfo({ port: boundPort, debugSessionToken: remoteDebugHub?.sessionToken || '' });
+    return svc;
+  }
 
   const normalizedVirtualMounts = normalizeVirtualMounts(options.virtualMounts, rootDirectory);
   const injectedImportMapEntries = buildInjectedImportMapEntries(
@@ -136,6 +97,19 @@ export async function startStaticDevServer(options) {
   const server = http.createServer(async (request, response) => {
     try {
       const requestUrl = new URL(request.url || '/', `http://${host}`);
+
+      // 优先处理远程设备 Debugger HTTP / SSE 端点（/__ft_debug/*）与跨端打包发布路由（/__ft_build/*）
+      if (remoteDebugHub && (await remoteDebugHub.handleHttpRequest(request, response, requestUrl))) {
+        return;
+      }
+      if (
+        !isProductionOrReadOnly &&
+        options.enableBuildDeploy !== false &&
+        (requestUrl.pathname.startsWith('/__ft_build/') || requestUrl.pathname.startsWith('/__ft_build_preview/'))
+      ) {
+        const buildSvc = await resolveBuildDeployService();
+        if (buildSvc && (await buildSvc.handleHttpRequest(request, response, requestUrl))) return;
+      }
 
       // 优先处理双屏双窗 SSE 同步与 /api/editor/save-json 安全写回
       if (await editorSyncRouter.handleRequest(request, response, requestUrl)) {
@@ -207,7 +181,9 @@ export async function startStaticDevServer(options) {
     }
   });
 
+  if (remoteDebugHub) remoteDebugHub.attachToServer(server);
   const port = await listenWithFallback(server, host, preferredPort);
+  boundPort = port;
   const url = `http://${host}:${port}/`;
 
   const editorLabel = editorSaveEnabled ? ' [FTEditor 保存端点已启用]' : '';
@@ -221,8 +197,10 @@ export async function startStaticDevServer(options) {
     port,
     url,
     editorSaveEnabled,
+    remoteDebugHub,
     getEditorSyncClientCount: () => editorSyncRouter.getClientCount(),
     close() {
+      if (remoteDebugHub) remoteDebugHub.dispose();
       editorSyncRouter.closeAllClients();
       return new Promise(resolve => server.close(() => resolve()));
     },
